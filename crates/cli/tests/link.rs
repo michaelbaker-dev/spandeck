@@ -1008,3 +1008,81 @@ fn a_link_that_wants_a_password_is_signed_in_once_and_reconnects_without_it() {
     );
     assert!(!log.contains(PASSWORD) && !log.contains("not-it"));
 }
+
+/// The owner's rule of 2 Dec 2026 (issue #2): "who is calling is always
+/// known". A request to be let in that comes over the link says so, with
+/// the near station's name. One sent to 127.0.0.1 on either station of a
+/// link is refused: on a server other people log in to, any of them could
+/// have sent it. And a station no link touches takes one as before.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "merge tier: two stations"]
+async fn a_request_over_the_link_says_so_and_one_from_plain_loopback_is_refused() {
+    let l = tokio::task::spawn_blocking(linked).await.unwrap();
+    let ask = |url: String, host: String| async move {
+        let got = http()
+            .post(format!("{url}/api/device/request"))
+            .header("host", host)
+            .json(&json!({"name": "a browser"}))
+            .send()
+            .await
+            .unwrap();
+        (got.status().as_u16(), got.text().await.unwrap_or_default())
+    };
+    // Over the link: taken, and listed with where it came from.
+    let (status, text) = ask(
+        format!("http://127.0.0.1:{}", l.port),
+        format!("localhost:{}", l.port),
+    )
+    .await;
+    assert_eq!(status, 200, "{text}");
+    let far = l.far.call("trust.status", json!({}));
+    let waiting = far["requests"].as_array().unwrap();
+    assert_eq!(waiting.len(), 1, "{far}");
+    assert_eq!(waiting[0]["via"], json!("link:near"), "{far}");
+    // Straight to the far station's own listener, as another user of
+    // that machine would: refused, and nothing more waits.
+    let (status, text) = ask(
+        format!("http://127.0.0.1:{}", l.far.port),
+        format!("127.0.0.1:{}", l.far.port),
+    )
+    .await;
+    assert_eq!(status, 403, "{text}");
+    assert!(text.contains("not taken from 127.0.0.1"), "{text}");
+    assert_eq!(
+        l.far.call("trust.status", json!({}))["requests"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    // The same at the station that has the link.
+    let (status, text) = ask(
+        format!("http://127.0.0.1:{}", l.near.port),
+        format!("127.0.0.1:{}", l.near.port),
+    )
+    .await;
+    assert_eq!(status, 403, "{text}");
+    // A request to join, sent to 127.0.0.1, is refused the same way.
+    let join = http()
+        .post(format!("http://127.0.0.1:{}/api/peer/rpc", l.far.port))
+        .json(&json!({"method": "fleet.join.request", "params": {"station": "mallory"}, "from": "mallory", "protocol": 2}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(join.status().as_u16(), 403);
+    // A station with no link is as it was: this machine may ask.
+    let plain = tokio::task::spawn_blocking(|| Station::start("plain"))
+        .await
+        .unwrap();
+    let (status, text) = ask(
+        format!("http://127.0.0.1:{}", plain.port),
+        format!("127.0.0.1:{}", plain.port),
+    )
+    .await;
+    assert_eq!(status, 200, "{text}");
+    let view = plain.call("trust.status", json!({}));
+    assert_eq!(view["requests"][0]["via"], json!("here"), "{view}");
+    tokio::task::spawn_blocking(move || drop((l, plain)))
+        .await
+        .unwrap();
+}

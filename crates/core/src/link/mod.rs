@@ -59,7 +59,13 @@ pub struct LinkState {
     ports: Mutex<HashMap<u16, usize>>,
     /// Set while this program image is being replaced: no carrier runs.
     pub(crate) stopping: std::sync::atomic::AtomicBool,
+    /// As a far side: how the web layer is asked to listen at the socket
+    /// a helper brings the near side's connections to (web: overlink.rs).
+    /// Asked the first time a helper attaches, and never before.
+    listen: std::sync::OnceLock<Listen>,
 }
+
+type Listen = Box<dyn Fn() -> Option<std::path::PathBuf> + Send + Sync>;
 
 /// The options spandeck gives every `ssh` it runs for a link, before the
 /// owner's own arguments, so that they win over the owner's configuration
@@ -208,12 +214,53 @@ impl Daemon {
                 json!({"port": port}),
             );
         }
+        // Where this helper brings the near side's connections: a socket
+        // only this station's user can open, so that what came over the
+        // link is told apart from what any user of this machine sent to
+        // 127.0.0.1. A helper from before this uses the address below.
+        let sock = self.link.listen.get().and_then(|listen| listen());
         Ok(json!({
             "port": port,
+            "sock": sock,
             "web": web.to_string(),
             "station": self.station,
             "version": crate::VERSION,
         }))
+    }
+
+    /// The web layer says how it listens for a link's helper.
+    pub fn link_listen_with(
+        &self,
+        listen: impl Fn() -> Option<std::path::PathBuf> + Send + Sync + 'static,
+    ) {
+        let _ = self.link.listen.set(Box::new(listen));
+    }
+
+    /// Where that socket is: beside the station's own.
+    pub fn link_sock_path(&self) -> std::path::PathBuf {
+        self.paths.socket().with_extension("link")
+    }
+
+    /// Is this a station of a link: one that has links, or one a link's
+    /// helper is attached to now? On such a station a request to be let
+    /// in is not taken from plain 127.0.0.1 (DECISIONS.md, "Who is
+    /// calling is always known").
+    pub fn link_station(&self) -> bool {
+        !self.link.near.lock().unwrap().is_empty() || !self.link.ports.lock().unwrap().is_empty()
+    }
+
+    /// The address a request that came over a link is kept under: this
+    /// station's own loopback address, as `link.signin` keeps its own.
+    pub fn link_from(&self) -> String {
+        self.web_addrs
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|a| a.parse::<std::net::SocketAddr>().ok())
+            .map(|a| a.ip())
+            .find(|ip| ip.is_loopback())
+            .map(|ip| ip.to_string())
+            .unwrap_or_else(|| "127.0.0.1".to_string())
     }
 
     /// The helper that named this port is gone.

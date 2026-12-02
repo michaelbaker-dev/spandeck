@@ -159,11 +159,29 @@ fn station(paths: &Paths) -> Result<(Client, Value), String> {
 /// connection. A station that went away (an upgrade, a restart) is waited
 /// for and told of this helper again; one that does not come back ends
 /// the helper, and with it the link.
+/// Where the station takes the near side's connections: its socket for
+/// links where it has one, else its web listener on 127.0.0.1 (a station
+/// from before the socket).
+#[derive(Clone, Default)]
+struct Place {
+    sock: Option<std::path::PathBuf>,
+    web: String,
+}
+
+impl Place {
+    fn of(attached: &Value) -> Place {
+        Place {
+            sock: attached["sock"].as_str().map(std::path::PathBuf::from),
+            web: attached["web"].as_str().unwrap_or_default().to_string(),
+        }
+    }
+}
+
 fn talk(
     paths: Paths,
     mut client: Client,
     rx: std::sync::mpsc::Receiver<Ask>,
-    web: Arc<Mutex<String>>,
+    web: Arc<Mutex<Place>>,
 ) {
     let mut port: Option<Value> = None;
     let ask = |client: &mut Client, port: &Option<Value>, method: &str, params: Value| {
@@ -208,9 +226,7 @@ fn talk(
                 if port.is_some() {
                     let params = json!({"port": port});
                     if let Ok(v) = ask(&mut client, &port, "link.attach", params) {
-                        if let Some(addr) = v["web"].as_str() {
-                            *web.lock().unwrap() = addr.to_string();
-                        }
+                        *web.lock().unwrap() = Place::of(&v);
                     }
                 }
             }
@@ -252,7 +268,7 @@ async fn run(paths: Paths) -> Result<(), String> {
             .map_err(|e| e.to_string())??
     };
     let (client, info) = found;
-    let web: Arc<Mutex<String>> = Arc::default();
+    let web: Arc<Mutex<Place>> = Arc::default();
     let (tx, rx) = std::sync::mpsc::channel();
     {
         let (paths, web) = (paths.clone(), web.clone());
@@ -277,7 +293,13 @@ async fn run(paths: Paths) -> Result<(), String> {
                 clean(&e, 200)
             )
         })?;
-    *web.lock().unwrap() = attached["web"].as_str().unwrap_or_default().to_string();
+    *web.lock().unwrap() = Place::of(&attached);
+    // What the station is told of each connection brought to its socket:
+    // the near side's port and its name, which is text.
+    let preamble = format!(
+        "spandeck-link 1 {port} {}\n",
+        clean(near["station"].as_str().unwrap_or(""), 64)
+    );
     // Only now: the near side opens streams when it has this hello, and
     // by then the station answers to the near side's address.
     conn.say_hello(json!({
@@ -293,11 +315,22 @@ async fn run(paths: Paths) -> Result<(), String> {
                 };
                 match kind {
                     kind::WEB => {
-                        let addr = web.lock().unwrap().clone();
+                        let place = web.lock().unwrap().clone();
+                        let preamble = preamble.clone();
                         tokio::spawn(async move {
                             // A stream dropped here is ended for the near
                             // side: its browser's connection closes.
-                            if let Ok(tcp) = tokio::net::TcpStream::connect(&addr).await {
+                            if let Some(sock) = &place.sock {
+                                use tokio::io::AsyncWriteExt;
+                                let made = spandeck_terminal::sys::local::connect_async(sock).await;
+                                if let Ok(mut io) = made {
+                                    if io.write_all(preamble.as_bytes()).await.is_ok() {
+                                        splice(io, stream).await;
+                                    }
+                                    return;
+                                }
+                            }
+                            if let Ok(tcp) = tokio::net::TcpStream::connect(&place.web).await {
                                 let _ = tcp.set_nodelay(true);
                                 splice(tcp, stream).await;
                             }

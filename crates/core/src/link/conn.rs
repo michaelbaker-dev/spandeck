@@ -400,8 +400,11 @@ impl StreamWrite {
 /// again only once the socket has taken it, and the socket is read only as
 /// fast as the link's window lets it be sent: a browser that stops reading
 /// stops its own stream and no other.
-pub async fn splice(tcp: tokio::net::TcpStream, stream: Stream) {
-    let (mut from_tcp, mut to_tcp) = tcp.into_split();
+pub async fn splice<S>(io: S, stream: Stream)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let (mut from_tcp, mut to_tcp) = tokio::io::split(io);
     let (mut from_link, mut to_link) = stream.split();
     let up = async {
         let mut buf = vec![0u8; 16 * 1024];

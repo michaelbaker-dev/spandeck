@@ -171,11 +171,21 @@ impl NoAnswer {
     }
 }
 
+/// The address a connection that came over a link is given (web:
+/// overlink.rs). It is in the prefix that is routed nowhere (100::/64,
+/// RFC 6666), so no connection over a network can have it: a listener on
+/// 127.0.0.1 or a Tailscale address is never reached from it.
+pub const LINK_IP: IpAddr = IpAddr::V6(std::net::Ipv6Addr::new(0x100, 0, 0, 0, 0, 0, 0, 1));
+
 /// Who is on the other end of a connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Remote {
     /// This machine. Needs a token.
     Loopback,
+    /// Over a link (link/mod.rs): the helper of a station that reaches
+    /// this one over the owner's own ssh, on the socket only this
+    /// station's user can open. Needs a token, like this machine.
+    Link,
     /// A device under the user's own Tailscale login: the user, or their station.
     Owner { login: String, node: String },
     /// Anything else. Never trusted automatically.
@@ -583,6 +593,9 @@ impl FleetState {
     /// Identify a connection by its real remote address. Serve identity headers
     /// are never consulted: they can be forged from localhost.
     pub fn identify(&self, ip: IpAddr) -> Remote {
+        if ip == LINK_IP {
+            return Remote::Link;
+        }
         if ip.is_loopback() {
             return Remote::Loopback;
         }

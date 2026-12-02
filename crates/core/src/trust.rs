@@ -56,6 +56,10 @@ struct Request {
     kind: &'static str,
     name: String,
     from: String,
+    /// How the request reached this station: "tailscale", "here" (this
+    /// machine), or "link:<the near station>" (over a link). For the
+    /// owner to read with the approval. Empty: from before this was kept.
+    via: String,
     /// Shown on both sides so the owner can see they match.
     code: String,
     /// The fleet-mates a station says it brings with it. Names only, for the
@@ -71,6 +75,16 @@ struct Request {
     expires_ms: u64,
 }
 
+/// How a request reached a station, as it is kept and shown: one of the
+/// three words, the link's with the near station's name as text.
+fn clean_via(via: &str) -> String {
+    match via.split_once(':') {
+        Some(("link", who)) => format!("link:{}", crate::link::mux::clean(who, 64)),
+        _ if matches!(via, "tailscale" | "here" | "link") => via.to_string(),
+        _ => String::new(),
+    }
+}
+
 /// A request that waits at another station of this fleet. That station told
 /// this one, so the owner can see and answer it here. It holds no secret:
 /// the answer is passed to the station that was asked, which decides.
@@ -82,6 +96,7 @@ struct Relayed {
     kind: &'static str,
     name: String,
     from: String,
+    via: String,
     code: String,
     with: Vec<String>,
     rename: bool,
@@ -257,7 +272,7 @@ impl TrustState {
             .values()
             .filter(|r| r.decision == Decision::Waiting && r.expires_ms > now)
             .map(|r| {
-                json!({"id": r.id, "kind": r.kind, "name": r.name, "from": r.from,
+                json!({"id": r.id, "kind": r.kind, "name": r.name, "from": r.from, "via": r.via,
                     "code": r.code, "with": r.with, "collect_hash": hex(&r.collect_hash),
                     "rename": r.rename, "expires_ms": r.expires_ms})
             })
@@ -298,6 +313,7 @@ impl TrustState {
                     kind,
                     name: clean_name(text("name")),
                     from: text("from").chars().take(64).collect(),
+                    via: clean_via(text("via")),
                     code: text("code").chars().take(16).collect(),
                     with: clean_names(v.get("with")),
                     rename: v["rename"] == json!(true),
@@ -820,7 +836,7 @@ impl Daemon {
             map.values()
                 .filter(|r| r.decision == Decision::Waiting)
                 .map(|r| {
-                    let mut v = json!({"id": r.id, "kind": r.kind, "name": r.name, "with": r.with, "from": r.from, "code": r.code, "expires_ms": r.expires_ms, "at": self.station});
+                    let mut v = json!({"id": r.id, "kind": r.kind, "name": r.name, "with": r.with, "from": r.from, "via": r.via, "code": r.code, "expires_ms": r.expires_ms, "at": self.station});
                     self.request_names(&mut v, r.kind, &r.name, &r.with, &r.from, r.rename);
                     v
                 })
@@ -833,7 +849,7 @@ impl Daemon {
             requests
                 .into_iter()
                 .chain(map.values().map(|r| {
-                    let mut v = json!({"id": r.id, "kind": r.kind, "name": r.name, "with": r.with, "from": r.from, "code": r.code, "expires_ms": r.expires_ms, "at": r.at});
+                    let mut v = json!({"id": r.id, "kind": r.kind, "name": r.name, "with": r.with, "from": r.from, "via": r.via, "code": r.code, "expires_ms": r.expires_ms, "at": r.at});
                     self.request_names(&mut v, r.kind, &r.name, &r.with, &r.from, r.rename);
                     v
                 }))
@@ -874,6 +890,7 @@ impl Daemon {
         name: &str,
         with: Option<&Value>,
         from: &str,
+        via: &str,
         rename: bool,
     ) -> Result<Value> {
         let kind: &'static str = match kind {
@@ -894,6 +911,7 @@ impl Daemon {
             kind,
             name: name.clone(),
             from: from.to_string(),
+            via: clean_via(via),
             code: short_code(),
             with: with.clone(),
             rename: rename && kind == "station",
@@ -926,7 +944,7 @@ impl Daemon {
             None,
             None,
             None,
-            json!({"kind": kind, "name": name, "from": from, "with": with}),
+            json!({"kind": kind, "name": name, "from": from, "via": clean_via(via), "with": with}),
         );
         self.emit("trust.updated", None, None, json!({}));
         self.trust_relay_soon();
@@ -993,6 +1011,7 @@ impl Daemon {
             kind: "device",
             name,
             from: from.to_string(),
+            via: "link".to_string(),
             code: short_code(),
             with: vec![],
             rename: false,
@@ -1079,7 +1098,7 @@ impl Daemon {
             .unwrap()
             .values()
             .filter(|r| r.decision == Decision::Waiting && r.expires_ms > now)
-            .map(|r| json!({"id": r.id, "kind": r.kind, "name": r.name, "with": r.with, "from": r.from, "code": r.code, "expires_ms": r.expires_ms, "rename": r.rename}))
+            .map(|r| json!({"id": r.id, "kind": r.kind, "name": r.name, "with": r.with, "from": r.from, "via": r.via, "code": r.code, "expires_ms": r.expires_ms, "rename": r.rename}))
             .collect()
     }
 
@@ -1184,6 +1203,7 @@ impl Daemon {
                 kind,
                 name: clean_name(&text("name", 60)),
                 from: text("from", 64),
+                via: clean_via(&text("via", 80)),
                 code,
                 with: clean_names(r.get("with")),
                 rename: r["rename"] == json!(true),

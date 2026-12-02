@@ -295,7 +295,7 @@ pub(crate) async fn get(
     let (who, asked) = match q.get("ticket") {
         Some(ticket) => {
             match identify(&web, addr.ip()).await {
-                Remote::Loopback | Remote::Owner { .. } => {}
+                Remote::Loopback | Remote::Link | Remote::Owner { .. } => {}
                 Remote::Stranger(_) => {
                     return refuse((
                         StatusCode::FORBIDDEN,

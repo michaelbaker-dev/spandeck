@@ -748,6 +748,13 @@ pub mod local {
         Ok(same)
     }
 
+    /// A connection to a listener of this module, for a task.
+    pub async fn connect_async(
+        path: &Path,
+    ) -> io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
+        tokio::net::windows::named_pipe::ClientOptions::new().open(path)
+    }
+
     pub fn connect(path: &Path) -> io::Result<Conn> {
         let start = Instant::now();
         let file = loop {

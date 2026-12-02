@@ -1153,6 +1153,10 @@ function approvalRow(a, close) {
 // " and 2 other stations (a, b)": the fleet-mates a station says come with
 // it. Names from another machine: only ever put in as text.
 const cameWith = (w) => !(w || []).length ? '' : ` and ${w.length} other station${w.length === 1 ? '' : 's'} (${w.join(', ')})`;
+// How a request reached the station that was asked: over Tailscale, over a
+// link (with the near station's name, which is text from that machine), or
+// from that machine itself. A station from before this says nothing.
+const cameVia = (via) => { const v = String(via || ''); return v === 'tailscale' ? ', over Tailscale' : v === 'here' ? ', which is that machine itself' : v === 'link' ? ', over a link' : v.startsWith('link:') ? `, over the link from ${v.slice(5) || 'another machine'}` : ''; };
 // Stations and browsers asking to be let in, at any station of the fleet.
 // Approving one gives it control of every station, so the code shown here
 // must match the one it shows.
@@ -1166,7 +1170,7 @@ function trustPanel() {
     return h('div', {},
       h('h3', {}, 'Asking to be let in'),
       (t.requests || []).length ? h('div', { class: 'list' }, t.requests.map(r => h('div', { class: 'note unread' },
-        h('div', {}, h('b', {}, r.kind === 'station' ? `Station ${r.name}${cameWith(r.with)}` : r.name), h('span', { class: 'muted' }, ` · from ${r.from}${r.at && r.at !== t.station ? ` · asked at ${r.at}` : ''}`)),
+        h('div', {}, h('b', {}, r.kind === 'station' ? `Station ${r.name}${cameWith(r.with)}` : r.name), h('span', { class: 'muted request-from' }, ` · from ${r.from}${cameVia(r.via)}${r.at && r.at !== t.station ? ` · asked at ${r.at}` : ''}`)),
         h('div', {}, 'It shows the code ', h('b', { class: 'code' }, r.code), '. Approve only if you started this and the codes match: it will be able to control every station.',
           (r.with || []).length ? ` Its whole fleet joins this one: every station that holds its key, whatever names it gives. Browsers signed in to those stations sign in again; browsers signed in to this fleet are not affected.` : '',
           r.at && r.at !== t.station ? ` Your answer is passed to ${r.at}, the station that was asked, which hands over the key.` : ''),

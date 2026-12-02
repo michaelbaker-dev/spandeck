@@ -45,6 +45,7 @@ use tokio_tungstenite::tungstenite;
 mod fence;
 mod files;
 mod lanes;
+mod overlink;
 mod tls;
 use lanes::{Lane, Lines, Scope};
 use spandeck_core::typed;
@@ -402,6 +403,9 @@ pub async fn start(daemon: Daemon) -> anyhow::Result<Vec<SocketAddr>> {
             };
         }
     });
+    // What a link's helper brings is served through the same routes, at
+    // a socket of its own, from the first time one attaches.
+    overlink::offer(&daemon, app.clone());
     let mut pem = daemon.https.pem.subscribe();
     let mut listening = Listening {
         web,
@@ -550,6 +554,9 @@ fn origin_ok(
 }
 
 async fn identify(web: &Web, ip: IpAddr) -> Remote {
+    if ip == spandeck_core::fleet::LINK_IP {
+        return Remote::Link;
+    }
     if ip.is_loopback() {
         return Remote::Loopback;
     }
@@ -593,7 +600,7 @@ async fn caller(
         // Tailscale says which device is connecting, not which program on
         // it. So every caller also proves itself: a station in this fleet
         // with a signature, a browser with a token the owner approved.
-        Remote::Loopback | Remote::Owner { .. } => {
+        Remote::Loopback | Remote::Link | Remote::Owner { .. } => {
             // A page loaded from another member's deck: only a browser's
             // own token, which every station of the fleet already takes.
             // Never this station's local token, a pane's, or a signature.
@@ -704,44 +711,82 @@ async fn http_rpc(
 async fn device_request(
     State(web): State<Web>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    over: Option<axum::Extension<overlink::OverLink>>,
     headers: HeaderMap,
     Via(secure): Via,
     Json(body): Json<Value>,
 ) -> axum::response::Response {
-    device_call(&web, &addr, &headers, secure, |ip| {
-        web.daemon.trust_request(
-            "device",
-            body.get("name")
-                .and_then(|n| n.as_str())
-                .unwrap_or("a browser"),
-            None,
-            ip,
-            false,
-        )
-    })
+    let over = over.map(|o| o.0);
+    device_call(
+        &web,
+        &addr,
+        over.as_ref(),
+        true,
+        &headers,
+        secure,
+        |ip, via| {
+            web.daemon.trust_request(
+                "device",
+                body.get("name")
+                    .and_then(|n| n.as_str())
+                    .unwrap_or("a browser"),
+                None,
+                ip,
+                via,
+                false,
+            )
+        },
+    )
     .await
 }
 
 async fn device_collect(
     State(web): State<Web>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    over: Option<axum::Extension<overlink::OverLink>>,
     headers: HeaderMap,
     Via(secure): Via,
     Json(body): Json<Value>,
 ) -> axum::response::Response {
     let get = |k: &str| body.get(k).and_then(|v| v.as_str()).unwrap_or("");
-    device_call(&web, &addr, &headers, secure, |ip| {
-        web.daemon.trust_collect(get("id"), get("collect"), ip)
-    })
+    let over = over.map(|o| o.0);
+    device_call(
+        &web,
+        &addr,
+        over.as_ref(),
+        false,
+        &headers,
+        secure,
+        |ip, _| web.daemon.trust_collect(get("id"), get("collect"), ip),
+    )
     .await
 }
 
+/// How a request reached this station, for the owner to read with the
+/// approval: "tailscale", "here", or "link:<the near station>".
+fn came_via(remote: &Remote, over: Option<&overlink::OverLink>) -> String {
+    match (remote, over) {
+        (Remote::Link, Some(over)) => format!("link:{}", over.0),
+        (Remote::Link, None) => "link".to_string(),
+        (Remote::Loopback, _) => "here".to_string(),
+        _ => "tailscale".to_string(),
+    }
+}
+
+/// Said to a request to be let in that came to 127.0.0.1 on a station of
+/// a link: on a machine other people log in to, any of them can send one.
+const NOT_FROM_LOOPBACK: &str = "this station is one of a link, where a request to be let in is not taken from 127.0.0.1 (any user of this machine could have sent it): ask over the link, or sign this browser in with `spandeck cc` at this machine";
+
+/// `asking`: this is a request to be let in, which a station of a link
+/// does not take from plain 127.0.0.1.
 async fn device_call(
     web: &Web,
     addr: &SocketAddr,
+    over: Option<&overlink::OverLink>,
+    asking: bool,
     headers: &HeaderMap,
     secure: bool,
-    f: impl FnOnce(&str) -> spandeck_core::daemon::Result<Value>,
+    f: impl FnOnce(&str, &str) -> spandeck_core::daemon::Result<Value>,
 ) -> axum::response::Response {
     if let Err(e) = origin_ok(web, headers, secure, false) {
         return refuse(e);
@@ -756,7 +801,16 @@ async fn device_call(
             "this device is not under your Tailscale login",
         ));
     }
-    match f(&addr.ip().to_string()) {
+    if asking && remote == Remote::Loopback && web.daemon.link_station() {
+        return refuse((StatusCode::FORBIDDEN, NOT_FROM_LOOPBACK));
+    }
+    // What came over a link is kept under this station's own address on
+    // 127.0.0.1, as the entry `link.signin` makes is.
+    let from = match remote {
+        Remote::Link => web.daemon.link_from(),
+        _ => addr.ip().to_string(),
+    };
+    match f(&from, &came_via(&remote, over)) {
         Ok(result) => Json(json!({"result": result})).into_response(),
         Err(e) => (
             StatusCode::BAD_REQUEST,
@@ -770,6 +824,7 @@ async fn device_call(
 async fn peer_rpc(
     State(web): State<Web>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    over: Option<axum::Extension<overlink::OverLink>>,
     headers: HeaderMap,
     raw: axum::body::Bytes,
 ) -> axum::response::Response {
@@ -796,7 +851,17 @@ async fn peer_rpc(
     let params = body.get("params").cloned().unwrap_or(json!({}));
     // What any device under the owner's login may ask without the fleet key:
     // who are you, and to be let in. Nothing is granted until the owner approves.
-    let asker = addr.ip().to_string();
+    let asker = match remote {
+        Remote::Link => web.daemon.link_from(),
+        _ => addr.ip().to_string(),
+    };
+    let via = came_via(&remote, over.as_ref().map(|o| &o.0));
+    if matches!(method, "fleet.join.request")
+        && remote == Remote::Loopback
+        && web.daemon.link_station()
+    {
+        return refuse((StatusCode::FORBIDDEN, NOT_FROM_LOOPBACK));
+    }
     let open = match method {
         "station.hello" => Some(Ok(json!({
             "station": web.daemon.station,
@@ -821,6 +886,7 @@ async fn peer_rpc(
                     .unwrap_or(&from),
                 params.get("with"),
                 &asker,
+                &via,
                 // It can be given a name as it is let in (rename.rs).
                 params.get("rename") == Some(&json!(true)),
             ),
@@ -1143,7 +1209,7 @@ async fn ping_upgrade(
             ))
         }
         Remote::NoTailscale => return refuse((StatusCode::SERVICE_UNAVAILABLE, NO_TAILSCALE)),
-        Remote::Loopback | Remote::Owner { .. } => {}
+        Remote::Loopback | Remote::Link | Remote::Owner { .. } => {}
     }
     ws.max_message_size(256).on_upgrade(move |mut socket| async move {
         let hello = json!({"station": web.daemon.station, "version": spandeck_core::VERSION, "build": assets_build(), "caps": web.daemon.caps()});

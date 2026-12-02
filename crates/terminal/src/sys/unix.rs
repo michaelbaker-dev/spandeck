@@ -321,6 +321,11 @@ pub mod local {
         Conn::connect(path)
     }
 
+    /// A connection to a listener of this module, for a task.
+    pub async fn connect_async(path: &Path) -> io::Result<Stream> {
+        Stream::connect(path).await
+    }
+
     /// Where the socket is when the system keeps such things outside the
     /// file system. Unix sockets are files: there is no such place.
     pub fn pipe_name(_tag: &str) -> Option<PathBuf> {
