@@ -370,6 +370,37 @@ days, not hours.
     carries no token: it carries a code the far station exchanges for the token once,
     within two minutes, with a caller on its own machine. The far station's own token
     never leaves it, and no token passes through the station you are at.
+  - *Signing a link in with a password* (2 Dec 2026). A link is tried first with
+    `BatchMode`, as before. When ssh wants a password you may give it at the station
+    that has the link: `spandeck link signin <name>`, or **Sign in** under Links in that
+    station's own deck (`link.unlock`). It is the owner's call alone, on no agent's list,
+    no station's and not the read-only one, and it is never passed from one station to
+    another, so the password goes only to the station you are signed in to. It is taken
+    out of the request at once, held in memory, handed to ssh through its askpass helper
+    over a socket only your user can open, once and only for a prompt that asks for a
+    password, and wiped. It is in no file, log, event, error, command line or
+    environment. ssh is run with `NumberOfPasswordPrompts=1`; a wrong password is said
+    and never tried again by itself, and three sign-ins a minute are taken for one link,
+    then none until a minute has passed. The connection that results is spandeck's own
+    control master, at a socket in the station's own folder given with `-S` before any
+    word of yours, so your own shared connections and their forwards are never used,
+    replaced or closed; host keys are still never accepted for you
+    (`StrictHostKeyChecking=yes`). Holding the link closed or removing it ends that
+    connection. *What it adds:* while that connection lives, anything running as your
+    user on the near machine can open sessions to the far machine through the socket
+    without a password, as with any ssh shared connection of your own.
+  - *The notice that a link needs you* is made of the link's name, which is from your
+    own config, and fixed words: nothing the far side or ssh printed is in it. On a Mac
+    it is an alert shown by `osascript`, with the words passed as arguments and never as
+    part of a script.
+  - *What comes over a link is told apart from what the far machine itself sent.* The
+    helper brings the near side's connections to a socket only the far station's user
+    can open (made when a helper first attaches, never before), and a connection there
+    is marked as a link's. On a station of a link, a request to sign a browser in or to
+    join that arrives on `127.0.0.1` is refused: on a server other people log in to, any
+    of them could send one and hope you approve it. Every request under Access says how
+    it came. The far station's web listener is still on `127.0.0.1` (see the limits):
+    every call there needs a token, and now nobody can ask there to be given one.
   - *Who may ask.* The calls of a link are taken only on a station's private local
     socket and only with that station's own token. An agent, another station, a
     signed-in browser and a request passed on between stations are all refused them.

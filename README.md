@@ -393,12 +393,34 @@ afterwards. devbox lists the browser under Access, where you can sign it out.
 ```
 spandeck link list                   # each link: its port, how it stands, the far station, the round trip
 spandeck link open devbox            # sign this machine's browser in to devbox again, and print the address
+spandeck link signin devbox          # ssh wants your password: give it once, here, without it being shown
 spandeck link down devbox            # hold the link closed
 spandeck link up devbox              # open it again, or try now
 spandeck link add --name devbox      # look at devbox again: offers a newer release, and what [pane_env] lacks
 spandeck link remove devbox          # take the link out of this machine's config; devbox is not touched
 spandeck link remove devbox --uninstall   # first stop and uninstall spandeck on devbox (--erase: its settings and history too)
 ```
+
+**When ssh wants a password.** A link is always tried first as your own `ssh` would
+connect: your keys, your agent, your own shared connection, and no question. On a
+server that takes passwords only, the link then says "needs you", once: an entry in the
+Inbox and a notice on this machine's desktop with a **Sign in** button. Sign in under
+**Links** in this machine's Control Deck, or with `spandeck link signin devbox`. The
+password is used for one connection and kept nowhere. That connection is spandeck's
+own (never your `ControlPath`), and the link reconnects through it without asking again
+until it is really gone: the machine slept, the network changed, or it restarted. A
+wrong password is said and is never tried a second time by itself, since an account can
+lock after a few. On Windows, whose `ssh` keeps no shared connection, sign in in a
+terminal as before (`ssh me@devbox true`, then `spandeck link up devbox`).
+
+On a station that has a link, or that a link reaches, a browser or a station that asks
+to be let in must come over the link (or sign in with `spandeck cc` at that machine): a
+request sent to `127.0.0.1` is refused there, because on a shared server any user could
+send one. Under Access, each request says where it came from: over Tailscale, over the
+link from a named station, or that machine itself.
+
+Stations never call each other through an HTTP proxy, whatever `HTTP(S)_PROXY` says;
+releases, prices, tools and the vault still do.
 
 `[pane_env]` is a table in a station's `config.toml`: variables set for every pane's
 process on that station.
