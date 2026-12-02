@@ -289,8 +289,12 @@ impl Near {
 
     /// A sign-in made its connection: try the link now, through it.
     pub(crate) fn signed_in(&self) {
-        self.state(CONNECTING, "");
-        self.kick.notify_one();
+        // One that is up already (its connection was still there) stays
+        // as it is.
+        if self.status.lock().unwrap().state != UP {
+            self.state(CONNECTING, "");
+            self.kick.notify_one();
+        }
     }
 
     /// No carrier is to run now: the owner holds the link closed, or this
