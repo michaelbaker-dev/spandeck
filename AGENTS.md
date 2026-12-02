@@ -11,3 +11,27 @@
 7. Anything that lets a caller act on a station goes through `rpc.rs`, where agents,
    other stations and the user have separate method lists. Agents never get a method that
    administers a station.
+
+## Working from issues
+
+Every bug, update and feature goes through an issue on GitHub (issue #1 has the owner's words).
+
+1. **An issue says what to do.** Read it (`gh issue view <n>`, or the vault's GitHub key), comments
+   included: a later comment in the owner's words overrides the body. Then this file and
+   `DECISIONS.md`, which win where they disagree with an issue. The label `question` means a
+   decision is needed first: do not build.
+2. **This machine (spark2) builds and tests.** Commits as usual, with `(#<n>)` in the subject.
+   `scripts/check.sh`, the merge tier for what changed, and the full workspace tests. Before
+   calling it done, test end to end on real machines everything the change touches; Tailscale is
+   always checked with `scripts/canary.sh` and `docs/beta-checklist.md`.
+3. **A release candidate.** Tag `vX.Y.Z-rcN`, on the owner's word, and comment on the issue with
+   the tag, what changed and what to test. It is a prerelease: no station is offered it unless it
+   is named (`spandeck update vX.Y.Z-rcN`). `spandeck update <earlier version>` rolls back.
+4. **The testing machine reports** on the issue: versions, steps, what was seen. A failure is a
+   comment on the same issue; a new problem is a new issue.
+5. **Done.** When the acceptance test passes, tag the final `vX.Y.Z` and close the issue with it.
+6. **One machine pushes code.** Testing machines read, comment and file issues, and never push
+   code or tags.
+7. **The repository is public.** Nothing private (networks, hosts, addresses, employers) goes into
+   an issue or a comment. Security problems go through Security → Report a vulnerability
+   (`SECURITY.md`).
