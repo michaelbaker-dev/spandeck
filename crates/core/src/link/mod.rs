@@ -20,6 +20,7 @@ pub mod conn;
 pub mod helper;
 pub mod mux;
 pub mod near;
+pub mod signin;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -98,12 +99,26 @@ pub fn is_ssh(program: &str) -> bool {
 /// far side's command. For anything else (`docker exec -i box`, say):
 /// `spandeck link --stdio` is added as arguments.
 pub fn carrier_argv(cmd: &[String]) -> Vec<String> {
+    carrier_argv_through(cmd, None)
+}
+
+/// The same, through the connection a sign-in made (signin.rs) when
+/// there is one: spandeck's own control socket, given before anything of
+/// the owner's, and never as a master. With none, the command is what it
+/// always was.
+pub fn carrier_argv_through(cmd: &[String], control: Option<&std::path::Path>) -> Vec<String> {
     let Some(program) = cmd.first() else {
         return vec![];
     };
     let mut argv = vec![program.clone()];
     if is_ssh(program) {
         argv.push("-T".into());
+        if let Some(control) = control {
+            argv.push("-S".into());
+            argv.push(control.to_string_lossy().into_owned());
+            argv.push("-o".into());
+            argv.push("ControlMaster=no".into());
+        }
         for option in SSH_OPTIONS {
             argv.push("-o".into());
             argv.push((*option).to_string());
@@ -223,7 +238,7 @@ impl Daemon {
 
     // ------------------------------------------------------ the near side
 
-    fn link_named(&self, params: &Value) -> Result<Arc<near::Near>> {
+    pub(crate) fn link_named(&self, params: &Value) -> Result<Arc<near::Near>> {
         let name = params["name"]
             .as_str()
             .ok_or_else(|| invalid("missing parameter: name"))?;

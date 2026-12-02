@@ -24,7 +24,7 @@ use tokio::sync::Notify;
 
 use super::conn::Conn;
 use super::mux::{clean, kind, Mux};
-use super::{carrier_argv, is_ssh, plain_name, LinkConfig};
+use super::{is_ssh, plain_name, LinkConfig};
 use crate::daemon::{invalid, Daemon, Result};
 use crate::paths::now_ms;
 
@@ -68,6 +68,8 @@ struct Status {
     said: String,
     /// Why the local port is not open, when it is not.
     port_trouble: Option<String>,
+    /// It needs the owner because ssh wants them to sign in.
+    signin: bool,
 }
 
 pub struct Near {
@@ -87,6 +89,12 @@ pub struct Near {
     /// Told when it is gone, for the task that holds the port.
     quit: Notify,
     file: std::path::PathBuf,
+    /// A sign-in with a password is under way (signin.rs).
+    pub(crate) signing: AtomicBool,
+    /// When the last sign-ins were tried: a few a minute, then a wait.
+    tries: Mutex<VecDeque<Instant>>,
+    /// The owner has been told that this link needs them, this time.
+    told: AtomicBool,
 }
 
 /// What is kept of a link between runs. No secret is in it.
@@ -126,7 +134,7 @@ fn retry_in(attempt: u32) -> Duration {
 }
 
 /// The carrier's command as the owner would type it.
-fn typed(cmd: &[String]) -> String {
+pub(crate) fn typed(cmd: &[String]) -> String {
     cmd.iter()
         .map(|a| {
             if a.chars()
@@ -140,6 +148,20 @@ fn typed(cmd: &[String]) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Do ssh's words say it wants the owner to sign in?
+fn wants_signin(all: &str) -> bool {
+    [
+        "permission denied",
+        "too many authentication failures",
+        "passphrase",
+        "password",
+        "verification code",
+        "authentication failed",
+    ]
+    .iter()
+    .any(|w| all.contains(w))
 }
 
 /// What a carrier that never said hello means: the sentence for the
@@ -169,17 +191,16 @@ fn why_not(
             true,
         );
     }
-    if has(&[
-        "permission denied",
-        "too many authentication failures",
-        "passphrase",
-        "password",
-        "verification code",
-        "authentication failed",
-    ]) {
+    if wants_signin(&all) {
+        let with_password = match super::signin::possible(cmd) {
+            true => format!(
+                "With a password: `spandeck link signin {name}`, or Sign in to {name} in this station's Control Deck. With a key's passphrase, a code or a touch, spandeck never answers for you: "
+            ),
+            false => "spandeck never answers that for you: ".to_string(),
+        };
         return (
             format!(
-                "ssh wants you to sign in ({last}), and spandeck never answers that for you. In a terminal run `{} true`, sign in, {then}",
+                "ssh wants you to sign in ({last}). {with_password}In a terminal run `{} true`, sign in, {then}",
                 typed(cmd)
             ),
             true,
@@ -242,7 +263,34 @@ impl Near {
                 s.rtt_ms = None;
                 s.pid = None;
             }
+            if state != NEEDS_YOU {
+                s.signin = false;
+            }
         });
+    }
+
+    /// May a sign-in be tried now? A few a minute, then a wait
+    /// (signin.rs). Counts this one when it may.
+    pub(crate) fn try_now(&self) -> bool {
+        let mut tries = self.tries.lock().unwrap();
+        let now = Instant::now();
+        while tries
+            .front()
+            .is_some_and(|t| now.duration_since(*t) >= super::signin::TRIES_IN)
+        {
+            tries.pop_front();
+        }
+        if tries.len() >= super::signin::TRIES {
+            return false;
+        }
+        tries.push_back(now);
+        true
+    }
+
+    /// A sign-in made its connection: try the link now, through it.
+    pub(crate) fn signed_in(&self) {
+        self.state(CONNECTING, "");
+        self.kick.notify_one();
     }
 
     /// No carrier is to run now: the owner holds the link closed, or this
@@ -278,6 +326,9 @@ impl Near {
             "rtt_ms": s.rtt_ms,
             "pid": s.pid,
             "said": s.said,
+            // It wants a password, and one may be given here (`spandeck
+            // link signin`, or Sign in in this station's deck).
+            "signin": s.signin && super::signin::possible(&self.cmd),
             "port_trouble": s.port_trouble,
             "now_ms": now_ms(),
         })
@@ -428,6 +479,7 @@ impl Daemon {
                     pid: None,
                     said: trouble.clone().unwrap_or_default(),
                     port_trouble: None,
+                    signin: false,
                 }),
                 conn: Mutex::new(None),
                 kick: Notify::new(),
@@ -436,6 +488,9 @@ impl Daemon {
                 gone: AtomicBool::new(false),
                 quit: Notify::new(),
                 file,
+                signing: AtomicBool::new(false),
+                tries: Mutex::new(VecDeque::new()),
+                told: AtomicBool::new(false),
             });
             links.push(link.clone());
             match trouble {
@@ -518,6 +573,29 @@ impl Daemon {
             );
         }
         Ok(json!({"added": added, "removed": removed, "links": self.link_list()}))
+    }
+
+    /// A link has come to need the owner's password: said where the
+    /// owner is. An Inbox entry (and the push when away), and a notice
+    /// on this machine's desktop whose button opens this station's deck
+    /// at its links. The words are made of local names only: nothing the
+    /// far side or ssh said is in them.
+    pub(crate) fn link_needs_owner(&self, name: &str) {
+        let title = format!("{name} needs you to sign in");
+        let body = format!(
+            "The link {name} wants your password. Sign in to it in this station's Control Deck (Links), or run `spandeck link signin {name}`. It is asked once, and used for one connection."
+        );
+        self.notify("needs_you", None, None, &title, &body);
+        let url = format!("http://127.0.0.1:{}/#links", self.cfg.web_port);
+        let shown = spandeck_terminal::sys::desktop_notice(&title, &body, "Sign in", &url);
+        self.record(
+            "link.needs_you",
+            None,
+            None,
+            None,
+            None,
+            json!({"link": name, "desktop": shown}),
+        );
     }
 
     /// Has this station any link now?
@@ -663,11 +741,15 @@ async fn run(d: Daemon, link: Arc<Near>) {
     let mut attempt: u32 = 0;
     loop {
         if link.gone.load(Ordering::SeqCst) {
+            // Its sign-in's connection goes with it.
+            super::signin::forget(&d, &link).await;
             return;
         }
         if link.parked(&d) {
             if link.held.load(Ordering::SeqCst) {
                 link.state(HELD, "");
+                // Held closed is closed: nothing stays connected.
+                super::signin::forget(&d, &link).await;
             }
             link.kick.notified().await;
             attempt = 0;
@@ -726,7 +808,9 @@ fn stderr_lines(
 
 /// One run of the carrier, from starting it to its end.
 async fn once(d: &Daemon, link: &Arc<Near>) -> Ended {
-    let argv = carrier_argv(&link.cmd);
+    // Through the connection a sign-in made, while it is there.
+    let control = super::signin::usable(d, link).await;
+    let argv = super::carrier_argv_through(&link.cmd, control.as_deref());
     let mut cmd = std::process::Command::new(&argv[0]);
     cmd.args(&argv[1..]);
     // The carrier is not this station's program: it is told nothing of
@@ -805,7 +889,18 @@ async fn once(d: &Daemon, link: &Arc<Near>) -> Ended {
             if link.status.lock().unwrap().said != said {
                 tracing::warn!(link = %link.name, %said, "a link did not come up");
             }
-            return failed(link, said, needs_you);
+            let signin =
+                needs_you && wants_signin(&format!("{}\n{why}", lines.join("\n")).to_lowercase());
+            let ended = failed(link, said, needs_you);
+            if signin && super::signin::possible(&link.cmd) {
+                link.set(|s| s.signin = true);
+                // Told once for each time it comes to need the owner,
+                // never once a try.
+                if !link.told.swap(true, Ordering::SeqCst) {
+                    d.link_needs_owner(&link.name);
+                }
+            }
+            return ended;
         }
     };
     // Up. What the far side says of itself is text, cleaned and short.
@@ -822,6 +917,7 @@ async fn once(d: &Daemon, link: &Arc<Near>) -> Ended {
         s.os = text("os");
         s.pid = child.id();
     });
+    link.told.store(false, Ordering::SeqCst);
     let carrier = typed(&link.cmd);
     d.record(
         "link.up",

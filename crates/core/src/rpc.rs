@@ -153,6 +153,11 @@ const NOT_FORWARDED: &[&str] = &[
     // A download's ticket is taken by the station the browser asks, and
     // by no other (files.rs).
     "files.ticket",
+    // A link's sign-in carries a password, for the station that has the
+    // link and no other; and its links are that station's own to show
+    // (link/signin.rs).
+    "link.unlock",
+    "link.view",
 ];
 
 /// The owner's calls that only look, or only say what has been looked at,
@@ -257,6 +262,8 @@ const OWNER_READS: &[&str] = &[
     "pane.conversation.detail",
     "pane.titles",
     "pane.last_session",
+    // This station's links, for its own deck (link/signin.rs).
+    "link.view",
     // The tools for agents (tools.rs): the owner's alone, since a custom
     // tool's settings can hold credentials. On no other list.
     "tools.catalogue",
@@ -785,6 +792,7 @@ fn wait_answer(mut view: Value, message: Option<(String, String)>, timed_out: bo
 /// id, to a station of any version. Not the read-only list: `msg.inbox`
 /// marks what it returns as read, so it is done once by its id instead.
 const REPEATABLE: &[&str] = &[
+    "link.view",
     "tools.catalogue",
     "tools.list",
     "tools.status",
@@ -2399,6 +2407,20 @@ impl Daemon {
                     .await
                     .map_err(|e| Error::Other(anyhow::anyhow!("{e}")))??
             }
+            // This station's links, for its own deck.
+            "link.view" => self.link_list(),
+            // Sign a link in with a password. It leaves the request here
+            // and lives until ssh has taken it or given up.
+            "link.unlock" => {
+                let password = match params.as_object_mut().and_then(|o| o.remove("password")) {
+                    Some(Value::String(text)) if !text.is_empty() => {
+                        crate::askpass::Secret::new(text)
+                    }
+                    _ => return Err(invalid("missing parameter: password")),
+                };
+                let link = self.link_named(&params)?;
+                self.link_unlock(link, password).await?
+            }
             "fleet.view" => self.fleet_view(),
             "fleet.refresh" => {
                 self.discover_peers().await;
@@ -3594,6 +3616,19 @@ mod tests {
         assert!(allowed(Authority::Owner, "tailnet.operator"));
         assert!(not_forwarded("tailnet.operator") && !reads("tailnet.operator"));
         assert_eq!(class("tailnet.operator", &none), Class::Never);
+        // A link's sign-in (2 Dec 2026, issue #2): "the owner only, at the
+        // station that has the link". It carries a password, so it is
+        // never passed from one station to another, never kept, and on
+        // no list but the owner's. Showing the links is the same
+        // station's alone.
+        for who in [Authority::Agent, Authority::Peer, Authority::ReadOnly] {
+            assert!(!allowed(who, "link.unlock"), "{who:?}");
+            assert!(!allowed(who, "link.view"), "{who:?}");
+        }
+        assert!(allowed(Authority::Owner, "link.unlock"));
+        assert!(not_forwarded("link.unlock") && !reads("link.unlock"));
+        assert!(not_forwarded("link.view"));
+        assert_eq!(class("link.unlock", &json!({"name": "x"})), Class::Never);
         // The folder-trust choice (16 Nov 2026) is the owner's alone, by
         // the same rule: starting a pane with it, the one tap, the list
         // and the project's switch are on no agent's list, no station's

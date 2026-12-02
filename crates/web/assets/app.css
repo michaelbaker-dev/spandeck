@@ -1526,3 +1526,7 @@ button.side-row.st-quiet { width: 100%; margin-top: 2px; background: none; borde
 /* A pane on a phone: its bar is on its station's colour and names the station first. */
 .chat-bar.st-bar { background: var(--st-band); box-shadow: inset 4px 0 0 var(--st-edge); }
 .chat-title .st-name { color: var(--st-ink); font-weight: 600; }
+
+/* The Links panel: a link's state and its sign-in. */
+.links-list .link-signin input { flex: 1; min-width: 0; }
+.links-list .link-said { white-space: pre-wrap; overflow-wrap: anywhere; }

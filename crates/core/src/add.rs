@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use crate::daemon::{invalid, Daemon, Error, Result};
 use crate::fleet::{tailscale_status, Peer};
@@ -58,21 +58,8 @@ const SEEN_TIMEOUT: Duration = Duration::from_secs(120);
 const CONFIRM_WAIT: Duration = Duration::from_secs(240);
 const KEPT_LINES: usize = 300;
 
-/// A password held for one connection. Wiped when dropped. Deliberately has
-/// no `Debug`, `Display`, `Clone` or `Serialize`.
-pub struct Secret(Vec<u8>);
-
-impl Secret {
-    pub fn new(text: String) -> Secret {
-        Secret(text.into_bytes())
-    }
-}
-
-impl Drop for Secret {
-    fn drop(&mut self) {
-        self.0.fill(0);
-    }
-}
+use crate::askpass::serve as askpass_serve;
+pub use crate::askpass::Secret;
 
 /// How a newly installed station gets into the fleet. Today there is one
 /// way: it asks, and the owner approves the code it shows. A single-use
@@ -2473,45 +2460,6 @@ fn no_source_words(
         "{}, {neither}{fleet}. Add it when a station of your fleet can reach {host} (any of them then supplies it), or from a station that is the same kind of machine, which sends its own copy. {same}",
         why_words(name, host, why)
     )
-}
-
-/// Answer ssh's askpass helper. The password goes out once, for a prompt
-/// that asks for a password, to a helper that knows the nonce. A second
-/// prompt (the first password was wrong) gets nothing, so ssh gives up
-/// instead of trying again.
-async fn askpass_serve(
-    mut listener: spandeck_terminal::sys::local::Listener,
-    nonce: String,
-    mut password: Option<Secret>,
-    asked: Arc<AtomicBool>,
-) {
-    loop {
-        let Ok(stream) = listener.accept().await else {
-            return;
-        };
-        let (read, mut write) = tokio::io::split(stream);
-        let mut lines = BufReader::new(read.take(4096)).lines();
-        let two = tokio::time::timeout(Duration::from_secs(5), async {
-            let nonce = lines.next_line().await.ok().flatten()?;
-            let prompt = lines.next_line().await.ok().flatten()?;
-            Some((nonce, prompt))
-        })
-        .await;
-        let Ok(Some((theirs, prompt))) = two else {
-            continue;
-        };
-        if !crate::rpc::constant_eq(&theirs, &nonce) {
-            continue;
-        }
-        let prompt = prompt.to_lowercase();
-        if prompt.contains("password") && !prompt.contains("passphrase") {
-            if let Some(secret) = password.take() {
-                asked.store(true, Ordering::SeqCst);
-                let _ = write.write_all(&secret.0).await;
-            }
-        }
-        let _ = write.shutdown().await;
-    }
 }
 
 #[cfg(test)]

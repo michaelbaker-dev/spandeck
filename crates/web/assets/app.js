@@ -338,6 +338,7 @@ async function refresh({ timer = false } = {}) {
   await askFleet();
   const asked = onlineStations().map(st => askStation(st, { full, timer }));
   if (firstRound || full || addActive() || addDlg) askAdding();
+  loadLinks();
   firstRound = false;
   const all = Promise.all(asked).then(() => { if (timer) refreshTook(performance.now() - began); });
   await Promise.race([all, new Promise(r => setTimeout(r, 2000))]);
@@ -1183,6 +1184,63 @@ function trustPanel() {
         : h('p', { class: 'muted' }, 'None. A browser on another device asks to sign in the first time it opens the Control Deck.'),
       h('p', { class: 'muted small' }, 'The same list on every station of the fleet: a browser approved at one is accepted by all, and signing one out here signs it out everywhere.'),
       h('p', { class: 'muted' }, `Fleet ${t.fleet || ''}. To add a station that is running, choose "Add … to this fleet" on its tile; to add a machine that has no spandeck yet, use Add a machine. Either way you approve its code here or at any station of this fleet. If it is in a fleet of its own, every station of that fleet joins with it: there is one fleet afterwards.`));
+  });
+}
+
+// The links of the station serving this deck (stations it reaches over the
+// owner's own ssh), and signing one in when ssh wants a password. Asked of
+// this station alone: a link's sign-in is never passed on to another. Every
+// name, version and sentence here may hold text from another machine, and
+// is only ever put in as text.
+let linksAsking = false;
+function loadLinks() {
+  if (linksAsking || !hasCap(api.station, 'link')) return;
+  linksAsking = true;
+  api.call('link.view').then((v) => {
+    const was = JSON.stringify(S.links || []);
+    S.links = Array.isArray(v) ? v : [];
+    if (JSON.stringify(S.links) !== was) updateSoon();
+  }).catch(() => { /* a station from before this: no button */ }).finally(() => { linksAsking = false; });
+}
+const linkWaits = () => (S.links || []).filter(l => l.signin).length;
+function linksPanel() {
+  dialog(`Links of ${api.station}`, (close) => {
+    const list = h('div', { class: 'list links-list' });
+    const draw = () => {
+      const links = S.links || [];
+      list.replaceChildren(...(links.length ? links.map(l => {
+        const far = [l.station, l.version].filter(Boolean).join(' ');
+        const row = h('div', { class: 'note' + (l.signin ? ' unread' : ''), 'data-link': String(l.name) },
+          h('div', { class: 'row' }, h('b', {}, String(l.name)), h('span', { class: 'chip link-state ' + (l.state === 'up' ? 'ok' : l.state === 'needs you' ? 'warn' : '') }, String(l.state)),
+            h('span', { class: 'muted' }, [far, l.since_ms ? `${ago(l.since_ms)} ago` : ''].filter(Boolean).join(' · '))),
+          l.said ? h('div', { class: 'muted small link-said' }, String(l.said)) : null,
+          l.port ? h('div', { class: 'muted small' }, `Its own Control Deck, on this machine: http://localhost:${l.port}/ (\`spandeck link open ${l.name}\` signs a browser in).`) : null);
+        if (l.signin) {
+          const pass = h('input', { type: 'password', autocomplete: 'off', autocapitalize: 'none', autocorrect: 'off', spellcheck: false, placeholder: 'password', 'aria-label': `Password for the link ${l.name}` });
+          const said = h('div', { class: 'warn-text small link-signin-said', role: 'status' });
+          const btn = h('button', { class: 'primary' }, 'Sign in');
+          const go = () => {
+            const password = pass.value;
+            if (!password) return;
+            // Out of the page as soon as it is sent.
+            pass.value = '';
+            btn.disabled = true; said.textContent = 'Signing in…';
+            api.call('link.unlock', { name: l.name, password }).then(() => { said.textContent = ''; toast(`Signed in to ${l.name}`); loadLinks(); setTimeout(loadLinks, 2500); })
+              .catch((e) => { said.textContent = e.message; })
+              .finally(() => { btn.disabled = false; });
+          };
+          btn.onclick = go;
+          pass.onkeydown = (e) => { if (e.key === 'Enter') go(); };
+          row.append(h('div', { class: 'row link-signin' }, pass, btn), said,
+            h('div', { class: 'muted small' }, 'Used for one connection, which then serves this link until it is really gone (sleep, a network change, a reboot). It is kept nowhere, and a wrong password is never tried again by itself.'));
+        }
+        return row;
+      }) : [h('p', { class: 'muted' }, 'This station has no links. `spandeck link add me@host`, in a terminal at this machine, makes one over your own ssh.')]));
+    };
+    draw();
+    const t = setInterval(() => { if (!list.isConnected) return clearInterval(t); loadLinks(); if (!list.querySelector('input:focus, button:disabled')) draw(); }, 2000);
+    return h('div', {}, list,
+      h('p', { class: 'muted small' }, 'A link is added, removed, held and opened from this machine\'s own command line (`spandeck link`). Nothing here names a host.'));
   });
 }
 
@@ -2271,6 +2329,7 @@ function topbar() {
     h('button', { class: S.approvals.length ? 'attn' : '', onclick: approvalsPanel }, 'Approvals', S.approvals.length ? h('span', { class: 'count' }, S.approvals.length) : null),
     h('button', { onclick: inboxPanel }, 'Inbox', unread ? h('span', { class: 'count' }, unread) : null),
     (S.trust?.requests?.length || S.trust?.outgoing) || !isPhone() ? h('button', { class: S.trust?.requests?.length ? 'attn' : '', onclick: trustPanel, title: 'Stations and browsers allowed to control your fleet' }, 'Access', S.trust?.requests?.length ? h('span', { class: 'count' }, S.trust.requests.length) : null) : null,
+    (S.links || []).length && (linkWaits() || !isPhone()) ? h('button', { class: 'links-btn' + (linkWaits() ? ' attn' : ''), onclick: linksPanel, title: 'Stations this one reaches over your own ssh' }, 'Links', linkWaits() ? h('span', { class: 'count' }, linkWaits()) : null) : null,
     isPhone() ? null : h('button', { onclick: fleetUsageDialog, title: 'Tokens and estimated cost, per station, project, pane and model' }, 'Usage'),
     isPhone() ? null : h('button', { class: 'perf-btn', onclick: () => go('#/perf'), 'aria-label': trouble ? 'Performance: something needs a look' : 'Performance', title: 'Where time goes on every station, the links between them, and Tailscale keys' }, 'Performance', trouble ? h('span', { class: 'perf-dot', 'aria-hidden': 'true' }) : null),
     isPhone() ? null : h('button', { onclick: setupPanel, title: 'MCP servers, skills and model defaults for every agent' }, 'Agent setup'),
@@ -5250,7 +5309,9 @@ api.onStatus(() => {
 fo.shell();
 fo.boot().then((ok) => {
   if (!ok) return render();
-  if (!location.hash || location.hash === '#') history.replaceState(null, '', '#/fleet');
+  // A desktop notice's button ("<link> needs you to sign in") leads here.
+  const toLinks = location.hash === '#links';
+  if (!location.hash || location.hash === '#' || toLinks) history.replaceState(null, '', '#/fleet');
   render();
-  refresh();
+  refresh().then(() => { if (toLinks) api.call('link.view').then((v) => { S.links = Array.isArray(v) ? v : []; linksPanel(); }).catch(() => {}); });
 });

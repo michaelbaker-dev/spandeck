@@ -754,3 +754,257 @@ fn a_browser_opens_the_far_deck_through_the_link_and_sees_a_pane() {
         Value::Null
     );
 }
+
+/// A stand-in for `ssh` on a server that takes passwords only. With
+/// `BatchMode` it is refused, as OpenSSH is; without, it asks for the
+/// password through ssh's own askpass helper and takes one only. A
+/// sign-in that worked leaves the control socket (here a file) that
+/// later carriers go through, and `-O check` and `-O exit` answer for it.
+/// Every sign-in tried is a line in `signins`.
+fn password_ssh(dir: &std::path::Path, far: &Station) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let ssh = dir.join("ssh");
+    let script = format!(
+        r#"#!/bin/sh
+ctl=""; op=""; master=no; prev=""
+for a in "$@"; do
+  case "$prev" in -S) ctl="$a";; -O) op="$a";; esac
+  case "$a" in ControlMaster=yes) master=yes;; esac
+  prev="$a"
+done
+case "$op" in
+  check) [ -n "$ctl" ] && [ -e "$ctl" ]; exit $?;;
+  exit) rm -f "$ctl"; exit 0;;
+esac
+if [ "$master" = yes ]; then
+  echo tried >> "{log}"
+  pw=$("$SSH_ASKPASS" "me@devbox's password: ")
+  if [ "$pw" = "{password}" ]; then : > "$ctl"; exit 0; fi
+  echo "me@devbox: Permission denied (publickey,password)." >&2
+  exit 255
+fi
+if [ -n "$ctl" ] && [ -e "$ctl" ]; then
+  exec env PATH="{bin}:$PATH" SPANDECK_STATE_DIR="{state}" SPANDECK_CONFIG_DIR="{config}" HOME="{home}" spandeck link --stdio
+fi
+echo "me@devbox: Permission denied (publickey,password)." >&2
+exit 255
+"#,
+        log = dir.join("signins").display(),
+        password = PASSWORD,
+        bin = std::path::Path::new(SPANDECK).parent().unwrap().display(),
+        state = far.root.join("state").display(),
+        config = far.root.join("config").display(),
+        home = far.root.join("home").display(),
+    );
+    std::fs::write(&ssh, script).unwrap();
+    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // The desktop's notice: a stand-in that writes down each one shown.
+    for name in ["notify-send", "osascript"] {
+        let at = dir.join(name);
+        std::fs::write(
+            &at,
+            format!(
+                "#!/bin/sh\necho shown >> \"{}\"\n",
+                dir.join("notices").display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    ssh.display().to_string()
+}
+
+const PASSWORD: &str = "Zq9-correct-horse-7781";
+
+fn lines_of(file: &std::path::Path) -> usize {
+    std::fs::read_to_string(file)
+        .map(|t| t.lines().count())
+        .unwrap_or(0)
+}
+
+/// Is `needle` in any file under `dir`?
+fn found_under(dir: &std::path::Path, needle: &[u8]) -> Option<std::path::PathBuf> {
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let path = entry.path();
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            if let Some(hit) = found_under(&path, needle) {
+                return Some(hit);
+            }
+        } else if kind.is_file() {
+            let bytes = std::fs::read(&path).unwrap_or_default();
+            if bytes.windows(needle.len()).any(|w| w == needle) {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+/// The owner, 2 Dec 2026 (issue #2): "could spandeck just prompt for a
+/// password to startup again, either from reboot, sleep etc?" On a server
+/// that takes passwords only the link is "needs you": said once on the
+/// desktop and in the Inbox, not once a try. A wrong password is said and
+/// never tried a second time. The right one makes one connection, which
+/// later carriers use with no password. And the password is in no file
+/// the station keeps.
+#[test]
+#[ignore = "merge tier: two stations and a stand-in for ssh"]
+fn a_link_that_wants_a_password_is_signed_in_once_and_reconnects_without_it() {
+    let far = Station::start("far");
+    let dir = tempfile::tempdir().unwrap();
+    let ssh = password_ssh(dir.path(), &far);
+    let port = free_port();
+    let path = format!(
+        "{}:{}",
+        dir.path().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let near = Station::start_with(
+        "near",
+        &format!("[[link]]\nname = \"devbox\"\nport = {port}\ncmd = [\"{ssh}\", \"me@devbox\"]\n"),
+        &[("PATH", &path), ("DISPLAY", ":99")],
+    );
+    let l = Linked { near, far, port };
+    let signins = dir.path().join("signins");
+    let notices = dir.path().join("notices");
+
+    // It needs the owner, says how, and has told them once.
+    let row = l.wait_state("needs you");
+    assert_eq!(row["signin"], json!(true), "{row}");
+    let said = row["said"].as_str().unwrap();
+    assert!(said.contains("`spandeck link signin devbox`"), "{said}");
+    wait_for_or(
+        "the desktop's notice",
+        10,
+        || format!("{} shown", lines_of(&notices)),
+        || (lines_of(&notices) == 1).then_some(()),
+    );
+    let inbox = |l: &Linked| {
+        l.near
+            .call("notify.list", json!({}))
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|n| n["title"] == json!("devbox needs you to sign in"))
+            .count()
+    };
+    assert_eq!(inbox(&l), 1);
+    // Tried again twice by the owner's `link up`: still needing them,
+    // and nothing said a second time.
+    for _ in 0..2 {
+        let (ok, out) = l.cli(&["up", "devbox"]);
+        assert!(ok, "{out}");
+        std::thread::sleep(Duration::from_millis(700));
+        l.wait_state("needs you");
+    }
+    assert_eq!(
+        lines_of(&notices),
+        1,
+        "one notice for one time it needs the owner"
+    );
+    assert_eq!(inbox(&l), 1);
+    assert_eq!(lines_of(&signins), 0, "nothing signs in by itself");
+
+    // A wrong password: said, and tried once.
+    let wrong = l
+        .near
+        .try_call(
+            "link.unlock",
+            json!({"name": "devbox", "password": "not-it"}),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(
+        wrong.contains("the password was not taken for the link devbox"),
+        "{wrong}"
+    );
+    assert!(wrong.contains("not tried again"), "{wrong}");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(lines_of(&signins), 1, "a wrong password is tried once");
+    assert_eq!(l.row()["state"], json!("needs you"));
+
+    // The right one, as the owner types it at the command line.
+    let mut child = l
+        .near
+        .command(SPANDECK)
+        .args(["link", "signin", "devbox"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write;
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(stdin, "{PASSWORD}").unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{text}");
+    assert!(
+        !text.contains(PASSWORD),
+        "the password is never shown: {text}"
+    );
+    let up = l.wait_state("up");
+    assert_eq!(up["station"], json!("far"));
+    assert_eq!(up["signin"], json!(false));
+    assert_eq!(lines_of(&signins), 2);
+
+    // The carrier ends (a blip): the link comes back through the same
+    // connection, and nobody is asked.
+    let pid = up["pid"].as_u64().unwrap();
+    assert!(Command::new("kill")
+        .arg(pid.to_string())
+        .status()
+        .unwrap()
+        .success());
+    wait_for_or(
+        "the link to be up again with another carrier",
+        30,
+        || l.row().to_string(),
+        || Some(l.row()).filter(|r| r["state"] == json!("up") && r["pid"].as_u64() != Some(pid)),
+    );
+    assert_eq!(lines_of(&signins), 2, "a reconnection asks for no password");
+    assert_eq!(lines_of(&notices), 1);
+
+    // Held closed is closed: the connection of the sign-in ends too.
+    let (ok, out) = l.cli(&["down", "devbox"]);
+    assert!(ok, "{out}");
+    l.wait_state("held");
+    wait_for_or(
+        "the control socket to be gone",
+        10,
+        || "still there".to_string(),
+        || {
+            std::fs::read_dir(l.near.root.join("state"))
+                .unwrap()
+                .flatten()
+                .all(|e| !e.file_name().to_string_lossy().ends_with(".ctl"))
+                .then_some(())
+        },
+    );
+
+    // The password is in nothing either station keeps: no log, no
+    // database, not the ship's log.
+    for station in [&l.near, &l.far] {
+        assert_eq!(
+            found_under(&station.root, PASSWORD.as_bytes()),
+            None,
+            "the password was written down"
+        );
+    }
+    let log = l.near.call("log.query", json!({"limit": 200})).to_string();
+    assert!(
+        log.contains("link.signed_in") && log.contains("link.signin_failed"),
+        "{log}"
+    );
+    assert!(!log.contains(PASSWORD) && !log.contains("not-it"));
+}

@@ -19,6 +19,12 @@ pub enum LinkCmd {
     /// Sign this machine's browser in to the far station, and print the
     /// address of its Control Deck here.
     Open { name: String },
+    /// Sign a link in with your password, when ssh wants one. It is
+    /// asked for here without being shown, used for one connection, and
+    /// kept nowhere. That connection is spandeck's own and serves the
+    /// link until it is really gone (sleep, a network change, a reboot).
+    /// A wrong password is said and never tried again by itself.
+    Signin { name: String },
     /// Put spandeck on a machine you reach with your own ssh, and add the
     /// link to it: `spandeck link add me@devbox`. Run it in a terminal:
     /// ssh asks you what it has to ask. It looks at the far machine,
@@ -148,6 +154,20 @@ fn row(l: &Value) -> String {
     out
 }
 
+/// One line from the terminal that is not shown as it is typed.
+fn hidden_line(prompt: &str) -> anyhow::Result<String> {
+    use std::io::Write;
+    eprint!("{prompt}");
+    let _ = std::io::stderr().flush();
+    let mut hidden = spandeck_terminal::sys::stdin_hidden();
+    let mut text = String::new();
+    let read = std::io::stdin().read_line(&mut text);
+    hidden.restore();
+    eprintln!();
+    read?;
+    Ok(text.trim_end_matches(['\r', '\n']).to_string())
+}
+
 fn list(v: &Value) -> String {
     let rows = v.as_array().cloned().unwrap_or_default();
     if rows.is_empty() {
@@ -191,6 +211,28 @@ pub fn run(c: &mut Client, json_out: bool, cmd: Option<LinkCmd>) -> anyhow::Resu
         Some(LinkCmd::Open { name }) => {
             let v = c.call("link.open", json!({"name": name}))?;
             show(&v, open_words(&name, &v));
+        }
+        Some(LinkCmd::Signin { name }) => {
+            // Asked for before anything is sent: what is wrong with the
+            // name is said without a password having been typed.
+            let links = c.call("link.list", json!({}))?;
+            let known = links
+                .as_array()
+                .is_some_and(|l| l.iter().any(|l| l["name"] == json!(name)));
+            if !known {
+                anyhow::bail!(
+                    "this station has no link named {name}: `spandeck link list` names them"
+                );
+            }
+            let password = hidden_line(&format!("Password for the link {name}: "))?;
+            if password.is_empty() {
+                anyhow::bail!("no password was given: nothing was tried");
+            }
+            let v = c.call("link.unlock", json!({"name": name, "password": password}))?;
+            show(
+                &v,
+                format!("{name}: signed in. The link is being opened through that connection; `spandeck link list` says how it stands."),
+            );
         }
         // These do not wait for a station to answer: main.rs runs them.
         Some(LinkCmd::Add { .. } | LinkCmd::Remove { .. } | LinkCmd::LoginEnv { .. }) => {

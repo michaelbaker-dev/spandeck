@@ -882,6 +882,23 @@ pub fn stdin_raw() -> RawInput {
     }
 }
 
+/// Read standard input a line at a time as usual, but show nothing of
+/// what is typed: for a password. Where standard input is no terminal,
+/// nothing is changed.
+pub fn stdin_hidden() -> RawInput {
+    // SAFETY: plain termios calls on fd 0 with a valid pointer.
+    unsafe {
+        let mut t: libc::termios = std::mem::zeroed();
+        if libc::tcgetattr(0, &mut t) != 0 {
+            return RawInput(None);
+        }
+        let saved = t;
+        t.c_lflag &= !libc::ECHO;
+        libc::tcsetattr(0, libc::TCSANOW, &t);
+        RawInput(Some(saved))
+    }
+}
+
 impl RawInput {
     pub fn restore(&mut self) {
         if let Some(t) = self.0.take() {
@@ -915,6 +932,91 @@ pub fn user_name() -> Option<String> {
 pub fn system_program(path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.uid() == 0 && m.mode() & 0o022 == 0)
+}
+
+/// Is there a desktop here to show a notice on? macOS: always asked (the
+/// program that shows it says no by itself where there is none). Elsewhere:
+/// a session's bus or a display.
+fn has_desktop() -> bool {
+    cfg!(target_os = "macos")
+        || ["DBUS_SESSION_BUS_ADDRESS", "WAYLAND_DISPLAY", "DISPLAY"]
+            .iter()
+            .any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty()))
+}
+
+/// Show a notice on this machine's desktop, with one button that opens
+/// `url` in the owner's browser. Nothing is waited for: false when there
+/// is no desktop or no program to show it with.
+///
+/// macOS: a small alert (`osascript`). A banner sent by a program in the
+/// background opens nothing when clicked, so it is an alert with a
+/// button, which goes away by itself after fifteen minutes. The words are
+/// passed as arguments, never as part of the script.
+///
+/// Elsewhere: `notify-send`, with the button where the desktop's
+/// notifications have actions, and without where they do not.
+pub fn desktop_notice(title: &str, body: &str, button: &str, url: &str) -> bool {
+    if !has_desktop() {
+        return false;
+    }
+    let mut cmd;
+    if cfg!(target_os = "macos") {
+        cmd = Command::new("osascript");
+        cmd.args([
+            "-e",
+            "on run argv",
+            "-e",
+            "set r to display alert (item 1 of argv) message (item 2 of argv) buttons {\"Later\", (item 3 of argv)} default button 2 giving up after 900",
+            "-e",
+            "if button returned of r is (item 3 of argv) then open location (item 4 of argv)",
+            "-e",
+            "end run",
+            title,
+            body,
+            button,
+            url,
+        ]);
+    } else {
+        cmd = Command::new("notify-send");
+        cmd.args(["--app-name=spandeck", "--urgency=critical", "--wait"]);
+        cmd.arg(format!("--action=open={button}"));
+        cmd.args([title, body]);
+    }
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    let Ok(child) = cmd.spawn() else {
+        return false;
+    };
+    let (title, body, url) = (title.to_string(), body.to_string(), url.to_string());
+    // Collected when the owner has answered it, or it has gone away.
+    std::thread::spawn(move || {
+        let Ok(out) = child.wait_with_output() else {
+            return;
+        };
+        if cfg!(target_os = "macos") {
+            return;
+        }
+        if out.status.success() {
+            if String::from_utf8_lossy(&out.stdout).trim() == "open" {
+                let _ = Command::new("xdg-open")
+                    .arg(&url)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+            }
+            return;
+        }
+        // An older notify-send knows no actions: the notice alone.
+        let _ = Command::new("notify-send")
+            .args(["--app-name=spandeck", "--urgency=critical", &title, &body])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    });
+    true
 }
 
 #[cfg(test)]

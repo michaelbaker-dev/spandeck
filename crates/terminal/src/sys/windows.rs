@@ -1470,6 +1470,22 @@ pub fn stdin_raw() -> RawInput {
     }
 }
 
+/// Read standard input a line at a time as usual, but show nothing of
+/// what is typed: for a password. Where standard input is no console,
+/// nothing is changed.
+pub fn stdin_hidden() -> RawInput {
+    // SAFETY: plain console calls with a valid out pointer.
+    unsafe {
+        let h = GetStdHandle(STD_INPUT_HANDLE);
+        let mut mode = 0u32;
+        if GetConsoleMode(h, &mut mode) == 0 {
+            return RawInput(None);
+        }
+        SetConsoleMode(h, mode & !ENABLE_ECHO_INPUT);
+        RawInput(Some(mode))
+    }
+}
+
 impl RawInput {
     pub fn restore(&mut self) {
         if let Some(mode) = self.0.take() {
@@ -1495,4 +1511,40 @@ pub fn user_name() -> Option<String> {
 /// Nothing is run with an administrator's right on Windows (https.rs).
 pub fn system_program(_path: &Path) -> bool {
     false
+}
+
+/// Show a notice on this machine's desktop; touching it opens `url` in
+/// the owner's browser. A toast, shown under PowerShell's own name (a
+/// program that is not installed as an app has none of its own). The
+/// words reach the script through the environment, never as part of it.
+/// Nothing is waited for: false when PowerShell could not be started.
+pub fn desktop_notice(title: &str, body: &str, button: &str, url: &str) -> bool {
+    const SCRIPT: &str = r#"
+$ErrorActionPreference = 'Stop'
+[void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
+[void][Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]
+$e = { param($s) [System.Security.SecurityElement]::Escape($s) }
+$xml = '<toast activationType="protocol" launch="' + (& $e $env:SPANDECK_NOTICE_URL) + '"><visual><binding template="ToastGeneric"><text>' + (& $e $env:SPANDECK_NOTICE_TITLE) + '</text><text>' + (& $e $env:SPANDECK_NOTICE_BODY) + '</text></binding></visual><actions><action content="' + (& $e $env:SPANDECK_NOTICE_BUTTON) + '" activationType="protocol" arguments="' + (& $e $env:SPANDECK_NOTICE_URL) + '"/></actions></toast>'
+$doc = New-Object Windows.Data.Xml.Dom.XmlDocument
+$doc.LoadXml($xml)
+$app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($app).Show((New-Object Windows.UI.Notifications.ToastNotification $doc))
+"#;
+    let mut cmd = Command::new("powershell.exe");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+        .env("SPANDECK_NOTICE_TITLE", title)
+        .env("SPANDECK_NOTICE_BODY", body)
+        .env("SPANDECK_NOTICE_BUTTON", button)
+        .env("SPANDECK_NOTICE_URL", url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    no_window(&mut cmd);
+    let Ok(mut child) = cmd.spawn() else {
+        return false;
+    };
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    true
 }
