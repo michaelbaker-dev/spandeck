@@ -1538,7 +1538,11 @@ impl Other {
                 Err(e) if e.contains("method files.") && e.contains("not found") => {
                     return Err(Far::Old)
                 }
-                Err(e) if crate::fleet::NoAnswer::said(&e) || e.starts_with("bad reply") => {
+                Err(e)
+                    if crate::fleet::NoAnswer::said(&e)
+                        || e.starts_with("bad reply")
+                        || e.starts_with("what answered is not") =>
+                {
                     last = e
                 }
                 Err(e) => return Err(Far::Said(e)),

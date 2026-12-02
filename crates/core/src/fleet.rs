@@ -339,12 +339,19 @@ impl FleetState {
         trust: Arc<crate::trust::TrustState>,
         perf: Arc<crate::perf::Perf>,
     ) -> FleetState {
+        // Never through an HTTP proxy: another station is on this fleet's
+        // own network or on this machine, where a proxy cannot reach it and
+        // answers in its place. (A join over an ssh forward on a server
+        // whose `NO_PROXY` named `localhost` and not `127.0.0.1` went to
+        // the proxy: "bad reply: error decoding response body".)
         let http = crate::http::builder()
+            .no_proxy()
             .timeout(Duration::from_secs(5))
             .connect_timeout(Duration::from_millis(1500))
             .build()
             .unwrap_or_default();
         let bulk = crate::http::builder()
+            .no_proxy()
             .connect_timeout(Duration::from_secs(3))
             .build()
             .unwrap_or_default();
@@ -806,13 +813,24 @@ impl FleetState {
             self.note_answer(addr, true);
         }
         let status = resp.status();
-        let body: Value = resp.json().await.map_err(|e| {
+        let kind = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let bad = |why: String| {
             if counted {
                 self.perf
                     .link_call(addr, began.elapsed(), Some("bad reply"));
             }
-            (Sent::Maybe, format!("bad reply: {e}"))
-        })?;
+            (Sent::Maybe, why)
+        };
+        let raw = resp
+            .bytes()
+            .await
+            .map_err(|e| bad(format!("bad reply: {e}")))?;
+        let body: Value = serde_json::from_slice(&raw)
+            .map_err(|_| bad(not_a_station(status.as_u16(), kind.as_deref())))?;
         let refused = match body.pointer("/error/code").and_then(|c| c.as_str()) {
             Some("clock") => Some("clock"),
             _ if status == reqwest::StatusCode::UNAUTHORIZED => Some("refused"),
@@ -834,6 +852,24 @@ impl FleetState {
             return Err((Sent::Answered, format!("HTTP {status}")));
         }
         Ok(body.get("result").cloned().unwrap_or(Value::Null))
+    }
+}
+
+/// What is said when the answer to a station's call is not a station's:
+/// a proxy's page, a login page, another program on that port. The status
+/// and the kind of content are what tell the owner which.
+pub(crate) fn not_a_station(status: u16, kind: Option<&str>) -> String {
+    let kind = kind
+        .and_then(|k| k.split(';').next())
+        .map(|k| crate::link::mux::clean(k.trim(), 60))
+        .filter(|k| !k.is_empty());
+    match kind {
+        Some(kind) => format!(
+            "what answered is not a spandeck station (HTTP {status}, {kind}): a proxy or another program is at that address"
+        ),
+        None => format!(
+            "what answered is not a spandeck station (HTTP {status}): a proxy or another program is at that address"
+        ),
     }
 }
 
@@ -1986,6 +2022,20 @@ mod tests {
     /// went to the Mac mini. A station that answers under a name long
     /// after a rename took that name from another has the name; a station
     /// just renamed, last seen under its old name, is found by it still.
+    /// The join on the owner's server went to the company's proxy, whose
+    /// page was reported as "bad reply: error decoding response body".
+    /// What is said now tells a proxy's page from a station that is down,
+    /// and nothing the other end sent is passed on but its kind, cleaned.
+    #[test]
+    fn an_answer_that_is_no_stations_says_what_answered() {
+        let said = not_a_station(403, Some("text/html; charset=utf-8"));
+        assert!(said.contains("HTTP 403, text/html)"), "{said}");
+        assert!(!said.contains("charset"), "{said}");
+        assert!(not_a_station(502, None).contains("(HTTP 502)"));
+        let odd = not_a_station(200, Some("text/\u{1b}[31mhtml\nSet-Cookie: x"));
+        assert!(!odd.contains('\u{1b}') && !odd.contains('\n'), "{odd:?}");
+    }
+
     #[test]
     fn a_name_a_station_answers_under_is_not_another_stations_former_name() {
         use crate::names::{Names, Renamed};
