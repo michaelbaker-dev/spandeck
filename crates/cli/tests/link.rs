@@ -1086,3 +1086,72 @@ async fn a_request_over_the_link_says_so_and_one_from_plain_loopback_is_refused(
         .await
         .unwrap();
 }
+
+/// The same sign-in, in the deck of the station that has the link (issue
+/// #2: "Sign in to <link> in the deck"): the top bar says a link waits,
+/// its panel says what ssh said as text, the password goes from the box
+/// to the station and is gone from the page, and the link is up.
+#[test]
+#[ignore = "merge tier: a browser, two stations and a stand-in for ssh"]
+fn a_link_is_signed_in_from_the_deck_of_the_station_that_has_it() {
+    let far = Station::start("far");
+    let dir = tempfile::tempdir().unwrap();
+    let ssh = password_ssh(dir.path(), &far);
+    let port = free_port();
+    let path = format!(
+        "{}:{}",
+        dir.path().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let near = Station::start_with(
+        "near",
+        &format!("[[link]]\nname = \"devbox\"\nport = {port}\ncmd = [\"{ssh}\", \"me@devbox\"]\n"),
+        &[("PATH", &path), ("DISPLAY", ":99")],
+    );
+    let l = Linked { near, far, port };
+    l.wait_state("needs you");
+    let page = Page::open(&l.near, 1400, 900);
+    page.wait(
+        "the Links button to say one waits",
+        "document.querySelector('.links-btn.attn .count')?.textContent === '1'",
+    );
+    page.js("document.querySelector('.links-btn').click()");
+    page.wait(
+        "the link's row with its sign-in",
+        "!!document.querySelector('.links-list [data-link=\"devbox\"] input[type=password]')",
+    );
+    assert_eq!(
+        page.js("[document.querySelector('.links-list .link-state').textContent, document.querySelector('.links-list .link-said').textContent.includes('Permission denied'), document.querySelector('.links-list .link-said').children.length]"),
+        json!(["needs you", true, 0])
+    );
+    // A wrong one is said in the panel, and the box is empty again.
+    let type_and_send = |password: &str| {
+        page.js(&format!(
+            "(() => {{ const i = document.querySelector('.links-list input[type=password]'); i.value = {}; document.querySelector('.links-list .link-signin button').click(); return i.value; }})()",
+            json!(password)
+        ))
+    };
+    assert_eq!(type_and_send("not-it"), json!(""));
+    page.wait(
+        "what went wrong, in the panel",
+        "document.querySelector('.link-signin-said')?.textContent.includes('the password was not taken')",
+    );
+    assert_eq!(type_and_send(PASSWORD), json!(""));
+    l.wait_state("up");
+    page.wait(
+        "the row to say it is up, with no sign-in",
+        "document.querySelector('.links-list .link-state')?.textContent === 'up' && !document.querySelector('.links-list input[type=password]')",
+    );
+    page.wait(
+        "the button to stop asking",
+        "!document.querySelector('.links-btn.attn')",
+    );
+    assert_eq!(
+        page.js(&format!(
+            "document.documentElement.innerHTML.includes({})",
+            json!(PASSWORD)
+        )),
+        json!(false)
+    );
+    assert_eq!(lines_of(&dir.path().join("signins")), 2);
+}

@@ -1242,7 +1242,7 @@ function linksPanel() {
       }) : [h('p', { class: 'muted' }, 'This station has no links. `spandeck link add me@host`, in a terminal at this machine, makes one over your own ssh.')]));
     };
     draw();
-    const t = setInterval(() => { if (!list.isConnected) return clearInterval(t); loadLinks(); if (!list.querySelector('input:focus, button:disabled')) draw(); }, 2000);
+    const t = setInterval(() => { if (!list.isConnected) return clearInterval(t); loadLinks(); if (![...list.querySelectorAll('input')].some(i => i.value) && !list.querySelector('button:disabled')) draw(); }, 1000);
     return h('div', {}, list,
       h('p', { class: 'muted small' }, 'A link is added, removed, held and opened from this machine\'s own command line (`spandeck link`). Nothing here names a host.'));
   });
