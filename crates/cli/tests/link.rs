@@ -1313,3 +1313,341 @@ async fn panes_mail_and_stop_all_work_both_ways_over_a_joined_link() {
     })
     .await;
 }
+
+/// A `[[link]]` under another name than `devbox`.
+fn link_named(name: &str, far: &Station, port: u16) -> String {
+    link_to(far, port).replace("\"devbox\"", &format!("\"{name}\""))
+}
+
+/// `spandeck link <args>` at `s`.
+fn link_cli(s: &Station, args: &[&str]) -> (bool, String) {
+    let out = s
+        .command(SPANDECK)
+        .arg("link")
+        .args(args)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .unwrap();
+    (
+        out.status.success(),
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ),
+    )
+}
+
+fn link_state(s: &Station, name: &str) -> Value {
+    s.call("link.list", json!({}))
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .find(|l| l["name"] == json!(name))
+        .unwrap_or(Value::Null)
+}
+
+/// Ask the far station of `link` into `hub`'s fleet and approve it.
+fn join_over(hub: &Station, link: &str) {
+    wait_for_or(
+        &format!("the link {link} to be up"),
+        30,
+        || link_state(hub, link).to_string(),
+        || (link_state(hub, link)["state"] == json!("up")).then_some(()),
+    );
+    let (ok, said) = link_cli(hub, &["join", link]);
+    assert!(ok, "{said}");
+    let code = said
+        .split("the code ")
+        .nth(1)
+        .and_then(|rest| rest.split('.').next())
+        .expect(&said)
+        .trim()
+        .to_string();
+    hub.call("trust.approve", json!({"request": code}));
+}
+
+fn wait_online(at: &Station, other: &str) -> Value {
+    wait_for_or(
+        &format!("{} to list {other} as answering", at.name),
+        60,
+        || seen(at, other).to_string(),
+        || Some(seen(at, other)).filter(|p| p["state"] == json!("online")),
+    )
+}
+
+/// "The station holding the links is the hub" (issue #2): a station of
+/// the fleet that was found another way reaches a linked station through
+/// the station that holds its link, and the linked station reaches it the
+/// same way: each lists the other, calls go both ways, a deck at one
+/// shows a pane of the other, and mail arrives. With two links, the two
+/// far stations reach each other through the hub too.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "merge tier: four stations"]
+async fn the_rest_of_the_fleet_reaches_a_linked_station_through_the_station_that_holds_its_link() {
+    let (hub, third, far, far2) = off(|| {
+        let far = Station::start("far");
+        let far2 = Station::start("fartwo");
+        let (ph, pt) = (free_port(), free_port());
+        let links = format!(
+            "{}{}",
+            link_named("devbox", &far, free_port()),
+            link_named("devtwo", &far2, free_port())
+        );
+        let hub = Station::in_fleet("hub", ph, &[pt], &links);
+        let third = Station::in_fleet("third", pt, &[ph], "");
+        wait_online(&hub, "third");
+        join_over(&hub, "devbox");
+        join_over(&hub, "devtwo");
+        (hub, third, far, far2)
+    })
+    .await;
+    let (hub, third, far, far2) = (
+        std::sync::Arc::new(hub),
+        std::sync::Arc::new(third),
+        std::sync::Arc::new(far),
+        std::sync::Arc::new(far2),
+    );
+    let (h, t, f, f2) = (hub.clone(), third.clone(), far.clone(), far2.clone());
+    let (on_far, on_third) = off(move || {
+        // Everyone lists everyone, and says how each is reached.
+        assert_eq!(wait_online(&t, "far")["addr"], json!("via:hub/far"));
+        assert_eq!(wait_online(&f, "third")["addr"], json!("via:hub/third"));
+        assert_eq!(wait_online(&f, "fartwo")["addr"], json!("via:hub/fartwo"));
+        assert_eq!(wait_online(&f2, "far")["addr"], json!("via:hub/far"));
+        wait_online(&h, "far");
+        wait_online(&h, "fartwo");
+        // Calls, each way, through the hub.
+        for (from, to) in [(&t, "far"), (&f, "third"), (&f, "fartwo"), (&f2, "far")] {
+            let info = from.call(
+                "peer.call",
+                json!({"station": to, "method": "station.info", "params": {}}),
+            );
+            assert_eq!(info["station"], json!(to), "{} asked {to}", from.name);
+        }
+        let say =
+            |what: &str| json!({"steps": [{"wait_file": "go"}, {"say": what}, {"work": 600_000}]});
+        (
+            f.fake(say("printed on the far side"), json!({"name": "farworker"})),
+            t.fake(say("printed on the third"), json!({"name": "thirdworker"})),
+        )
+    })
+    .await;
+    // A deck at the third station shows a pane of the linked one, and a
+    // deck at the linked one a pane of the third.
+    let deck = Deck::open(&third, third.port, "tab-third").await;
+    let chan = deck
+        .attach(json!({"pane": on_far, "station": "far"}))
+        .await
+        .unwrap();
+    std::fs::write(far.root.join("home/go"), "").unwrap();
+    deck.shows(chan, "printed on the far side").await;
+    let deck = Deck::open(&far, far.port, "tab-far").await;
+    let chan = deck
+        .attach(json!({"pane": on_third, "station": "third"}))
+        .await
+        .unwrap();
+    std::fs::write(third.root.join("home/go"), "").unwrap();
+    deck.shows(chan, "printed on the third").await;
+    // Mail between agents on the two.
+    let (t, f) = (third.clone(), far.clone());
+    off(move || {
+        let far_reader = idle_agent(&f, "farreader");
+        let third_reader = idle_agent(&t, "thirdreader");
+        t.call(
+            "msg.send",
+            json!({"to": "farreader@far", "body": "from third"}),
+        );
+        f.call(
+            "msg.send",
+            json!({"to": "thirdreader@third", "body": "from far"}),
+        );
+        wait_for("the far agent to be told of its mail", 30, || {
+            told_of_mail(&f, &far_reader).then_some(())
+        });
+        wait_for(
+            "the third station's agent to be told of its mail",
+            30,
+            || told_of_mail(&t, &third_reader).then_some(()),
+        );
+    })
+    .await;
+    drop(deck);
+    off(move || drop((hub, third, far, far2))).await;
+}
+
+/// The owner, 2 Dec 2026: "I still think a fleet at work should not
+/// connect to a fleet at home." A link joins one station into one fleet
+/// and never two fleets into one: a station that has fleet-mates of its
+/// own is refused by a station that has some too, with the reason, and
+/// nothing waits to be approved. And before anything has joined, the far
+/// side of a link reaches nothing of the near station.
+#[test]
+#[ignore = "merge tier: four stations"]
+fn a_link_never_joins_two_fleets_into_one() {
+    let work = Station::several(&[
+        ("workbox", Some(&"6b".repeat(32))),
+        ("workmate", Some(&"6b".repeat(32))),
+    ]);
+    wait_online(&work[0], "workmate");
+    let (ph, pm) = (free_port(), free_port());
+    let home = Station::in_fleet(
+        "homehub",
+        ph,
+        &[pm],
+        &link_named("devbox", &work[0], free_port()),
+    );
+    let mate = Station::in_fleet("homemate", pm, &[ph], "");
+    wait_online(&home, "homemate");
+    wait_for_or(
+        "the link to be up",
+        30,
+        || link_state(&home, "devbox").to_string(),
+        || (link_state(&home, "devbox")["state"] == json!("up")).then_some(()),
+    );
+    // Not joined: what the far station sends towards the near one's
+    // fleet endpoints gets nowhere.
+    let back = work[0]
+        .root
+        .join("state")
+        .read_dir()
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| {
+            p.extension()
+                .is_some_and(|e| e.to_string_lossy().starts_with("back"))
+        });
+    assert!(back.is_some(), "the helper listens for its station");
+    let refused_before = link_state(&home, "devbox");
+    let (ok, said) = link_cli(&home, &["join", "devbox"]);
+    assert!(!ok, "{said}");
+    assert!(said.contains("never two fleets into one"), "{said}");
+    assert!(
+        said.contains("workmate") && said.contains("homemate"),
+        "{said}"
+    );
+    assert_eq!(
+        home.call("trust.status", json!({}))["requests"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    std::thread::sleep(Duration::from_secs(3));
+    for (at, other) in [
+        (&home, "workbox"),
+        (&mate, "workbox"),
+        (&work[0], "homehub"),
+        (&work[1], "homehub"),
+    ] {
+        assert_ne!(
+            seen(at, other)["state"],
+            json!("online"),
+            "{} lists {other}",
+            at.name
+        );
+    }
+    assert_eq!(
+        link_state(&home, "devbox")["joined"],
+        json!(false),
+        "{refused_before}"
+    );
+    assert_eq!(link_state(&home, "devbox")["state"], json!("up"));
+}
+
+/// "Reconnecting" (issue #2): what joined stays joined. After the station
+/// that holds the link is ended and started again, and after the far one
+/// is, the link comes up by itself and the two are one fleet with nobody
+/// asked: each lists the other as answering, and a call goes each way.
+#[test]
+#[ignore = "merge tier: two stations, each restarted"]
+fn a_joined_link_is_one_fleet_again_after_either_station_restarts() {
+    let mut l = joined();
+    let both_ways = |l: &Linked| {
+        l.wait_state("up");
+        wait_online(&l.near, "far");
+        wait_online(&l.far, "near");
+        for (from, to) in [(&l.near, "far"), (&l.far, "near")] {
+            let info = wait_for(&format!("{} to reach {to}", from.name), 40, || {
+                from.try_call(
+                    "peer.call",
+                    json!({"station": to, "method": "station.info", "params": {}}),
+                )
+                .ok()
+            });
+            assert_eq!(info["station"], json!(to));
+        }
+        assert_eq!(
+            l.near.call("trust.status", json!({}))["requests"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+    };
+    l.near.kill9();
+    l.near.launch();
+    both_ways(&l);
+    l.far.kill9();
+    l.far.launch();
+    both_ways(&l);
+}
+
+/// What happened on the owner's server (issue #2): its login shell sets a
+/// proxy whose `NO_PROXY` names `localhost` and not `127.0.0.1`, and the
+/// first join went to the proxy: "bad reply: error decoding response
+/// body". Stations never call each other through a proxy: with such
+/// settings two stations find each other, a call goes each way, and the
+/// proxy sees nothing.
+#[test]
+#[ignore = "merge tier: two stations and a stand-in for a proxy"]
+fn stations_reach_each_other_whatever_the_proxy_settings_say() {
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = format!("http://{}", proxy.local_addr().unwrap());
+    let asked = std::sync::Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    std::thread::spawn(move || {
+        for mut conn in proxy.incoming().flatten() {
+            count.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0u8; 2048];
+            let _ = conn.read(&mut buf);
+            let page = "<html><body>Access denied by the proxy</body></html>";
+            let _ = write!(
+                conn,
+                "HTTP/1.1 403 Forbidden\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
+                page.len()
+            );
+        }
+    });
+    let env = |_: &str, _: &std::path::Path| {
+        let vars = ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"]
+            .iter()
+            .map(|v| (v.to_string(), at.clone()))
+            .chain([
+                ("NO_PROXY".to_string(), "localhost".to_string()),
+                ("no_proxy".to_string(), "localhost".to_string()),
+            ])
+            .collect();
+        (String::new(), vars)
+    };
+    let fleet = Station::fleet(&["alpha", "bravo"], env);
+    wait_online(&fleet[0], "bravo");
+    wait_online(&fleet[1], "alpha");
+    for (from, to) in [(&fleet[0], "bravo"), (&fleet[1], "alpha")] {
+        let info = from.call(
+            "peer.call",
+            json!({"station": to, "method": "station.info", "params": {}}),
+        );
+        assert_eq!(info["station"], json!(to));
+    }
+    assert_eq!(
+        asked.load(Ordering::SeqCst),
+        0,
+        "a station's call went to the proxy"
+    );
+}
