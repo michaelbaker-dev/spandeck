@@ -1704,3 +1704,88 @@ fn a_linked_station_is_added_to_the_fleet_from_the_deck() {
         "!!document.querySelector('.links-list .link-joined')",
     );
 }
+
+/// Live canary (issue #2, "two real agents message each other both
+/// ways"): the real Claude Code in a pane of each of two stations joined
+/// over a link. One writes to the other; the other reads its mail and
+/// writes back what it read. Spends a little quota; run with
+/// `cargo test -p spandeck --test link -- --ignored canary`.
+#[test]
+#[ignore]
+fn canary_two_real_agents_write_to_each_other_over_a_joined_link() {
+    let real_home = std::env::var("HOME").unwrap();
+    let far = Station::start_with("far", "", &[("HOME", &real_home)]);
+    let port = free_port();
+    let near = Station::start_with("near", &link_to(&far, port), &[("HOME", &real_home)]);
+    join_over(&near, "devbox");
+    wait_online(&near, "far");
+    wait_online(&far, "near");
+    let agent = |s: &Station, name: &str, prompt: String| {
+        let work = s.git_repo(&format!("{name}-work"));
+        s.call(
+            "pane.spawn",
+            json!({
+                "agent": "claude", "cwd": work, "name": name,
+                "args": ["-p", "--model", "haiku", "--allowedTools", "Bash"],
+                "prompt": prompt,
+            }),
+        )["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let word = "pineapple-4271";
+    let farbot = agent(
+        &far,
+        "farbot",
+        format!("Use the Bash tool for each step. 1) Run exactly: sleep 25 ; {SPANDECK} inbox --all   2) Find the message from nearbot and its body. 3) Run exactly: {SPANDECK} send nearbot@near \"far read: BODY\" with BODY replaced by that body. Then reply with the single word done."),
+    );
+    let nearbot = agent(
+        &near,
+        "nearbot",
+        format!("Use the Bash tool to run exactly: {SPANDECK} send farbot@far \"{word}\" . Then reply with the single word done."),
+    );
+    // An agent's first route to another station waits for the owner's
+    // approval (Approvals in the deck): given here, for these two
+    // throwaway stations, as soon as each is asked.
+    let allow = |s: &Station| {
+        for a in s
+            .call("approval.list", json!({}))
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+        {
+            if let Some(id) = a["id"].as_str() {
+                let _ = s.try_call("approval.answer", json!({"id": id, "allow": true}));
+            }
+        }
+    };
+    // What arrived, by the station's own log: who it was from and to.
+    let received = |s: &Station, from: &str, to: &str| {
+        s.log("msg.received").iter().any(|e| {
+            e["data"]["from"].as_str().is_some_and(|f| f.contains(from))
+                && e["data"]["to"].as_str().is_some_and(|t| t.contains(to))
+        })
+    };
+    wait_for_or(
+        "the far station to have the near agent's message",
+        150,
+        || format!("near pane:\n{}", near.text(&nearbot)),
+        || {
+            allow(&near);
+            received(&far, "nearbot", "farbot").then_some(())
+        },
+    );
+    // The far agent read it and wrote back what it read.
+    wait_for_or(
+        "the near station to have the far agent's answer",
+        240,
+        || format!("far pane:\n{}", far.text(&farbot)),
+        || {
+            allow(&far);
+            received(&near, "farbot", "nearbot").then_some(())
+        },
+    );
+    let said = near.call("msg.recent", json!({"limit": 50})).to_string();
+    assert!(said.contains(&format!("far read: {word}")), "{said}");
+}

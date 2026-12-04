@@ -5,3 +5,5 @@ set -e
 cd "$(dirname "$0")/.."
 cargo test -p spandeck --test phase3 --test phase7 -- --ignored canary
 cargo test -p spandeck --test phase5 -- --ignored live_tailscale
+# Two real agents on two stations joined over a link write to each other.
+cargo test -p spandeck --test link -- --ignored canary
