@@ -154,6 +154,7 @@ One-line version: **tmux-style daemon + herdr-style agent awareness + project wo
 - [x] **P1** Close every pane on a machine in one step, and remove a machine from the fleet: its panes are closed, the fleet gets a new key so the removed machine can no longer act on the others, and it is forgotten everywhere (15 Nov 2026; see DECISIONS.md, "Closing every pane, and removing a station").
 - [ ] **P2** Move or clone a project between machines (sync dirs via git; re-create panes).
 - [ ] **?** Optional self-hosted relay for phones on cellular without Tailscale.
+- [x] **P1** **A station without Tailscale, over your own SSH** (a link; DECISIONS.md, "A fleet over SSH"): `spandeck link add me@host` puts spandeck on a server you reach with `ssh` and opens its deck on your machine. `spandeck link join` makes it a station of the fleet like any other, reached through the station that holds the link, in both directions: panes, messages between agents, stop-all. On a server that takes passwords only you sign in once (the deck or `spandeck link signin`), and are asked again only when the connection is really gone. A link never joins two fleets into one.
 
 ### 4.8 iPhone app + widget
 - [ ] **P0** Phase 1: PWA (xterm.js over WebSocket, tailnet-only via Tailscale Serve) — project list, agent states, tap to open terminal, touch-friendly (swipe tabs, pinch zoom, on-screen Ctrl/Esc/arrows).

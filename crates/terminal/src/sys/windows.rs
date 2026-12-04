@@ -1525,7 +1525,7 @@ pub fn system_program(_path: &Path) -> bool {
 /// program that is not installed as an app has none of its own). The
 /// words reach the script through the environment, never as part of it.
 /// Nothing is waited for: false when PowerShell could not be started.
-pub fn desktop_notice(title: &str, body: &str, button: &str, url: &str) -> bool {
+pub fn desktop_notice(_key: &str, title: &str, body: &str, button: &str, url: &str) -> bool {
     const SCRIPT: &str = r#"
 $ErrorActionPreference = 'Stop'
 [void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
@@ -1555,3 +1555,7 @@ $app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell
     });
     true
 }
+
+/// Take a notice away. A toast goes to the notification centre by itself
+/// and is not ours to take back: nothing is done.
+pub fn desktop_notice_close(_key: &str) {}

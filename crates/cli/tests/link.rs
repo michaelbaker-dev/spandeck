@@ -804,8 +804,9 @@ exit 255
         std::fs::write(
             &at,
             format!(
-                "#!/bin/sh\necho shown >> \"{}\"\n",
-                dir.join("notices").display()
+                "#!/bin/sh\necho shown >> \"{}\"\ntrap 'echo gone >> \"{}\"; exit 0' TERM\nsleep 600 &\nwait\n",
+                dir.join("notices").display(),
+                dir.join("closed").display()
             ),
         )
         .unwrap();
@@ -974,6 +975,10 @@ fn a_link_that_wants_a_password_is_signed_in_once_and_reconnects_without_it() {
     );
     assert_eq!(lines_of(&signins), 2, "a reconnection asks for no password");
     assert_eq!(lines_of(&notices), 1);
+    // The notice that asked for the sign-in was taken off the desktop
+    // when the link came up (seen on the Mac: an earlier alert was still
+    // on screen when the next one was raised).
+    assert_eq!(lines_of(&dir.path().join("closed")), 1);
 
     // Held closed is closed: the connection of the sign-in ends too.
     let (ok, out) = l.cli(&["down", "devbox"]);

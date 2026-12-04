@@ -690,7 +690,13 @@ impl Daemon {
         );
         self.notify("needs_you", None, None, &title, &body);
         let url = format!("http://127.0.0.1:{}/#links", self.cfg.web_port);
-        let shown = spandeck_terminal::sys::desktop_notice(&title, &body, "Sign in", &url);
+        let shown = spandeck_terminal::sys::desktop_notice(
+            &format!("link:{name}"),
+            &title,
+            &body,
+            "Sign in",
+            &url,
+        );
         self.record(
             "link.needs_you",
             None,
@@ -1036,7 +1042,10 @@ async fn once(d: &Daemon, link: &Arc<Near>) -> Ended {
             }
         })
     };
-    link.told.store(false, Ordering::SeqCst);
+    // It no longer needs the owner: a notice still on the desktop goes.
+    if link.told.swap(false, Ordering::SeqCst) {
+        spandeck_terminal::sys::desktop_notice_close(&format!("link:{}", link.name));
+    }
     let carrier = typed(&link.cmd);
     d.record(
         "link.up",

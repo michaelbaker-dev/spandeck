@@ -960,12 +960,15 @@ fn has_desktop() -> bool {
 ///
 /// Elsewhere: `notify-send`, with the button where the desktop's
 /// notifications have actions, and without where they do not.
-pub fn desktop_notice(title: &str, body: &str, button: &str, url: &str) -> bool {
+pub fn desktop_notice(key: &str, title: &str, body: &str, button: &str, url: &str) -> bool {
     if !has_desktop() {
         return false;
     }
+    // One at a time for one thing: the earlier one goes.
+    desktop_notice_close(key);
+    let mac = cfg!(target_os = "macos");
     let mut cmd;
-    if cfg!(target_os = "macos") {
+    if mac {
         cmd = Command::new("osascript");
         cmd.args([
             "-e",
@@ -990,38 +993,83 @@ pub fn desktop_notice(title: &str, body: &str, button: &str, url: &str) -> bool 
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
-    let Ok(child) = cmd.spawn() else {
+    let Ok(mut child) = cmd.spawn() else {
         return false;
     };
-    let (title, body, url) = (title.to_string(), body.to_string(), url.to_string());
-    // Collected when the owner has answered it, or it has gone away.
+    let out = child.stdout.take();
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let shown = (
+        child.id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+    );
+    NOTICES.lock().unwrap().insert(key.to_string(), shown);
+    let (key, title, body, url) = (
+        key.to_string(),
+        title.to_string(),
+        body.to_string(),
+        url.to_string(),
+    );
+    // Collected when the owner has answered it, it has gone away by
+    // itself, or it was taken away (`desktop_notice_close`).
     std::thread::spawn(move || {
-        let Ok(out) = child.wait_with_output() else {
-            return;
-        };
-        if cfg!(target_os = "macos") {
+        let mut said = String::new();
+        if let Some(mut out) = out {
+            let _ = out.read_to_string(&mut said);
+        }
+        let status = child.wait();
+        {
+            let mut notices = NOTICES.lock().unwrap();
+            if notices.get(&key) == Some(&shown) {
+                notices.remove(&key);
+            }
+        }
+        let Ok(status) = status else { return };
+        use std::os::unix::process::ExitStatusExt;
+        if mac || status.signal().is_some() {
             return;
         }
-        if out.status.success() {
-            if String::from_utf8_lossy(&out.stdout).trim() == "open" {
-                let _ = Command::new("xdg-open")
-                    .arg(&url)
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status();
+        let quiet = |cmd: &mut Command| {
+            let _ = cmd
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        };
+        if status.success() {
+            if said.trim() == "open" {
+                quiet(Command::new("xdg-open").arg(&url));
             }
             return;
         }
         // An older notify-send knows no actions: the notice alone.
-        let _ = Command::new("notify-send")
-            .args(["--app-name=spandeck", "--urgency=critical", &title, &body])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
+        quiet(Command::new("notify-send").args([
+            "--app-name=spandeck",
+            "--urgency=critical",
+            &title,
+            &body,
+        ]));
     });
     true
+}
+
+/// The notices on screen now, by what each is about: the process that
+/// shows it, and which showing it is. One that has ended is taken out by
+/// the thread that collects it, before its number can be another's.
+static NOTICES: std::sync::Mutex<std::collections::BTreeMap<String, (u32, u64)>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Take a notice away that `desktop_notice` showed for `key`: what it
+/// asked for is done. Nothing happens when there is none.
+pub fn desktop_notice_close(key: &str) {
+    // Ended while the list is held: the thread that collects it cannot
+    // have taken it out, and its number given to another, in between.
+    let mut notices = NOTICES.lock().unwrap();
+    if let Some((pid, _)) = notices.remove(key) {
+        let _ = nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(pid as i32),
+            nix::sys::signal::Signal::SIGTERM,
+        );
+    }
 }
 
 #[cfg(test)]
