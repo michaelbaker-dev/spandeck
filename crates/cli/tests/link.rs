@@ -1155,3 +1155,161 @@ fn a_link_is_signed_in_from_the_deck_of_the_station_that_has_it() {
     );
     assert_eq!(lines_of(&dir.path().join("signins")), 2);
 }
+
+/// What each station's fleet says of another: its state and where it is
+/// reached.
+fn seen(s: &Station, other: &str) -> Value {
+    s.call("fleet.view", json!({}))["stations"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .find(|p| p["station"] == json!(other))
+        .unwrap_or(Value::Null)
+}
+
+/// The far station asks, over the link, to join the near one's fleet, and
+/// the request is approved by its code. Afterwards each lists the other
+/// as a station that answers.
+fn joined() -> Linked {
+    let l = linked();
+    let (ok, said) = l.cli(&["join", "devbox"]);
+    assert!(ok, "{said}");
+    let code = said
+        .split("the code ")
+        .nth(1)
+        .and_then(|rest| rest.split('.').next())
+        .expect(&said)
+        .trim()
+        .to_string();
+    let waiting = l.near.call("trust.status", json!({}));
+    let req = &waiting["requests"][0];
+    assert_eq!(req["code"], json!(code), "{waiting}");
+    assert_eq!(req["name"], json!("far"), "{waiting}");
+    assert_eq!(req["via"], json!("link:devbox"), "{waiting}");
+    l.near.call("trust.approve", json!({"request": code}));
+    for (at, other) in [(&l.near, "far"), (&l.far, "near")] {
+        wait_for_or(
+            &format!("{other} to answer as a station of the fleet"),
+            40,
+            || seen(at, other).to_string(),
+            || Some(()).filter(|_| seen(at, other)["state"] == json!("online")),
+        );
+    }
+    l
+}
+
+/// The owner, 2 Dec 2026 (issue #2): "what could I change in the code to
+/// make this operate exactly like tailscale but over ssh instead?" A
+/// station reached over a link joins by the usual request and approval,
+/// and then the two are one fleet in both directions: each lists the
+/// other, the far one reaches the near one at its helper's socket and
+/// nowhere on a network, and a call goes each way.
+#[test]
+#[ignore = "merge tier: two stations"]
+fn a_linked_station_joins_the_fleet_and_calls_go_both_ways() {
+    let l = joined();
+    assert_eq!(
+        seen(&l.near, "far")["addr"],
+        json!(format!("127.0.0.1:{}", l.port))
+    );
+    let back = seen(&l.far, "near")["addr"].as_str().unwrap().to_string();
+    assert!(back.starts_with("unix:"), "{back}");
+    wait_for_or(
+        "the link to say it has joined",
+        10,
+        || l.row().to_string(),
+        || Some(()).filter(|_| l.row()["joined"] == json!(true)),
+    );
+    // The owner's request passed on, each way.
+    let far = l.near.call(
+        "peer.call",
+        json!({"station": "far", "method": "station.info", "params": {}}),
+    );
+    assert_eq!(far["station"], json!("far"));
+    let near = l.far.call(
+        "peer.call",
+        json!({"station": "near", "method": "station.info", "params": {}}),
+    );
+    assert_eq!(near["station"], json!("near"));
+}
+
+/// A stand-in agent that has ended its turn and waits: one that mail
+/// sent to it is told of.
+fn idle_agent(s: &Station, name: &str) -> String {
+    let pane = s.fake(
+        json!({"steps": [{"turn_end": "ready"}], "on_input": [{"turn_end": "ok"}]}),
+        json!({"name": name}),
+    );
+    s.wait_state(&pane, "done");
+    pane
+}
+
+fn told_of_mail(s: &Station, pane: &str) -> bool {
+    s.log("msg.nudged").iter().any(|e| e["pane"] == json!(pane))
+}
+
+/// "One fleet, the same view everywhere" (issue #2): with the link
+/// joined, a deck at either station attaches to a pane of the other
+/// through its own station, agents write to each other both ways, and
+/// stop-all at one stops the work at both.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "merge tier: two stations"]
+async fn panes_mail_and_stop_all_work_both_ways_over_a_joined_link() {
+    let l = std::sync::Arc::new(off(joined).await);
+    let ll = l.clone();
+    let (on_near, on_far) = off(move || {
+        let say = |what: &str| json!({"steps": [{"wait_file": "go"}, {"say": what}, {"prompt": "long job"}, {"work": 600_000}]});
+        (
+            ll.near.fake(say("printed on the near side"), json!({"name": "nearworker"})),
+            ll.far.fake(say("printed on the far side"), json!({"name": "farworker"})),
+        )
+    })
+    .await;
+    // A deck at the near station shows a pane of the far one...
+    let deck = Deck::open(&l.near, l.near.port, "tab-near").await;
+    let chan = deck
+        .attach(json!({"pane": on_far, "station": "far"}))
+        .await
+        .unwrap();
+    std::fs::write(l.far.root.join("home/go"), "").unwrap();
+    deck.shows(chan, "printed on the far side").await;
+    // ...and a deck at the far station, a pane of the near one: the
+    // socket goes back over the link.
+    let deck = Deck::open(&l.far, l.far.port, "tab-far").await;
+    let chan = deck
+        .attach(json!({"pane": on_near, "station": "near"}))
+        .await
+        .unwrap();
+    std::fs::write(l.near.root.join("home/go"), "").unwrap();
+    deck.shows(chan, "printed on the near side").await;
+
+    // Mail, both ways.
+    let ll = l.clone();
+    off(move || {
+        let near_reader = idle_agent(&ll.near, "nearreader");
+        let far_reader = idle_agent(&ll.far, "farreader");
+        ll.near.call(
+            "msg.send",
+            json!({"to": "farreader@far", "body": "from near"}),
+        );
+        ll.far.call(
+            "msg.send",
+            json!({"to": "nearreader@near", "body": "from far"}),
+        );
+        wait_for("the far agent to be told of its mail", 30, || {
+            told_of_mail(&ll.far, &far_reader).then_some(())
+        });
+        wait_for("the near agent to be told of its mail", 30, || {
+            told_of_mail(&ll.near, &near_reader).then_some(())
+        });
+        // Stop-all at the far station stops the work at both.
+        ll.near.wait_state(&on_near, "working");
+        ll.far.wait_state(&on_far, "working");
+        let out = ll.far.call("stop.all", json!({"scope": "fleet"}));
+        assert_eq!(out["stops"].as_array().unwrap().len(), 2, "{out}");
+        ll.near.wait_text(&on_near, "[fake] interrupted");
+        ll.far.wait_text(&on_far, "[fake] interrupted");
+    })
+    .await;
+}

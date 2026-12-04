@@ -71,9 +71,14 @@ pub fn offer(daemon: &Daemon, app: Router) {
 /// asks this one to pass on. Nothing else of this station is reached
 /// that way: not the deck, not a browser's sign-in.
 pub fn serve_far(daemon: &Daemon, app: Router) {
+    let d = daemon.clone();
     daemon.link_serve_with(move |name, port, io| {
         let (addr, over) = (SocketAddr::new(LINK_IP, port), OverLink(name.into()));
-        tokio::spawn(serve_one(app.clone(), io, addr, over, true));
+        // The far station does not know what this one is called on its
+        // own machine: its requests are taken as addressed to this
+        // station, at an address it is being served at.
+        let host = d.web_addrs.lock().unwrap().first().cloned();
+        tokio::spawn(serve_one(app.clone(), io, addr, over, Some(host)));
     });
 }
 
@@ -82,19 +87,30 @@ fn for_a_station(path: &str) -> bool {
     path == "/api/peer/rpc" || path == "/api/ws" || path.starts_with("/api/peer/relay/")
 }
 
-/// One connection that came over a link. `stations_only`: it is the far
-/// side's own, and gets a station's endpoints and no other.
-async fn serve_one<IO>(app: Router, io: IO, addr: SocketAddr, over: OverLink, stations_only: bool)
-where
+/// One connection that came over a link. `far`: it is the far side's
+/// own, which gets a station's endpoints and no other; and the name its
+/// requests are taken as addressed to.
+async fn serve_one<IO>(
+    app: Router,
+    io: IO,
+    addr: SocketAddr,
+    over: OverLink,
+    far: Option<Option<String>>,
+) where
     IO: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
     let service =
         hyper::service::service_fn(move |mut req: hyper::Request<hyper::body::Incoming>| {
-            let (app, over) = (app.clone(), over.clone());
+            let (app, over, far) = (app.clone(), over.clone(), far.clone());
             async move {
-                if stations_only && !for_a_station(req.uri().path()) {
-                    use axum::response::IntoResponse;
-                    return Ok(axum::http::StatusCode::NOT_FOUND.into_response());
+                if let Some(host) = far {
+                    if !for_a_station(req.uri().path()) {
+                        use axum::response::IntoResponse;
+                        return Ok(axum::http::StatusCode::NOT_FOUND.into_response());
+                    }
+                    if let Some(host) = host.and_then(|h| h.parse().ok()) {
+                        req.headers_mut().insert(axum::http::header::HOST, host);
+                    }
                 }
                 req.extensions_mut().insert(ConnectInfo(addr));
                 req.extensions_mut().insert(over);
@@ -125,7 +141,7 @@ async fn serve(mut listener: spandeck_terminal::sys::local::Listener, app: Route
                 return;
             };
             let (addr, over) = (SocketAddr::new(LINK_IP, port), OverLink(name.into()));
-            serve_one(app, io, addr, over, false).await;
+            serve_one(app, io, addr, over, None).await;
         });
     }
 }

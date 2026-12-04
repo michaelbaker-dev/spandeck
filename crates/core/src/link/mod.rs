@@ -347,6 +347,55 @@ impl Daemon {
         places
     }
 
+    /// `link.join`, at the station that has the link: have the station at
+    /// its far end ask to join this one's fleet. The far station sends
+    /// the usual request, over the link; it is approved here (or at any
+    /// station of this fleet) under Access, by its code, like any other.
+    /// Nothing joins by itself.
+    pub(crate) async fn link_join(&self, link: Arc<near::Near>) -> Result<Value> {
+        link.join(self).await
+    }
+
+    /// `link.join_far`, at the far station, from its link's helper: ask
+    /// the station that holds the link, at the helper's socket, to let
+    /// this one into its fleet.
+    pub(crate) async fn link_join_far(&self, params: &Value) -> Result<Value> {
+        let port = params["port"].as_u64().and_then(|p| u16::try_from(p).ok());
+        let back = port
+            .and_then(|p| self.link.backs.lock().unwrap().get(&p).cloned())
+            .ok_or_else(|| invalid("no link is attached under that port"))?;
+        let addr = format!("{UNIX}{}", back.display());
+        let hello = self
+            .fleet
+            .call_open(&addr, "station.hello", json!({}))
+            .await
+            .map_err(|e| invalid(format!("the station that holds the link {e}")))?;
+        let text = |key: &str, max: usize| mux::clean(hello[key].as_str().unwrap_or(""), max);
+        let station = text("station", 64);
+        if !crate::names::valid(&station) {
+            return Err(invalid(
+                "the station that holds the link did not say its name",
+            ));
+        }
+        if hello["fleet"].as_str() == Some(self.trust.fleet_id().as_str()) {
+            return Err(invalid(format!(
+                "{} and {station} are one fleet already",
+                self.station
+            )));
+        }
+        let peer = crate::fleet::Peer {
+            station: station.clone(),
+            addr,
+            version: text("version", 32),
+            protocol: hello["protocol"].as_u64().unwrap_or(0) as u32,
+            state: "not_linked".into(),
+            last_seen_ms: crate::paths::now_ms(),
+            info: json!({}),
+        };
+        self.fleet_join_at(peer, None, &format!("you (over the link from {station})"))
+            .await
+    }
+
     /// The web layer says how it listens for a link's helper.
     pub fn link_listen_with(
         &self,

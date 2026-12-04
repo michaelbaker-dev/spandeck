@@ -397,6 +397,11 @@ pub fn brief(info: &Value) -> Value {
 /// client gives for that address (for a station on this machine:
 /// `localhost`), with the port the member announced.
 pub fn deck_origins(addr: &str, https: &Value, tailscale_name: Option<&str>) -> Vec<String> {
+    // A station reached through another, or at a link's socket, has no
+    // address a browser could load its deck from.
+    if addr.starts_with(crate::link::VIA) || addr.starts_with(crate::link::UNIX) {
+        return vec![];
+    }
     let mut out = vec![format!("http://{}", addr.to_lowercase())];
     let host = addr.rsplit_once(':').map_or(addr, |(h, _)| h);
     let local = host == "localhost"

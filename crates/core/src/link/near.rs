@@ -307,6 +307,79 @@ impl Near {
         joining || d.link_member_at(self.port)
     }
 
+    /// `link.join`: see `Daemon::link_join`.
+    pub(crate) async fn join(&self, d: &Daemon) -> Result<Value> {
+        let s = self.status.lock().unwrap().clone();
+        let conn = self.conn.lock().unwrap().clone();
+        let Some(conn) = conn else {
+            return Err(invalid(match s.said.is_empty() {
+                true => format!("{} is not connected ({})", self.name, s.state),
+                false => format!("{} is not connected: {}", self.name, s.said),
+            }));
+        };
+        if s.joined {
+            return Err(invalid(format!(
+                "{} ({}) is a station of this fleet already",
+                s.station, self.name
+            )));
+        }
+        if !s.fleet {
+            return Err(invalid(format!(
+                "the spandeck on {} is from before a linked station could join a fleet. Update it (`spandeck link add --name {}`), then ask again",
+                self.name, self.name
+            )));
+        }
+        // From now, and for ten minutes: the far side's request to be
+        // let in is taken, although it is no member yet. The owner asked
+        // for it here.
+        *self.joining.lock().unwrap() = Some(Instant::now());
+        conn.accept(kind::FLEET);
+        let asked = async {
+            let (mut read, mut write) = conn.open(kind::SIGN)?.split();
+            write
+                .write_all(json!({"op": "join"}).to_string().as_bytes())
+                .await
+                .map_err(|e| e.to_string())?;
+            write.finish();
+            let answer = read.read_all(8192).await.map_err(|e| e.to_string())?;
+            serde_json::from_slice::<Value>(&answer).map_err(|e| e.to_string())
+        };
+        let answer = match tokio::time::timeout(Duration::from_secs(25), asked).await {
+            Ok(Ok(v)) => v,
+            Ok(Err(e)) => return Err(invalid(format!("{} did not answer: {e}", self.name))),
+            Err(_) => {
+                return Err(invalid(format!(
+                    "{} did not answer within 25 seconds",
+                    self.name
+                )))
+            }
+        };
+        if let Some(e) = answer["error"].as_str() {
+            *self.joining.lock().unwrap() = None;
+            return Err(invalid(format!("{} said: {}", self.name, clean(e, 600))));
+        }
+        // What the far side says is text; the code is letters and digits.
+        let code: String = answer["code"]
+            .as_str()
+            .unwrap_or("")
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+            .take(16)
+            .collect();
+        d.record(
+            "link.join_asked",
+            None,
+            None,
+            None,
+            Some("you"),
+            json!({"link": self.name, "station": s.station}),
+        );
+        Ok(
+            json!({"link": self.name, "station": s.station, "code": code,
+            "with": answer["with"].as_array().map(|w| w.iter().filter_map(|n| n.as_str()).map(|n| clean(n, 64)).collect::<Vec<_>>()).unwrap_or_default()}),
+        )
+    }
+
     /// A sign-in made its connection: try the link now, through it.
     pub(crate) fn signed_in(&self) {
         // One that is up already (its connection was still there) stays

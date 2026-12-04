@@ -1234,6 +1234,14 @@ impl Daemon {
         // address another station names for a member is taken only if it
         // is one of these (manage.rs, the roster).
         let mut places: Vec<String> = self.cfg.peers.clone();
+        // And over this station's links: each link's port here, and (as
+        // a far side) the socket of a helper that is attached. Looked at
+        // like any machine that may run spandeck: it is a member only
+        // once it holds this fleet's key.
+        for addr in self.link_places() {
+            list(&addr, Kind::Other, Some(true));
+            places.push(addr);
+        }
         let mut online_at: HashMap<String, bool> = HashMap::new();
         let mut names: HashMap<String, String> = HashMap::new();
         if self.cfg.discovery {

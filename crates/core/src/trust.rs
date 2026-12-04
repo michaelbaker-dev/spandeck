@@ -905,6 +905,32 @@ impl Daemon {
             _ => vec![],
         };
         with.retain(|n| *n != name);
+        // Two fleets stay two fleets (DECISIONS.md, "A fleet over SSH"):
+        // a link joins one station into one fleet and never bridges two.
+        // A station that comes over a link with a fleet of its own is
+        // refused by a station that has one too.
+        if kind == "station" && via.starts_with("link") && !with.is_empty() {
+            let mine: Vec<String> = self
+                .fleet_members()
+                .into_iter()
+                .map(|p| p.station)
+                .filter(|s| *s != name && !with.contains(s))
+                .collect();
+            if !mine.is_empty() {
+                let count = |n: usize| match n {
+                    1 => "1 other station".to_string(),
+                    n => format!("{n} other stations"),
+                };
+                return Err(invalid(format!(
+                    "{name} is in a fleet with {} ({}), and {} is in a fleet with {} ({}). A link joins one station into one fleet and never two fleets into one: take {name} out of its fleet first (Remove from the fleet, at a station of that fleet), then ask again",
+                    count(with.len()),
+                    with.join(", "),
+                    self.station,
+                    count(mine.len()),
+                    mine.join(", "),
+                )));
+            }
+        }
         let collect = random_token();
         let req = Request {
             id: crate::paths::new_id("q"),
@@ -1710,7 +1736,20 @@ impl Daemon {
                 return Err(invalid(no));
             }
         }
-        let mut peer = self.join_target(station).await?;
+        let peer = self.join_target(station).await?;
+        self.fleet_join_at(peer, named, by).await
+    }
+
+    /// Ask the station `peer`, at its address, to let this one into its
+    /// fleet. `named`: checked by the caller.
+    pub(crate) async fn fleet_join_at(
+        &self,
+        mut peer: Peer,
+        named: Option<&str>,
+        by: &str,
+    ) -> Result<Value> {
+        let station = peer.station.clone();
+        let station = station.as_str();
         let with: Vec<String> = self
             .fleet_members()
             .into_iter()
@@ -1743,7 +1782,8 @@ impl Daemon {
                 None => return Err(invalid(format!("{}: {e}", peer.station))),
             },
         };
-        let station = peer.station.as_str();
+        let station = peer.station.clone();
+        let station = station.as_str();
         let get = |k: &str| out.get(k).and_then(|v| v.as_str()).map(String::from);
         let (Some(id), Some(collect), Some(code)) = (get("id"), get("collect"), get("code")) else {
             return Err(invalid(format!("{station} sent an unexpected reply")));

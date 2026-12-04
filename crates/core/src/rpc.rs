@@ -158,6 +158,9 @@ const NOT_FORWARDED: &[&str] = &[
     // (link/signin.rs).
     "link.unlock",
     "link.view",
+    // Asking the far station of a link into this fleet is done at the
+    // station that has the link.
+    "link.join",
 ];
 
 /// The owner's calls that only look, or only say what has been looked at,
@@ -348,6 +351,9 @@ const LOCAL_METHODS: &[&str] = &[
     // `[[link]]`s of the config file read again. Neither names a host.
     "link.release",
     "link.reload",
+    // The far side: its helper passes on the owner's request, made at the
+    // station that holds the link, that this station join that fleet.
+    "link.join_far",
 ];
 
 /// Is this one of the calls taken only from this machine's own command
@@ -1113,6 +1119,7 @@ impl Daemon {
             "link.open" => self.link_open(&params).await,
             "link.release" => self.link_release(&params).await,
             "link.reload" => self.link_reload(),
+            "link.join_far" => self.link_join_far(&params).await,
             _ => Err(Error::NotFound(format!("unknown method {method}"))),
         }
     }
@@ -2409,6 +2416,10 @@ impl Daemon {
             }
             // This station's links, for its own deck.
             "link.view" => self.link_list(),
+            "link.join" => {
+                let link = self.link_named(&params)?;
+                self.link_join(link).await?
+            }
             // Sign a link in with a password. It leaves the request here
             // and lives until ssh has taken it or given up.
             "link.unlock" => {
@@ -3628,6 +3639,14 @@ mod tests {
         assert!(allowed(Authority::Owner, "link.unlock"));
         assert!(not_forwarded("link.unlock") && !reads("link.unlock"));
         assert!(not_forwarded("link.view"));
+        // Asking a linked station into the fleet is the owner's, at the
+        // station that has the link; what the far side's helper passes
+        // on is taken from that machine's own command line alone.
+        for who in [Authority::Agent, Authority::Peer, Authority::ReadOnly] {
+            assert!(!allowed(who, "link.join"), "{who:?}");
+        }
+        assert!(allowed(Authority::Owner, "link.join") && not_forwarded("link.join"));
+        assert!(local_only("link.join_far") && !allowed(Authority::Owner, "link.join_far"));
         assert_eq!(class("link.unlock", &json!({"name": "x"})), Class::Never);
         // The folder-trust choice (16 Nov 2026) is the owner's alone, by
         // the same rule: starting a pane with it, the one tap, the list

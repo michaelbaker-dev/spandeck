@@ -25,6 +25,12 @@ pub enum LinkCmd {
     /// link until it is really gone (sleep, a network change, a reboot).
     /// A wrong password is said and never tried again by itself.
     Signin { name: String },
+    /// Have the station at the far end of a link ask to join this
+    /// station's fleet. It sends the usual request, over the link, and
+    /// shows a code: approve it under Access in the Control Deck (or
+    /// `spandeck approve <code>`) and the two are one fleet. Nothing
+    /// joins by itself, and a link never joins two fleets into one.
+    Join { name: String },
     /// Put spandeck on a machine you reach with your own ssh, and add the
     /// link to it: `spandeck link add me@devbox`. Run it in a terminal:
     /// ssh asks you what it has to ask. It looks at the far machine,
@@ -232,6 +238,21 @@ pub fn run(c: &mut Client, json_out: bool, cmd: Option<LinkCmd>) -> anyhow::Resu
             show(
                 &v,
                 format!("{name}: signed in. The link is being opened through that connection; `spandeck link list` says how it stands."),
+            );
+        }
+        Some(LinkCmd::Join { name }) => {
+            let v = c.call("link.join", json!({"name": name}))?;
+            let far = match line(&v["station"]) {
+                s if s.is_empty() => name.clone(),
+                s => s,
+            };
+            show(
+                &v,
+                format!(
+                    "{far} asked to join this station's fleet, over the link {name}. It shows the code {}.\nApprove the request with that code under Access in the Control Deck, or with `spandeck approve {}`: {far} is then a station of this fleet, reached through this one.",
+                    line(&v["code"]),
+                    line(&v["code"]),
+                ),
             );
         }
         // These do not wait for a station to answer: main.rs runs them.

@@ -356,7 +356,7 @@ async fn run(paths: Paths) -> Result<(), String> {
                         tokio::spawn(echo(stream));
                     }
                     kind::SIGN => {
-                        tokio::spawn(sign(station.clone(), stream));
+                        tokio::spawn(sign(station.clone(), stream, port));
                     }
                     // The multiplexer takes no other kind.
                     _ => {}
@@ -412,10 +412,16 @@ async fn echo(stream: Stream) {
 
 /// One question about signing the near side's browser in, passed to the
 /// station as this user, and its answer.
-async fn sign(station: Station, stream: Stream) {
+async fn sign(station: Station, stream: Stream, port: u64) {
     let (mut read, mut write) = stream.split();
     let answer = match read.read_all(4096).await {
         Ok(ask) => match serde_json::from_slice::<Value>(&ask) {
+            // The owner, at the near side, asked for this station to
+            // join that one's fleet: this station sends the request.
+            Ok(ask) if ask["op"] == json!("join") => station
+                .call("link.join_far", json!({"port": port}))
+                .await
+                .unwrap_or_else(|e| json!({"error": e})),
             Ok(ask) => station
                 .call(
                     "link.signin",

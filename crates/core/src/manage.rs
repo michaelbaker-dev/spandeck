@@ -231,12 +231,42 @@ impl Daemon {
             let said = roster.get("known").and_then(|k| k.as_array());
             for k in said.into_iter().flatten().take(64) {
                 let text = |key: &str| k.get(key).and_then(|v| v.as_str()).unwrap_or_default();
-                let (station, addr) = (text("station"), text("addr"));
+                let (station, said_at) = (text("station"), text("addr"));
                 let seen = k.get("last_seen_ms").and_then(|v| v.as_u64()).unwrap_or(0);
                 let mine = known.iter().position(|m| m.station == station);
-                let placed =
-                    places.iter().any(|p| p == addr) || mine.is_some_and(|i| known[i].addr == addr);
-                if !valid_name(station) || station == self.station || !placed {
+                if !valid_name(station) || station == self.station {
+                    continue;
+                }
+                // Where this station reaches it (link/wire.rs). One this
+                // station reaches itself stays where it is. Otherwise:
+                // what the station that holds this station's link says
+                // of anyone, and what any station says it reaches over a
+                // link of its own, is reached through that station; and a
+                // station another one names as reached through a third is
+                // reached through that third, if it is a member here.
+                // Such an address sends a call to a member and nowhere
+                // else.
+                let mine_at = mine.map(|i| known[i].addr.as_str());
+                let through = |hub: &str| format!("{}{hub}/{station}", crate::link::VIA);
+                let direct = mine_at.is_some_and(|a| crate::link::wire::via(a).is_none());
+                let from_my_hub = peer.addr.starts_with(crate::link::UNIX);
+                let addr: String = if direct {
+                    mine_at.unwrap_or_default().to_string()
+                } else if from_my_hub || crate::link::wire::local_only(said_at) {
+                    through(&peer.station)
+                } else if let Some((hub, _)) = crate::link::wire::via(said_at) {
+                    if hub == self.station || !known.iter().any(|m| m.station == hub) {
+                        continue;
+                    }
+                    through(hub)
+                } else {
+                    said_at.to_string()
+                };
+                let addr = addr.as_str();
+                let placed = addr.starts_with(crate::link::VIA)
+                    || places.iter().any(|p| p == addr)
+                    || mine_at == Some(addr);
+                if !placed {
                     continue;
                 }
                 // A name a station had before it was renamed is not a
