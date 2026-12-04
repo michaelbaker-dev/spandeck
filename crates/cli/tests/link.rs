@@ -1193,7 +1193,7 @@ fn joined() -> Linked {
             &format!("{other} to answer as a station of the fleet"),
             40,
             || seen(at, other).to_string(),
-            || Some(()).filter(|_| seen(at, other)["state"] == json!("online")),
+            || (seen(at, other)["state"] == json!("online")).then_some(()),
         );
     }
     l
@@ -1219,7 +1219,7 @@ fn a_linked_station_joins_the_fleet_and_calls_go_both_ways() {
         "the link to say it has joined",
         10,
         || l.row().to_string(),
-        || Some(()).filter(|_| l.row()["joined"] == json!(true)),
+        || (l.row()["joined"] == json!(true)).then_some(()),
     );
     // The owner's request passed on, each way.
     let far = l.near.call(
