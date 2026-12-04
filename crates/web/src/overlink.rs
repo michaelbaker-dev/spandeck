@@ -23,7 +23,6 @@ use axum::Router;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use spandeck_core::daemon::Daemon;
 use spandeck_core::fleet::LINK_IP;
-use tokio::io::AsyncReadExt;
 use tower::ServiceExt;
 
 /// On a request that came over a link: the near station's name, as its
@@ -67,6 +66,46 @@ pub fn offer(daemon: &Daemon, app: Router) {
     });
 }
 
+/// Serve what the far side of a joined link opens towards this station
+/// (core: `link_serve`): a station's calls and its sockets, and what it
+/// asks this one to pass on. Nothing else of this station is reached
+/// that way: not the deck, not a browser's sign-in.
+pub fn serve_far(daemon: &Daemon, app: Router) {
+    daemon.link_serve_with(move |name, port, io| {
+        let (addr, over) = (SocketAddr::new(LINK_IP, port), OverLink(name.into()));
+        tokio::spawn(serve_one(app.clone(), io, addr, over, true));
+    });
+}
+
+/// May the far side of a link ask for this path?
+fn for_a_station(path: &str) -> bool {
+    path == "/api/peer/rpc" || path == "/api/ws" || path.starts_with("/api/peer/relay/")
+}
+
+/// One connection that came over a link. `stations_only`: it is the far
+/// side's own, and gets a station's endpoints and no other.
+async fn serve_one<IO>(app: Router, io: IO, addr: SocketAddr, over: OverLink, stations_only: bool)
+where
+    IO: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let service =
+        hyper::service::service_fn(move |mut req: hyper::Request<hyper::body::Incoming>| {
+            let (app, over) = (app.clone(), over.clone());
+            async move {
+                if stations_only && !for_a_station(req.uri().path()) {
+                    use axum::response::IntoResponse;
+                    return Ok(axum::http::StatusCode::NOT_FOUND.into_response());
+                }
+                req.extensions_mut().insert(ConnectInfo(addr));
+                req.extensions_mut().insert(over);
+                app.oneshot(req).await
+            }
+        });
+    let _ = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new())
+        .serve_connection_with_upgrades(TokioIo::new(io), service)
+        .await;
+}
+
 async fn serve(mut listener: spandeck_terminal::sys::local::Listener, app: Router) {
     loop {
         let mut io = match listener.accept().await {
@@ -79,38 +118,14 @@ async fn serve(mut listener: spandeck_terminal::sys::local::Listener, app: Route
         };
         let app = app.clone();
         tokio::spawn(async move {
-            // One short line first, a byte at a time so that nothing of
-            // the request after it is taken with it.
-            let line = tokio::time::timeout(Duration::from_secs(5), async {
-                let mut line = Vec::with_capacity(96);
-                let mut byte = [0u8; 1];
-                while line.len() < 200 {
-                    if io.read(&mut byte).await.ok()? == 0 {
-                        return None;
-                    }
-                    if byte[0] == b'\n' {
-                        return String::from_utf8(line).ok();
-                    }
-                    line.push(byte[0]);
-                }
-                None
-            })
-            .await;
-            let Ok(Some(line)) = line else { return };
+            let Some(line) = spandeck_core::link::first_line(&mut io).await else {
+                return;
+            };
             let Some((port, name)) = preamble(&line) else {
                 return;
             };
             let (addr, over) = (SocketAddr::new(LINK_IP, port), OverLink(name.into()));
-            let service = hyper::service::service_fn(
-                move |mut req: hyper::Request<hyper::body::Incoming>| {
-                    req.extensions_mut().insert(ConnectInfo(addr));
-                    req.extensions_mut().insert(over.clone());
-                    app.clone().oneshot(req)
-                },
-            );
-            let _ = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new())
-                .serve_connection_with_upgrades(TokioIo::new(io), service)
-                .await;
+            serve_one(app, io, addr, over, false).await;
         });
     }
 }
@@ -147,5 +162,30 @@ mod tests {
             name.chars().count() <= 64 && !name.contains('\u{1b}'),
             "{name:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod far_tests {
+    use super::*;
+
+    /// "The near side takes a stream the far side opens only ... to its
+    /// own fleet endpoints": a station's calls, its socket, and what it
+    /// asks to be passed on. Never the deck or a browser's sign-in.
+    #[test]
+    fn the_far_side_of_a_link_reaches_a_stations_endpoints_and_no_other() {
+        for yes in ["/api/peer/rpc", "/api/ws", "/api/peer/relay/spark/rpc"] {
+            assert!(for_a_station(yes), "{yes}");
+        }
+        for no in [
+            "/",
+            "/api/rpc",
+            "/api/device/request",
+            "/api/peer/rpcx",
+            "/api/ws/x",
+            "/assets/app.js",
+        ] {
+            assert!(!for_a_station(no), "{no}");
+        }
     }
 }

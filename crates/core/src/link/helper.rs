@@ -302,10 +302,26 @@ async fn run(paths: Paths) -> Result<(), String> {
     );
     // Only now: the near side opens streams when it has this hello, and
     // by then the station answers to the near side's address.
+    // What this station sends the near side, once the two are one fleet:
+    // it comes to a socket here that only this user can open, and goes on
+    // as a stream of the kind its first line names. The near side takes
+    // such a stream only on a link that has joined.
+    let mut fleet = false;
+    if let Some(back) = attached["back"].as_str() {
+        match spandeck_terminal::sys::local::Listener::bind(std::path::Path::new(back)) {
+            Ok(listener) => {
+                fleet = true;
+                tokio::spawn(back_serve(listener, conn.clone()));
+            }
+            Err(e) => eprintln!("spandeck link: could not listen for this station's calls: {e}"),
+        }
+    }
     conn.say_hello(json!({
         "station": info["station"],
         "version": info["version"],
         "os": std::env::consts::OS,
+        // It can be a station of the near side's fleet.
+        "fleet": fleet,
     }));
     loop {
         tokio::select! {
@@ -348,6 +364,29 @@ async fn run(paths: Paths) -> Result<(), String> {
             }
             why = conn.ended() => return ended(why),
         }
+    }
+}
+
+/// Take this station's connections towards the near side and carry each
+/// as a stream.
+async fn back_serve(mut listener: spandeck_terminal::sys::local::Listener, conn: Conn) {
+    loop {
+        let Ok(mut io) = listener.accept().await else {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            continue;
+        };
+        let conn = conn.clone();
+        tokio::spawn(async move {
+            let Some(kind) = super::first_line(&mut io)
+                .await
+                .and_then(|l| super::back_kind(&l))
+            else {
+                return;
+            };
+            if let Ok(stream) = conn.open(kind) {
+                splice(io, stream).await;
+            }
+        });
     }
 }
 

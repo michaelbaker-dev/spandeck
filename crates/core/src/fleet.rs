@@ -771,6 +771,64 @@ impl FleetState {
             .await
     }
 
+    /// Pass a station's call on to the station at `addr`, as it came: the
+    /// bytes, the name it gave and its signature (web: `relay_rpc`). The
+    /// answer comes back as it was given. Nothing of it is counted as
+    /// this station's own call.
+    pub async fn pass_on(
+        &self,
+        addr: &str,
+        from: &str,
+        sig: Option<&str>,
+        body: Vec<u8>,
+    ) -> std::result::Result<(u16, Option<String>, Vec<u8>), String> {
+        use crate::link::wire::{route, unix_request, Route, What};
+        let limit = crate::files::BULK_LIMIT;
+        match route(addr, What::Rpc, |name| self.addr_of(name))? {
+            Route::Unix { sock, path } => {
+                let mut headers = vec![
+                    ("x-spandeck-station".to_string(), from.to_string()),
+                    ("content-type".to_string(), "application/json".to_string()),
+                ];
+                if let Some(sig) = sig {
+                    headers.push(("x-spandeck-sig".to_string(), sig.to_string()));
+                }
+                let kind = crate::link::mux::kind::CALL;
+                unix_request(&sock, kind, &path, &headers, &body, limit)
+                    .await
+                    .map(|r| (r.status, r.content_type, r.body))
+                    .map_err(|(_, why)| why)
+            }
+            Route::Http { host, path } => {
+                let mut req = self
+                    .bulk
+                    .post(format!("http://{host}{path}"))
+                    .timeout(limit)
+                    .header("x-spandeck-station", from)
+                    .header("content-type", "application/json");
+                if let Some(sig) = sig {
+                    req = req.header("x-spandeck-sig", sig);
+                }
+                let resp = req
+                    .body(body)
+                    .send()
+                    .await
+                    .map_err(|e| NoAnswer::of(&e).words().to_string())?;
+                let status = resp.status().as_u16();
+                let kind = resp
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string);
+                let raw = resp
+                    .bytes()
+                    .await
+                    .map_err(|_| "ended the connection before it answered".to_string())?;
+                Ok((status, kind, raw.to_vec()))
+            }
+        }
+    }
+
     /// `limit`: the call is a bulk one (see `call_bulk`).
     async fn post_on(
         &self,
@@ -786,51 +844,17 @@ impl FleetState {
             json!({"method": method, "params": params, "from": self.station, "protocol": PROTOCOL})
                 .to_string()
                 .into_bytes();
-        let mut req = http.post(format!("http://{addr}/api/peer/rpc"));
-        if let Some(limit) = limit {
-            req = req.timeout(limit);
-        }
-        let mut req = req
-            .header("x-spandeck-station", &self.station)
-            .header("content-type", "application/json");
-        if let Some(key) = key {
+        let route = crate::link::wire::route(addr, crate::link::wire::What::Rpc, |name| {
+            self.addr_of(name)
+        })
+        .map_err(|why| (Sent::No, why))?;
+        let sig = key.map(|key| {
             // The signature covers the exact bytes sent.
-            req = req.header(
-                "x-spandeck-sig",
-                crate::trust::sign_with(&key, "rpc", &body),
-            );
-        }
+            crate::trust::sign_with(&key, "rpc", &body)
+        });
         // Counted for the Performance page: how long the call took, or how
         // it failed. An answer that is an error is still an answer.
         let began = std::time::Instant::now();
-        let resp = req.body(body).send().await.map_err(|e| {
-            let why = if e.is_timeout() {
-                "timeout"
-            } else if e.is_connect() {
-                "no connection"
-            } else {
-                "no answer"
-            };
-            if counted {
-                self.perf.link_call(addr, began.elapsed(), Some(why));
-                self.note_answer(addr, false);
-            }
-            // No connection was made: nothing was sent.
-            let sent = match e.is_connect() {
-                true => Sent::No,
-                false => Sent::Maybe,
-            };
-            (sent, NoAnswer::of(&e).words().to_string())
-        })?;
-        if counted {
-            self.note_answer(addr, true);
-        }
-        let status = resp.status();
-        let kind = resp
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string);
         let bad = |why: String| {
             if counted {
                 self.perf
@@ -838,15 +862,96 @@ impl FleetState {
             }
             (Sent::Maybe, why)
         };
-        let raw = resp
-            .bytes()
-            .await
-            .map_err(|e| bad(format!("bad reply: {e}")))?;
+        let (status, kind, raw): (u16, Option<String>, Vec<u8>) = match route {
+            // To the helper of a link, at its socket (link/wire.rs).
+            crate::link::wire::Route::Unix { sock, path } => {
+                let mut headers = vec![
+                    ("x-spandeck-station".to_string(), self.station.clone()),
+                    ("content-type".to_string(), "application/json".to_string()),
+                ];
+                if let Some(sig) = sig {
+                    headers.push(("x-spandeck-sig".to_string(), sig));
+                }
+                let stream = match counted {
+                    true => crate::link::mux::kind::CALL,
+                    false => crate::link::mux::kind::FILE,
+                };
+                let wait = limit.unwrap_or(Duration::from_secs(5));
+                let got =
+                    crate::link::wire::unix_request(&sock, stream, &path, &headers, &body, wait)
+                        .await;
+                match got {
+                    Ok(reply) => {
+                        if counted {
+                            self.note_answer(addr, true);
+                        }
+                        (reply.status, reply.content_type, reply.body)
+                    }
+                    Err((sent, why)) => {
+                        if counted {
+                            self.perf
+                                .link_call(addr, began.elapsed(), Some("no answer"));
+                            self.note_answer(addr, false);
+                        }
+                        let sent = match sent {
+                            true => Sent::Maybe,
+                            false => Sent::No,
+                        };
+                        return Err((sent, why));
+                    }
+                }
+            }
+            crate::link::wire::Route::Http { host, path } => {
+                let mut req = http.post(format!("http://{host}{path}"));
+                if let Some(limit) = limit {
+                    req = req.timeout(limit);
+                }
+                let mut req = req
+                    .header("x-spandeck-station", &self.station)
+                    .header("content-type", "application/json");
+                if let Some(sig) = sig {
+                    req = req.header("x-spandeck-sig", sig);
+                }
+                let resp = req.body(body).send().await.map_err(|e| {
+                    let why = if e.is_timeout() {
+                        "timeout"
+                    } else if e.is_connect() {
+                        "no connection"
+                    } else {
+                        "no answer"
+                    };
+                    if counted {
+                        self.perf.link_call(addr, began.elapsed(), Some(why));
+                        self.note_answer(addr, false);
+                    }
+                    // No connection was made: nothing was sent.
+                    let sent = match e.is_connect() {
+                        true => Sent::No,
+                        false => Sent::Maybe,
+                    };
+                    (sent, NoAnswer::of(&e).words().to_string())
+                })?;
+                if counted {
+                    self.note_answer(addr, true);
+                }
+                let status = resp.status().as_u16();
+                let kind = resp
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string);
+                let raw = resp
+                    .bytes()
+                    .await
+                    .map_err(|e| bad(format!("bad reply: {e}")))?;
+                (status, kind, raw.to_vec())
+            }
+        };
         let body: Value = serde_json::from_slice(&raw)
-            .map_err(|_| bad(not_a_station(status.as_u16(), kind.as_deref())))?;
+            .map_err(|_| bad(not_a_station(status, kind.as_deref())))?;
         let refused = match body.pointer("/error/code").and_then(|c| c.as_str()) {
             Some("clock") => Some("clock"),
-            _ if status == reqwest::StatusCode::UNAUTHORIZED => Some("refused"),
+            _ if status == 401 => Some("refused"),
             _ => None,
         };
         if counted {
@@ -861,7 +966,7 @@ impl FleetState {
                     .to_string(),
             ));
         }
-        if !status.is_success() {
+        if !(200..300).contains(&status) {
             return Err((Sent::Answered, format!("HTTP {status}")));
         }
         Ok(body.get("result").cloned().unwrap_or(Value::Null))

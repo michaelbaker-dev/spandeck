@@ -148,6 +148,11 @@ impl Conn {
         }
     }
 
+    /// Which kinds of stream the other end may open (`Mux::accept`).
+    pub fn accept(&self, kinds: &'static [u8]) {
+        self.inner.mux.lock().unwrap().accept(kinds);
+    }
+
     /// How many streams the other end tried to open and was refused.
     pub fn refused(&self) -> u64 {
         self.inner.mux.lock().unwrap().refused()

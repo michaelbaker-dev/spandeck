@@ -361,6 +361,8 @@ pub async fn start(daemon: Daemon) -> anyhow::Result<Vec<SocketAddr>> {
     let app = Router::new()
         .route("/api/rpc", post(http_rpc))
         .route("/api/peer/rpc", post(peer_rpc))
+        .route("/api/peer/relay/{station}/rpc", post(relay_rpc))
+        .route("/api/peer/relay/{station}/ws", get(relay_ws))
         .route("/api/device/request", post(device_request))
         .route("/api/device/collect", post(device_collect))
         .route("/api/ws", get(ws_upgrade))
@@ -406,6 +408,7 @@ pub async fn start(daemon: Daemon) -> anyhow::Result<Vec<SocketAddr>> {
     // What a link's helper brings is served through the same routes, at
     // a socket of its own, from the first time one attaches.
     overlink::offer(&daemon, app.clone());
+    overlink::serve_far(&daemon, app.clone());
     let mut pem = daemon.https.pem.subscribe();
     let mut listening = Listening {
         web,
@@ -952,6 +955,165 @@ async fn peer_rpc(
         Ok(result) => Json(json!({"result": result})).into_response(),
         Err(e) => Json(json!({"error": error_json(&e)})).into_response(),
     }
+}
+
+/// The station a hub passes a connection on to, when it may: a station of
+/// this fleet that this one reaches itself, and one end of the passing on
+/// is a link (the caller came over one, or the station meant is at one).
+/// A hub is what joins a linked station to the rest; between two stations
+/// that reach each other it passes nothing.
+async fn relay_target(
+    web: &Web,
+    addr: &SocketAddr,
+    headers: &HeaderMap,
+    station: &str,
+) -> Result<spandeck_core::fleet::Peer, Box<axum::response::Response>> {
+    use spandeck_core::link::wire;
+    // A browser must never reach this.
+    if headers.contains_key(header::ORIGIN) {
+        return Err(Box::new(refuse((
+            StatusCode::FORBIDDEN,
+            "not for browsers",
+        ))));
+    }
+    let remote = identify(web, addr.ip()).await;
+    if remote == Remote::NoTailscale {
+        return Err(Box::new(refuse((
+            StatusCode::SERVICE_UNAVAILABLE,
+            NO_TAILSCALE,
+        ))));
+    }
+    if matches!(remote, Remote::Stranger(_)) {
+        return Err(Box::new(refuse((
+            StatusCode::FORBIDDEN,
+            "not a station under this login",
+        ))));
+    }
+    let none = || {
+        Box::new(refuse((
+            StatusCode::NOT_FOUND,
+            "this station passes nothing on to that one",
+        )))
+    };
+    let peer = web.daemon.fleet.peer(station).ok_or_else(none)?;
+    let reached_here = wire::via(&peer.addr).is_none() && peer.state != "not_linked";
+    let a_link = remote == Remote::Link || wire::local_only(&peer.addr);
+    if !reached_here || !a_link || !web.daemon.link_station() {
+        return Err(none());
+    }
+    Ok(peer)
+}
+
+/// A station's call for another, passed on by the station that holds a
+/// link (DECISIONS.md, "A fleet over SSH"). What was signed is sent as it
+/// came, and its answer comes back as it was given: this station adds
+/// nothing, checks nothing but that it may pass it on, and is given
+/// nothing by it. The station meant checks the signature as always.
+async fn relay_rpc(
+    State(web): State<Web>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    axum::extract::Path(station): axum::extract::Path<String>,
+    headers: HeaderMap,
+    raw: axum::body::Bytes,
+) -> axum::response::Response {
+    let peer = match relay_target(&web, &addr, &headers, &station).await {
+        Ok(peer) => peer,
+        Err(no) => return *no,
+    };
+    let text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    let passed = web
+        .daemon
+        .fleet
+        .pass_on(
+            &peer.addr,
+            text("x-spandeck-station").unwrap_or(""),
+            text("x-spandeck-sig"),
+            raw.to_vec(),
+        )
+        .await;
+    match passed {
+        Ok((status, kind, body)) => {
+            let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
+            let kind = kind.unwrap_or_else(|| "application/json".to_string());
+            (status, [(header::CONTENT_TYPE, kind)], body).into_response()
+        }
+        // In the words a station answers in, so that the one that asked
+        // reads why: the station meant, and what became of the call.
+        Err(why) => Json(json!({"error": {"code": "unreachable",
+            "message": format!("{station} {why} (asked through {})", web.daemon.station)}}))
+        .into_response(),
+    }
+}
+
+/// A station's socket for a pane, passed on the same way: the two
+/// connections are joined message for message.
+async fn relay_ws(
+    State(web): State<Web>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    axum::extract::Path(station): axum::extract::Path<String>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> axum::response::Response {
+    let peer = match relay_target(&web, &addr, &headers, &station).await {
+        Ok(peer) => peer,
+        Err(no) => return *no,
+    };
+    let text = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string()
+    };
+    let (from, sig) = (text("x-spandeck-station"), text("x-spandeck-sig"));
+    let far = match peer_connect(&web.daemon, &station, &peer.addr, &from, &sig).await {
+        Ok(far) => far,
+        Err(NoPeer::Refused) => return refuse((StatusCode::UNAUTHORIZED, "refused")),
+        Err(NoPeer::Said(_)) => {
+            return refuse((StatusCode::BAD_GATEWAY, "that station could not be reached"))
+        }
+    };
+    ws.on_upgrade(move |near| async move {
+        use axum::extract::ws::Message as Near;
+        use tungstenite::Message as Far;
+        let (mut far_sink, mut far_stream) = far.split();
+        let (mut near_sink, mut near_stream) = near.split();
+        let up = async {
+            while let Some(Ok(msg)) = near_stream.next().await {
+                let msg = match msg {
+                    Near::Text(t) => Far::Text(t.as_str().into()),
+                    Near::Binary(b) => Far::Binary(b),
+                    Near::Ping(b) => Far::Ping(b),
+                    Near::Pong(b) => Far::Pong(b),
+                    Near::Close(_) => break,
+                };
+                if far_sink.send(msg).await.is_err() {
+                    break;
+                }
+            }
+            let _ = far_sink.close().await;
+        };
+        let down = async {
+            while let Some(Ok(msg)) = far_stream.next().await {
+                let msg = match msg {
+                    Far::Text(t) => Near::Text(t.as_str().into()),
+                    Far::Binary(b) => Near::Binary(b),
+                    Far::Ping(b) => Near::Ping(b),
+                    Far::Pong(b) => Near::Pong(b),
+                    Far::Close(_) | Far::Frame(_) => break,
+                };
+                if near_sink.send(msg).await.is_err() {
+                    break;
+                }
+            }
+            let _ = near_sink.close().await;
+        };
+        // Either end closing ends both.
+        tokio::select! {
+            _ = up => {}
+            _ = down => {}
+        }
+    })
 }
 
 /// `rpc.forward` of something typed (`pane.input`, `pane.paste`,
@@ -2937,8 +3099,102 @@ fn resized_for(ev: &Value, pane: &str, chan: u32) -> Option<Value> {
     Some(json!({"chan": chan, "resized": {"cols": cols, "rows": rows, "controller": controller}}))
 }
 
-type PeerSocket =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+/// What a connection to another station is made over: a network
+/// connection, or the socket of a link's helper (core: link/wire.rs).
+trait PeerIo: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> PeerIo for T {}
+
+type PeerSocket = tokio_tungstenite::WebSocketStream<Box<dyn PeerIo>>;
+
+/// Why a connection to another station was not made.
+enum NoPeer {
+    /// It answered, and would not have the one that asked.
+    Refused,
+    Said(String),
+}
+
+/// Open a station's socket at `addr`, as the station `as_station` whose
+/// signature is `sig`: this station's own, or (at a hub) those of the
+/// station whose connection is passed on, unchanged.
+async fn peer_connect(
+    daemon: &Daemon,
+    station: &str,
+    addr: &str,
+    as_station: &str,
+    sig: &str,
+) -> Result<PeerSocket, NoPeer> {
+    use spandeck_core::link::wire::{route, Route, What};
+    use tungstenite::client::IntoClientRequest;
+    let said = |e: String| NoPeer::Said(e);
+    let route = route(addr, What::Socket, |name| {
+        daemon.fleet.peer(name).map(|p| p.addr)
+    })
+    .map_err(said)?;
+    let (host, path) = match &route {
+        Route::Http { host, path } => (host.as_str(), path.as_str()),
+        Route::Unix { path, .. } => ("link", path.as_str()),
+    };
+    let mut req = format!("ws://{host}{path}")
+        .into_client_request()
+        .map_err(|e| said(e.to_string()))?;
+    for (name, value) in [("x-spandeck-station", as_station), ("x-spandeck-sig", sig)] {
+        req.headers_mut().insert(
+            name,
+            HeaderValue::from_str(value).map_err(|e| said(e.to_string()))?,
+        );
+    }
+    let unreachable = |io: Option<std::io::ErrorKind>| {
+        daemon.fleet.connection_tried(station, false);
+        use spandeck_core::fleet::NoAnswer;
+        said(match NoAnswer::from(true, false, io) {
+            NoAnswer::NoConnection => format!("{station} could not be reached"),
+            why => format!("{station} {}", why.words()),
+        })
+    };
+    let made = tokio::time::timeout(std::time::Duration::from_secs(4), async {
+        let io: Box<dyn PeerIo> = match &route {
+            Route::Http { host, .. } => {
+                let tcp = tokio::net::TcpStream::connect(host.as_str())
+                    .await
+                    .map_err(|e| unreachable(Some(e.kind())))?;
+                // The same towards the other station: a key typed through
+                // this one is a small piece too.
+                if daemon.flag_on(NODELAY, true) {
+                    let _ = tcp.set_nodelay(true);
+                }
+                Box::new(tcp)
+            }
+            Route::Unix { sock, .. } => {
+                use tokio::io::AsyncWriteExt;
+                let mut io = spandeck_terminal::sys::local::connect_async(sock)
+                    .await
+                    .map_err(|e| unreachable(Some(e.kind())))?;
+                let line = spandeck_core::link::back_line(spandeck_core::link::mux::kind::PANE);
+                io.write_all(line.as_bytes())
+                    .await
+                    .map_err(|e| unreachable(Some(e.kind())))?;
+                Box::new(io)
+            }
+        };
+        match tokio_tungstenite::client_async(req, io).await {
+            Ok((ws, _)) => Ok(ws),
+            // It answered, and would not have this station.
+            Err(tungstenite::Error::Http(_)) => Err(NoPeer::Refused),
+            Err(e) => Err(unreachable(match &e {
+                tungstenite::Error::Io(io) => Some(io.kind()),
+                _ => None,
+            })),
+        }
+    })
+    .await;
+    match made {
+        Ok(made) => made,
+        Err(_) => {
+            daemon.fleet.connection_tried(station, false);
+            Err(said(format!("{station} could not be reached within 4 s")))
+        }
+    }
+}
 
 /// A connection to another station of the fleet for one browser tab, signed
 /// with the fleet key: how a deck served here attaches to a pane there, or
@@ -2956,51 +3212,16 @@ async fn peer_socket(
     ),
     String,
 > {
-    use tungstenite::client::IntoClientRequest;
     let peer = daemon
         .fleet
         .peer(station)
         .ok_or_else(|| format!("station {station} is not in the fleet"))?;
-    let mut req = format!("ws://{}/api/ws", peer.addr)
-        .into_client_request()
-        .map_err(|e| e.to_string())?;
-    req.headers_mut().insert(
-        "x-spandeck-station",
-        HeaderValue::from_str(&daemon.station).map_err(|e| e.to_string())?,
-    );
-    req.headers_mut().insert(
-        "x-spandeck-sig",
-        HeaderValue::from_str(&daemon.trust.sign("ws", daemon.station.as_bytes()))
-            .map_err(|e| e.to_string())?,
-    );
-    let made = tokio::time::timeout(
-        std::time::Duration::from_secs(4),
-        // The same towards the other station: a key typed through this
-        // one is a small piece too.
-        tokio_tungstenite::connect_async_with_config(req, None, daemon.flag_on(NODELAY, true)),
-    )
-    .await;
+    let sig = daemon.trust.sign("ws", daemon.station.as_bytes());
     // Never the transport's own words: they name the address.
-    let (ws, _) = match made {
-        Ok(Ok(made)) => made,
-        // It answered, and would not have this station.
-        Ok(Err(tungstenite::Error::Http(_))) => return Err(refused_by(daemon, station)),
-        Ok(Err(e)) => {
-            daemon.fleet.connection_tried(station, false);
-            let io = match &e {
-                tungstenite::Error::Io(io) => Some(io.kind()),
-                _ => None,
-            };
-            use spandeck_core::fleet::NoAnswer;
-            return Err(match NoAnswer::from(true, false, io) {
-                NoAnswer::NoConnection => format!("{station} could not be reached"),
-                why => format!("{station} {}", why.words()),
-            });
-        }
-        Err(_) => {
-            daemon.fleet.connection_tried(station, false);
-            return Err(format!("{station} could not be reached within 4 s"));
-        }
+    let ws = match peer_connect(daemon, station, &peer.addr, &daemon.station, &sig).await {
+        Ok(ws) => ws,
+        Err(NoPeer::Refused) => return Err(refused_by(daemon, station)),
+        Err(NoPeer::Said(why)) => return Err(why),
     };
     let (mut peer_sink, peer_stream) = ws.split();
     // `fence`: this is one tab's connection for one pane, and replaces

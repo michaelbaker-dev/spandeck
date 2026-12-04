@@ -70,6 +70,10 @@ struct Status {
     port_trouble: Option<String>,
     /// It needs the owner because ssh wants them to sign in.
     signin: bool,
+    /// The far side can be a station of this one's fleet.
+    fleet: bool,
+    /// And is one.
+    joined: bool,
 }
 
 pub struct Near {
@@ -95,6 +99,10 @@ pub struct Near {
     tries: Mutex<VecDeque<Instant>>,
     /// The owner has been told that this link needs them, this time.
     told: AtomicBool,
+    /// The owner asked, here, for the far station to join this fleet:
+    /// until then, and for ten minutes at most, its request is let
+    /// through although it is no member yet.
+    pub(crate) joining: Mutex<Option<Instant>>,
 }
 
 /// What is kept of a link between runs. No secret is in it.
@@ -287,6 +295,18 @@ impl Near {
         true
     }
 
+    /// May the far side open streams towards this station now? Only as a
+    /// station of this fleet, or while the owner's request that it join
+    /// is under way.
+    pub(crate) fn takes_far(&self, d: &Daemon) -> bool {
+        let joining = self
+            .joining
+            .lock()
+            .unwrap()
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(600));
+        joining || d.link_member_at(self.port)
+    }
+
     /// A sign-in made its connection: try the link now, through it.
     pub(crate) fn signed_in(&self) {
         // One that is up already (its connection was still there) stays
@@ -333,6 +353,9 @@ impl Near {
             // It wants a password, and one may be given here (`spandeck
             // link signin`, or Sign in in this station's deck).
             "signin": s.signin && super::signin::possible(&self.cmd),
+            // The far station can join this one's fleet; it has.
+            "fleet": s.fleet,
+            "joined": s.joined,
             "port_trouble": s.port_trouble,
             "now_ms": now_ms(),
         })
@@ -484,6 +507,8 @@ impl Daemon {
                     said: trouble.clone().unwrap_or_default(),
                     port_trouble: None,
                     signin: false,
+                    fleet: false,
+                    joined: false,
                 }),
                 conn: Mutex::new(None),
                 kick: Notify::new(),
@@ -495,6 +520,7 @@ impl Daemon {
                 signing: AtomicBool::new(false),
                 tries: Mutex::new(VecDeque::new()),
                 told: AtomicBool::new(false),
+                joining: Mutex::new(None),
             });
             links.push(link.clone());
             match trouble {
@@ -851,7 +877,7 @@ async fn once(d: &Daemon, link: &Arc<Near>) -> Ended {
         return failed(link, "the carrier gave no pipes".into(), false);
     };
     let (said_lines, said_task) = stderr_lines(stderr);
-    let (conn, _never) = Conn::start(Mux::near(), stdout, stdin);
+    let (conn, mut opened) = Conn::start(Mux::near(), stdout, stdin);
     conn.say_hello(json!({
         "station": d.station,
         "version": crate::VERSION,
@@ -920,7 +946,23 @@ async fn once(d: &Daemon, link: &Arc<Near>) -> Ended {
         s.version = version.clone();
         s.os = text("os");
         s.pid = child.id();
+        s.fleet = hello["fleet"] == json!(true);
+        s.joined = false;
     });
+    // What the far side opens: nothing in deck mode (the multiplexer
+    // refuses it all), and on a link that has joined, a station's calls,
+    // served as connections that came over this link.
+    let serving = {
+        let (d, link) = (d.clone(), link.clone());
+        tokio::spawn(async move {
+            while let Some(super::conn::Incoming { stream, .. }) = opened.recv().await {
+                // One that came between two looks at who is a member.
+                if link.takes_far(&d) {
+                    d.link_serve(&link.name, link.port, stream);
+                }
+            }
+        })
+    };
     link.told.store(false, Ordering::SeqCst);
     let carrier = typed(&link.cmd);
     d.record(
@@ -933,6 +975,7 @@ async fn once(d: &Daemon, link: &Arc<Near>) -> Ended {
             "station": station, "version": version, "port": link.port}),
     );
     let why = beat(d, link, &conn, &mut child).await;
+    serving.abort();
     *link.conn.lock().unwrap() = None;
     let held = link.parked(d);
     conn.close(&why);
@@ -992,6 +1035,13 @@ async fn beat(
                 return format!("no answer to a ping for {} seconds", PING_DEAD.as_secs());
             }
             _ = tick.tick() => {
+                // Looked at with every ping: is the far side one of this
+                // fleet now, and may it open streams?
+                let joined = d.link_member_at(link.port);
+                conn.accept(if link.takes_far(d) { kind::FLEET } else { &[] });
+                if link.status.lock().unwrap().joined != joined {
+                    link.set(|s| s.joined = joined);
+                }
                 seq += 1;
                 sent.push_back((seq, Instant::now()));
                 if sent.len() > 8 {

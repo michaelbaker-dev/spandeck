@@ -59,15 +59,24 @@ pub mod kind {
     pub const PING: u8 = 2;
     /// One question about signing a browser in, and its answer.
     pub const SIGN: u8 = 3;
+    /// A station's call to another: one HTTP request and its answer.
+    pub const CALL: u8 = 4;
+    /// A pane's socket, held open between two stations.
+    pub const PANE: u8 = 5;
+    /// A piece of a file: a call that may be large and slow.
+    pub const FILE: u8 = 6;
+    /// What the far end of a link that has joined a fleet may open
+    /// towards the near one, and nothing else.
+    pub const FLEET: &[u8] = &[CALL, PANE, FILE];
 
     pub fn name(kind: u8) -> &'static str {
         match kind {
             WEB => "web",
             PING => "ping",
             SIGN => "sign",
-            4 => "call",
-            5 => "pane",
-            6 => "file",
+            CALL => "call",
+            PANE => "pane",
+            FILE => "file",
             _ => "unknown",
         }
     }
@@ -272,6 +281,13 @@ impl Mux {
             events: VecDeque::new(),
             refused: 0,
         }
+    }
+
+    /// Change which kinds of stream the other end may open, from now on.
+    /// The near end takes none until its link has joined a fleet
+    /// (`kind::FLEET` then), and none again when it has left.
+    pub fn accept(&mut self, kinds: &'static [u8]) {
+        self.accepts = kinds;
     }
 
     /// Begin the link from this end: the eight bytes and the hello. `more`

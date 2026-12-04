@@ -21,6 +21,7 @@ pub mod helper;
 pub mod mux;
 pub mod near;
 pub mod signin;
+pub mod wire;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -63,9 +64,65 @@ pub struct LinkState {
     /// a helper brings the near side's connections to (web: overlink.rs).
     /// Asked the first time a helper attaches, and never before.
     listen: std::sync::OnceLock<Listen>,
+    /// As a near side: how the web layer serves a stream the far side of
+    /// a joined link opened (web: overlink.rs).
+    serve: std::sync::OnceLock<Serve>,
+    /// As a far side: for each near side's port, the socket its helper
+    /// listens at for this station's calls towards that near side.
+    backs: Mutex<HashMap<u16, std::path::PathBuf>>,
 }
 
 type Listen = Box<dyn Fn() -> Option<std::path::PathBuf> + Send + Sync>;
+type Serve = Box<dyn Fn(&str, u16, tokio::io::DuplexStream) + Send + Sync>;
+
+/// How a far station writes the address of the station that holds its
+/// link: the socket its helper listens at, which only its user can open.
+pub const UNIX: &str = "unix:";
+/// How a station writes the address of one it reaches through another:
+/// `via:<the station that passes it on>/<the station meant>`.
+pub const VIA: &str = "via:";
+
+/// The first line of a connection, read a byte at a time so that nothing
+/// after it is taken with it. Five seconds and 200 bytes at most.
+pub async fn first_line<R: tokio::io::AsyncRead + Unpin>(io: &mut R) -> Option<String> {
+    use tokio::io::AsyncReadExt;
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let mut line = Vec::with_capacity(96);
+        let mut byte = [0u8; 1];
+        while line.len() < 200 {
+            if io.read(&mut byte).await.ok()? == 0 {
+                return None;
+            }
+            if byte[0] == b'\n' {
+                return String::from_utf8(line).ok();
+            }
+            line.push(byte[0]);
+        }
+        None
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// What a far station says first on a connection to its helper's socket,
+/// for the kind of stream the helper is to open: `spandeck-back 1 call`.
+pub fn back_line(kind: u8) -> String {
+    format!("spandeck-back 1 {}\n", mux::kind::name(kind))
+}
+
+/// The kind such a line asks for. Only the three a fleet uses.
+pub fn back_kind(line: &str) -> Option<u8> {
+    let mut words = line.trim_end().split(' ');
+    if words.next()? != "spandeck-back" || words.next()? != "1" {
+        return None;
+    }
+    let name = words.next()?;
+    mux::kind::FLEET
+        .iter()
+        .copied()
+        .find(|k| mux::kind::name(*k) == name)
+}
 
 /// The options spandeck gives every `ssh` it runs for a link, before the
 /// owner's own arguments, so that they win over the owner's configuration
@@ -219,13 +276,75 @@ impl Daemon {
         // link is told apart from what any user of this machine sent to
         // 127.0.0.1. A helper from before this uses the address below.
         let sock = self.link.listen.get().and_then(|listen| listen());
+        // And where the helper listens for what this station sends the
+        // near side, once the two are one fleet: beside the station's
+        // socket, for this user alone. Not on Windows, which is no far
+        // side.
+        let back = (!spandeck_terminal::sys::WINDOWS && sock.is_some()).then(|| {
+            let back = self.paths.socket().with_extension(format!("back{port}"));
+            self.link.backs.lock().unwrap().insert(port, back.clone());
+            back
+        });
         Ok(json!({
             "port": port,
             "sock": sock,
+            "back": back,
             "web": web.to_string(),
             "station": self.station,
             "version": crate::VERSION,
         }))
+    }
+
+    /// The web layer says how it serves what a joined link's far side
+    /// opens.
+    pub fn link_serve_with(
+        &self,
+        serve: impl Fn(&str, u16, tokio::io::DuplexStream) + Send + Sync + 'static,
+    ) {
+        let _ = self.link.serve.set(Box::new(serve));
+    }
+
+    /// A stream the far side of the link `name` opened: served as a
+    /// connection over that link.
+    pub(crate) fn link_serve(&self, name: &str, port: u16, stream: conn::Stream) {
+        let Some(serve) = self.link.serve.get() else {
+            return;
+        };
+        let (ours, theirs) = tokio::io::duplex(64 * 1024);
+        tokio::spawn(conn::splice(ours, stream));
+        serve(name, port, theirs);
+    }
+
+    /// Is the station at the far end of the link with this port a station
+    /// of this fleet?
+    pub fn link_member_at(&self, port: u16) -> bool {
+        let addr = format!("127.0.0.1:{port}");
+        self.fleet
+            .peers()
+            .iter()
+            .any(|p| p.addr == addr && p.state != "not_linked")
+    }
+
+    /// Where a station of this fleet can be over this station's links:
+    /// each link's port on this machine, and (as a far side) the socket
+    /// of each helper attached now.
+    pub fn link_places(&self) -> Vec<String> {
+        let mut places: Vec<String> = self
+            .link
+            .near
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|l| l.port != 0)
+            .map(|l| format!("127.0.0.1:{}", l.port))
+            .collect();
+        let attached = self.link.ports.lock().unwrap();
+        for (port, back) in self.link.backs.lock().unwrap().iter() {
+            if attached.contains_key(port) {
+                places.push(format!("{UNIX}{}", back.display()));
+            }
+        }
+        places
     }
 
     /// The web layer says how it listens for a link's helper.
