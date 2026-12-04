@@ -401,6 +401,30 @@ days, not hours.
     of them could send one and hope you approve it. Every request under Access says how
     it came. The far station's web listener is still on `127.0.0.1` (see the limits):
     every call there needs a token, and now nobody can ask there to be given one.
+  - *A linked station that has joined the fleet* (4 Dec 2026). It joins only when you
+    ask for it at the station that has the link and approve its code under Access; it
+    then holds the fleet's key, and **may do what any station of the fleet may do**. If
+    that machine is taken over, so is a station of your fleet: remove it from the fleet
+    (which changes the key) as you would any station. What is new on the wire:
+    - the station that has the link takes streams the far side opens, of three kinds
+      only, only while the far station is a member or your request that it join is
+      under way (ten minutes), and serves on them a station's endpoints and nothing
+      else: every call there still needs the fleet's signature, except the two a
+      station may always make (who are you, and the request to be let in, which grants
+      nothing);
+    - that station passes calls on between a linked station and the rest of the fleet
+      (`/api/peer/relay/…`). It forwards the signed bytes unchanged and is given nothing
+      by them; it refuses a browser, a caller that is no station under your login or
+      over a link, a station it does not itself reach, and any passing on in which
+      neither end is a link. It cannot be made to send a call anywhere but to a station
+      of the fleet;
+    - a station's address may now be a socket on its own machine or "through another
+      station". An address another station tells is taken only as "through that
+      station" or "through a member", never as somewhere new to send calls;
+    - the far station reaches the station that holds its link at a socket of its
+      helper's that only your user there can open: nothing new listens on TCP.
+    A link never joins two fleets into one: a station that comes over a link with
+    fleet-mates is refused by a station that has fleet-mates.
   - *Who may ask.* The calls of a link are taken only on a station's private local
     socket and only with that station's own token. An agent, another station, a
     signed-in browser and a request passed on between stations are all refused them.

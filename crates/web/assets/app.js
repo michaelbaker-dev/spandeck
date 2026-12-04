@@ -1219,6 +1219,24 @@ function linksPanel() {
             h('span', { class: 'muted' }, [far, l.since_ms ? `${ago(l.since_ms)} ago` : ''].filter(Boolean).join(' · '))),
           l.said ? h('div', { class: 'muted small link-said' }, String(l.said)) : null,
           l.port ? h('div', { class: 'muted small' }, `Its own Control Deck, on this machine: http://localhost:${l.port}/ (\`spandeck link open ${l.name}\` signs a browser in).`) : null);
+        // One fleet with this station: the far station asks, over the
+        // link, and is approved by its code under Access like any other.
+        if (l.joined) row.querySelector('.row').append(h('span', { class: 'chip ok link-joined' }, 'in this fleet'));
+        else if (l.state === 'up' && l.fleet) {
+          const said = h('div', { class: 'small link-join-said', role: 'status' });
+          const btn = h('button', { class: 'mini link-join' }, 'Add to this fleet');
+          btn.onclick = () => {
+            btn.disabled = true; said.textContent = 'Asking…'; said.className = 'small link-join-said';
+            api.call('link.join', { name: l.name }).then((v) => {
+              said.replaceChildren(`${String(v.station || l.name)} asked to join this fleet and shows the code `, h('b', { class: 'code' }, String(v.code || '')), '. Approve it under ',
+                h('button', { class: 'mini', onclick: () => api.call('trust.status').then((t) => { S.trust = t; }).catch(() => {}).finally(() => { close(); trustPanel(); }) }, 'Access'), ' if the codes match.');
+              refreshSoon(60);
+            }).catch((e) => { said.className = 'small warn-text link-join-said'; said.textContent = e.message; btn.disabled = false; });
+          };
+          row.append(h('div', { class: 'row' }, btn, h('span', { class: 'muted small' }, 'One fleet with this station: its panes in this deck, messages between agents, stop-all. It is reached through this station.')), said);
+        } else if (l.state === 'up' && !l.fleet) {
+          row.append(h('div', { class: 'muted small' }, `To add it to this fleet, update the spandeck there first: \`spandeck link add --name ${l.name}\` in a terminal at this machine.`));
+        }
         if (l.signin) {
           const pass = h('input', { type: 'password', autocomplete: 'off', autocapitalize: 'none', autocorrect: 'off', spellcheck: false, placeholder: 'password', 'aria-label': `Password for the link ${l.name}` });
           const said = h('div', { class: 'warn-text small link-signin-said', role: 'status' });
@@ -1242,7 +1260,7 @@ function linksPanel() {
       }) : [h('p', { class: 'muted' }, 'This station has no links. `spandeck link add me@host`, in a terminal at this machine, makes one over your own ssh.')]));
     };
     draw();
-    const t = setInterval(() => { if (!list.isConnected) return clearInterval(t); loadLinks(); if (![...list.querySelectorAll('input')].some(i => i.value) && !list.querySelector('button:disabled')) draw(); }, 1000);
+    const t = setInterval(() => { if (!list.isConnected) return clearInterval(t); loadLinks(); if (![...list.querySelectorAll('input')].some(i => i.value) && !list.querySelector('button:disabled') && !list.querySelector('.link-join-said .code')) draw(); }, 1000);
     return h('div', {}, list,
       h('p', { class: 'muted small' }, 'A link is added, removed, held and opened from this machine\'s own command line (`spandeck link`). Nothing here names a host.'));
   });

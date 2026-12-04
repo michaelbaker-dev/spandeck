@@ -394,6 +394,7 @@ afterwards. devbox lists the browser under Access, where you can sign it out.
 spandeck link list                   # each link: its port, how it stands, the far station, the round trip
 spandeck link open devbox            # sign this machine's browser in to devbox again, and print the address
 spandeck link signin devbox          # ssh wants your password: give it once, here, without it being shown
+spandeck link join devbox            # devbox asks to join this machine's fleet: approve its code under Access
 spandeck link down devbox            # hold the link closed
 spandeck link up devbox              # open it again, or try now
 spandeck link add --name devbox      # look at devbox again: offers a newer release, and what [pane_env] lacks
@@ -418,6 +419,18 @@ to be let in must come over the link (or sign in with `spandeck cc` at that mach
 request sent to `127.0.0.1` is refused there, because on a shared server any user could
 send one. Under Access, each request says where it came from: over Tailscale, over the
 link from a named station, or that machine itself.
+
+**One fleet over the link.** `spandeck link join devbox` (or **Add to this fleet** under
+Links) has devbox ask to join this machine's fleet. It shows a code; approve the request
+with that code under Access, as for any station. From then on devbox is a station of
+the fleet like one found over Tailscale: its panes are in this machine's deck, agents
+on the two write to each other, stop-all reaches both. The machine that holds the link
+is how the rest of the fleet reaches devbox, and how devbox reaches the rest: a home
+server without Tailscale joins a Tailscale fleet this way, and two servers linked from
+one laptop reach each other through it. While that machine is asleep or its link is
+down, devbox is listed as unreachable. A link never joins two fleets into one: a
+station that already has fleet-mates is refused by a fleet that has more than the one
+station, so a fleet at work and a fleet at home stay two.
 
 Stations never call each other through an HTTP proxy, whatever `HTTP(S)_PROXY` says;
 releases, prices, tools and the vault still do.

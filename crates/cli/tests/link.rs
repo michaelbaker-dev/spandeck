@@ -1651,3 +1651,51 @@ fn stations_reach_each_other_whatever_the_proxy_settings_say() {
         "a station's call went to the proxy"
     );
 }
+
+/// The same join from the deck of the station that has the link (issue
+/// #2: "one deck for both"): Links offers it, says the code the far
+/// station shows, and the request under Access says it came over the
+/// link. Approved there, the far station's pane is in this deck.
+#[test]
+#[ignore = "merge tier: a browser and two stations"]
+fn a_linked_station_is_added_to_the_fleet_from_the_deck() {
+    let l = linked();
+    let pane = l.far.fake(
+        json!({"steps": [{"say": "printed on the far side"}, {"work": 600_000}]}),
+        json!({"name": "worker"}),
+    );
+    let page = Page::open(&l.near, 1400, 900);
+    page.wait("the Links button", "!!document.querySelector('.links-btn')");
+    page.js("document.querySelector('.links-btn').click()");
+    page.wait(
+        "the offer to add it",
+        "!!document.querySelector('.links-list .link-join')",
+    );
+    page.js("document.querySelector('.links-list .link-join').click()");
+    page.wait(
+        "the code the far station shows",
+        "!!document.querySelector('.link-join-said .code')?.textContent",
+    );
+    let code = page.js("document.querySelector('.link-join-said .code').textContent");
+    let waiting = l.near.call("trust.status", json!({}));
+    assert_eq!(waiting["requests"][0]["code"], code, "{waiting}");
+    page.js("document.querySelector('.link-join-said button').click()");
+    page.wait(
+        "the request under Access, with where it came from",
+        "document.querySelector('.request-from')?.textContent.includes('over the link from devbox')",
+    );
+    page.js("[...document.querySelectorAll('.dialog button')].find(b => b.textContent === 'Approve').click()");
+    wait_online(&l.near, "far");
+    page.goto(&format!("#/s/far/p/{pane}"));
+    page.terminal_face();
+    page.wait(
+        "what the far agent printed, in this station's deck",
+        "document.querySelector('.pane .xterm-rows')?.textContent.includes('printed on the far side')",
+    );
+    page.goto("#/fleet");
+    page.js("document.querySelector('.links-btn').click()");
+    page.wait(
+        "the link to say it is in this fleet",
+        "!!document.querySelector('.links-list .link-joined')",
+    );
+}
