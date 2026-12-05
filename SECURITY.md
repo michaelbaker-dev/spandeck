@@ -483,6 +483,18 @@ days, not hours.
   its own), reach your files, make `ssh` forward anything, or make spandeck run
   anything. The two stations are not one fleet: neither holds the other's key.
 
+- **Local models** (5 Dec 2026). A station asks its own machine's model-server ports
+  (`127.0.0.1`, and the same ports at its own Tailscale address) for their list of
+  models, and no other machine unless you name an address in `[local_models]`. No key
+  is stored or sent. What a model server says is data: an id is used only if it is made
+  of the characters model ids are made of, and names are shown as text. An OpenCode
+  pane's settings then name those servers; a prompt you give that pane goes to the
+  server on the machine named in the model, over the tailnet if it is another
+  station's. Loading a model (`models.load`) is the owner's call alone, runs LM
+  Studio's own command on the station that has the model, and never unloads anything.
+  A model server that listens on your tailnet has no login of its own: every device on
+  the tailnet can use it, with or without spandeck.
+
 ## Known limits
 
 - With a link, a browser on your machine holds a token for the far station. Whoever can

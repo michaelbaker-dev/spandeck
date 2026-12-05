@@ -435,6 +435,36 @@ station, so a fleet at work and a fleet at home stay two.
 Stations never call each other through an HTTP proxy, whatever `HTTP(S)_PROXY` says;
 releases, prices, tools and the vault still do.
 
+## Local models
+
+A station looks, once a minute, for model servers on its own machine (LM Studio, vLLM,
+Ollama, oMLX and the like: anything that answers `/v1/models` on the ports they use)
+and tells the fleet what it found. `spandeck models` lists each machine's servers and
+models: each model's window, whether it is loaded, and whether it can be used from
+other stations (a server that listens only on `127.0.0.1` serves the panes of its own
+station).
+
+An **OpenCode** pane is configured for them by itself. Every model server the pane's
+station can reach is a provider named for its machine, with all of its models, so a
+model is `rtx6000/qwen3.8-27b`; they appear in OpenCode's own model picker. Your own
+OpenCode settings are not written to. The model new OpenCode panes start with is set
+under Agent setup; the Model button of a pane starts that pane alone on another.
+
+For **LM Studio**, spandeck also works out the largest context window each model can be
+loaded with in the memory that is free on its machine, by asking LM Studio's own
+estimate (nothing is loaded for that), and tells OpenCode the window the model really
+has: the one it is loaded with, else the largest that fits. The model a pane starts
+with is loaded at that size if it is not loaded yet; `spandeck models load <model>
+[--station <name>]` does the same for any model. spandeck never unloads a model and
+never changes a model server's settings.
+
+```toml
+[local_models]
+discover = true                              # false: only the endpoints named here
+endpoints = ["http://127.0.0.1:9000/v1"]     # other servers to ask
+fit = true                                   # false: no estimating and no loading
+```
+
 `[pane_env]` is a table in a station's `config.toml`: variables set for every pane's
 process on that station.
 

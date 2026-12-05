@@ -61,6 +61,9 @@ pub struct Fit {
     /// The memory that was free when it was worked out.
     pub free: u64,
     pub at_ms: u64,
+    /// LM Studio's estimate could not be had (its command failed, or
+    /// said something else): nothing is known, and nothing is said.
+    pub unknown: bool,
 }
 
 /// How long a fit is kept before it is worked out again.
@@ -502,7 +505,7 @@ impl Daemon {
                 let fits = self.local_fits.lock().unwrap();
                 for m in models.iter_mut() {
                     let fit = m["id"].as_str().and_then(|id| fits.get(id)).copied();
-                    if let Some(fit) = fit {
+                    if let Some(fit) = fit.filter(|f| !f.unknown) {
                         m["fit"] = json!(fit.context);
                         m["fit_needs"] = json!(fit.needs);
                     }
@@ -540,7 +543,13 @@ impl Daemon {
             .ok()
             .flatten()?;
         let room = (free as f64 * FIT_SHARE) as u64;
+        // An estimate that cannot be had is not "does not fit".
+        let failed = std::sync::atomic::AtomicBool::new(false);
+        let failed = &failed;
         let found = largest_that_fits(max, |context| async move {
+            if failed.load(std::sync::atomic::Ordering::SeqCst) {
+                return None;
+            }
             let args = [
                 "load".to_string(),
                 model.to_string(),
@@ -549,17 +558,25 @@ impl Daemon {
                 context.to_string(),
                 "-y".to_string(),
             ];
-            let (_, said) = lms_run(&args, Duration::from_secs(30)).await?;
-            let (needs, may) = parse_estimate(&said)?;
+            let read = match lms_run(&args, Duration::from_secs(30)).await {
+                Some((_, said)) => parse_estimate(&said),
+                None => None,
+            };
+            let Some((needs, may)) = read else {
+                failed.store(true, std::sync::atomic::Ordering::SeqCst);
+                return None;
+            };
             (may && needs <= room).then_some(needs)
         })
         .await;
-        let fit = match found {
+        let unknown = failed.load(std::sync::atomic::Ordering::SeqCst);
+        let fit = match found.filter(|_| !unknown) {
             Some((context, needs)) => Fit {
                 context,
                 needs,
                 free,
                 at_ms: now_ms(),
+                unknown: false,
             },
             // It fits at no window worth having: said as none, and kept,
             // so that it is not asked again every minute.
@@ -568,6 +585,7 @@ impl Daemon {
                 needs: 0,
                 free,
                 at_ms: now_ms(),
+                unknown,
             },
         };
         self.local_fits
@@ -676,6 +694,12 @@ impl Daemon {
                 .await
                 .ok_or_else(|| invalid("this machine does not say how much memory is free"))?,
         };
+        if fit.unknown {
+            return Err(invalid(format!(
+                "LM Studio on {} did not say what {model} needs, so no window was chosen: load it in LM Studio",
+                self.station
+            )));
+        }
         if fit.context == 0 {
             return Err(invalid(format!(
                 "{model} does not fit in the memory free on {} now ({:.1} GiB), even with a window of {FIT_LEAST} tokens",
