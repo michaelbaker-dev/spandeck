@@ -148,9 +148,12 @@ const OPENCODE: Menu = Menu {
     model_cmd: None,
     effort_cmd: None,
     picker: Some("/models"),
-    note: "OpenCode chooses its model in a picker of its own, in its terminal.",
+    note: "OpenCode chooses its model in a picker of its own, in its terminal. A model of one of your machines can be chosen here for this pane alone: the pane is started again on it.",
     saves: "",
-    start_model: None,
+    // Not a flag of OpenCode's own: spandeck takes it out of the pane's
+    // arguments and names the model in the settings it starts the pane
+    // with (core: localmodels.rs).
+    start_model: Some("--model"),
     start_effort: None,
     session_list: None,
     source: "opencode.ai/docs/tui/, read 16 Nov 2026",
@@ -450,17 +453,25 @@ mod tests {
         );
         assert!(start_args(AgentKind::Claude, &none, Some("a b"), None).is_err());
         assert!(start_args(AgentKind::Claude, &none, None, Some("extreme")).is_err());
-        for agent in [
-            AgentKind::Codex,
-            AgentKind::OpenCode,
-            AgentKind::Antigravity,
-            AgentKind::Shell,
-        ] {
+        for agent in [AgentKind::Codex, AgentKind::Antigravity, AgentKind::Shell] {
             assert!(
                 start_args(agent, &none, Some("x"), None).is_err(),
                 "{agent:?}"
             );
         }
+        // OpenCode (issue #3): a model of one of the owner's machines, by
+        // its provider and its name. spandeck takes the flag out again and
+        // names the model in the pane's settings.
+        assert_eq!(
+            start_args(
+                AgentKind::OpenCode,
+                &none,
+                Some("rtx6000/qwen/qwen3.8-27b"),
+                None
+            )
+            .unwrap(),
+            ["--model", "rtx6000/qwen/qwen3.8-27b"]
+        );
         assert!(
             !menu(AgentKind::Claude).unwrap().saves.is_empty()
                 && menu(AgentKind::Codex).unwrap().saves.is_empty()

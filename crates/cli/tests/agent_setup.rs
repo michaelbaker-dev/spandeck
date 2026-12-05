@@ -1240,7 +1240,7 @@ fn an_opencode_pane_is_configured_for_the_model_server_on_its_machine() {
     let program = script(
         tools.path(),
         "opencode",
-        "[ \"$1\" = --version ] && { echo 1.2.3; exit 0; }\nprintf '%s' \"$OPENCODE_CONFIG_CONTENT\" > ./oc-config.json\necho AGENT-STARTED\nsleep 60",
+        "[ \"$1\" = --version ] && { echo 1.2.3; exit 0; }\nprintf '%s' \"$OPENCODE_CONFIG_CONTENT\" > ./oc-config.json\nprintf '%s\\n' \"$@\" > ./oc-args.txt\necho AGENT-STARTED\nsleep 60",
     );
     let server = model_server();
     let fleet = Station::fleet(&["alpha", "bravo"], |name, _| {
@@ -1307,6 +1307,24 @@ fn an_opencode_pane_is_configured_for_the_model_server_on_its_machine() {
     assert!(
         config["mcp"]["spandeck"].is_object(),
         "spandeck's tools are still there"
+    );
+    // A pane's own model, chosen for it alone: not a flag OpenCode is
+    // given, but the model its settings name.
+    let home = bravo.root.join("home");
+    let own = bravo.call(
+        "pane.spawn",
+        json!({"agent": "opencode", "cwd": home, "args": ["--model", "bravo/small-4b"]}),
+    );
+    let own = own["id"].as_str().unwrap();
+    bravo.wait_text(own, "AGENT-STARTED");
+    let config: Value =
+        serde_json::from_str(&std::fs::read_to_string(home.join("oc-config.json")).unwrap())
+            .unwrap();
+    assert_eq!(config["model"], json!("bravo/small-4b"));
+    let args = std::fs::read_to_string(home.join("oc-args.txt")).unwrap();
+    assert!(
+        args.contains("--standalone") && !args.contains("--model"),
+        "{args}"
     );
     // On the other station: that server answers only on bravo's machine.
     let config = config_of(alpha);

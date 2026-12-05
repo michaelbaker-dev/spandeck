@@ -1343,6 +1343,9 @@ impl Daemon {
                 extra.extend(opts.extra_args.iter().cloned());
                 extra.extend(opts.model_args.iter().cloned());
                 extra.extend(opts.args.iter().cloned());
+                if agent == AgentKind::OpenCode {
+                    self.opencode_model_arg(&mut extra, &mut agent_env);
+                }
                 own_review = extra.iter().any(|a| a == "--approve-for-me");
                 if resume.is_none() && opts.resume_last {
                     resume = self.last_session(agent, &cwd).session.map(|s| s.id);

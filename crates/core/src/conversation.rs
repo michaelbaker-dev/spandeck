@@ -812,7 +812,12 @@ impl Daemon {
             // program was started on, until a reply written after that
             // names the model.
             "chosen": match now { Now::Chosen => flag(menu.start_model), _ => None },
-            "models": menu.models.iter().map(|m| json!({"id": m.id, "name": m.name, "says": m.says})).collect::<Vec<_>>(),
+            // OpenCode's are the models of the fleet's own machines that
+            // this station can reach (localmodels.rs).
+            "models": match meta.agent {
+                spandeck_agents::AgentKind::OpenCode => self.opencode_model_choices(),
+                _ => menu.models.iter().map(|m| json!({"id": m.id, "name": m.name, "says": m.says})).collect::<Vec<_>>(),
+            },
             "efforts": if menu.effort_cmd.is_some() { menu.efforts } else { &[] },
             "can_set": menu.model_cmd.is_some(),
             "saves": menu.saves,

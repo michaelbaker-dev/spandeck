@@ -135,6 +135,11 @@ where
     Some((best, needs))
 }
 
+/// Is the memory free now about what it was (within a tenth)?
+pub fn same_room(now: u64, then: u64) -> bool {
+    now.abs_diff(then) <= then / 10
+}
+
 /// LM Studio's own command on this machine, where it is installed.
 fn lms() -> Option<std::path::PathBuf> {
     let name = match spandeck_terminal::sys::WINDOWS {
@@ -581,14 +586,27 @@ impl Daemon {
             return;
         }
         let now = now_ms();
+        // A fit worked out with a different amount of memory free (a
+        // model was loaded or let go since) is as good as none.
+        let free = tokio::task::spawn_blocking(spandeck_terminal::sys::model_memory_free)
+            .await
+            .ok()
+            .flatten();
+        let stale = |f: &Fit| {
+            now.saturating_sub(f.at_ms) > FIT_KEEP_MS
+                || free.is_some_and(|free| !same_room(free, f.free))
+        };
         let due = {
             let fits = self.local_fits.lock().unwrap();
             models
                 .iter()
                 .filter(|m| m["loaded"] != json!(true))
                 .filter_map(|m| Some((m["id"].as_str()?, m["context"].as_u64()?)))
+                .filter(|(id, _)| match fits.get(*id) {
+                    Some(fit) => stale(fit),
+                    None => true,
+                })
                 .map(|(id, max)| (id.to_string(), max, fits.get(id).map_or(0, |f| f.at_ms)))
-                .filter(|(_, _, at)| now.saturating_sub(*at) > FIT_KEEP_MS)
                 .min_by_key(|(_, _, at)| *at)
         };
         if let Some((id, max, _)) = due {
@@ -704,6 +722,58 @@ impl Daemon {
         )
     }
 
+    /// A pane's own model (`--model <provider>/<model>` among its
+    /// arguments, from the owner's choice for that pane): OpenCode has no
+    /// such flag, so it is taken out and named in the settings the pane
+    /// is started with. One of this machine's own that is not loaded is
+    /// loaded at the largest window that fits.
+    pub(crate) fn opencode_model_arg(&self, args: &mut Vec<String>, env: &mut [(String, String)]) {
+        let mut model = None;
+        while let Some(at) = args.iter().position(|a| a == "--model") {
+            let taken: Vec<String> = args.drain(at..(at + 2).min(args.len())).collect();
+            model = taken.get(1).cloned().or(model);
+        }
+        let Some(model) = model.filter(|m| id_ok(m) && m.contains('/')) else {
+            return;
+        };
+        for (name, value) in env.iter_mut() {
+            if name != "OPENCODE_CONFIG_CONTENT" {
+                continue;
+            }
+            if let Ok(mut config) = serde_json::from_str::<Value>(value) {
+                config["model"] = json!(model);
+                *value = config.to_string();
+            }
+        }
+        if let Some((_, id)) = model.split_once('/') {
+            if self.local_model_unloaded(id) {
+                let (d, id) = (self.clone(), id.to_string());
+                tokio::spawn(async move {
+                    if let Err(e) = d.local_model_load(&id, "a pane's own model").await {
+                        tracing::warn!(model = %id, error = %e, "the pane's model was not loaded");
+                    }
+                });
+            }
+        }
+    }
+
+    /// The models a pane on this station may be started on, for the
+    /// deck's chooser: `<provider>/<model>`, and what is known of each.
+    pub(crate) fn opencode_model_choices(&self) -> Vec<Value> {
+        let providers = self.opencode_local_providers();
+        let mut out = vec![];
+        for (provider, p) in providers.as_object().into_iter().flatten() {
+            for (id, m) in p["models"].as_object().into_iter().flatten() {
+                let says = match m["limit"]["context"].as_u64() {
+                    Some(n) => format!("{} · a window of {n} tokens", text(&p["name"], 80)),
+                    None => text(&p["name"], 80),
+                };
+                out.push(json!({"id": format!("{provider}/{id}"), "name": id, "says": says}));
+            }
+        }
+        out
+    }
+
     /// The model servers a pane on this station can use: its own, and
     /// those of other stations that answer on the tailnet.
     pub(crate) fn opencode_local_providers(&self) -> Value {
@@ -803,6 +873,9 @@ mod tests {
         let best = (room - 20 * gib) / (40 * 1024);
         assert!(context as f64 >= best as f64 * 0.85, "{context} of {best}");
         assert!(asked.load(std::sync::atomic::Ordering::SeqCst) <= 8);
+        // A fit is redone when the memory free has moved by more than a
+        // tenth: a model was loaded, or let go.
+        assert!(same_room(49 * gib, 50 * gib) && !same_room(40 * gib, 50 * gib));
         // All of it fits: one question.
         assert_eq!(
             largest_that_fits(131_072, |_| async { Some(1) }).await,
