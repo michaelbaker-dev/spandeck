@@ -208,7 +208,16 @@ pub fn fleet_update(stations: &mut [Value], base: &str) -> Value {
             .iter()
             .filter(|s| s["state"] != json!("not_linked"))
         {
-            if let Some(runs) = s["version"].as_str().and_then(plain_version) {
+            // Not a release candidate: one station trying a candidate does
+            // not make it a release the others are behind. (The owner, with
+            // one station on 0.4.28-rc1: every other station said "0.4.28-rc1
+            // available", and Update all answered that each "already runs
+            // the latest release".)
+            let runs = s["version"]
+                .as_str()
+                .and_then(plain_version)
+                .filter(|v| !v.contains('-'));
+            if let Some(runs) = runs {
                 if older(&known, &runs) && best.as_deref().is_none_or(|b| older(b, &runs)) {
                     best = Some(runs);
                 }
@@ -464,6 +473,33 @@ mod tests {
     /// station learned, so one station that reaches the host is enough;
     /// "could not check" is never "latest"; and a hostile station's word
     /// (markup for a version, an address of its own) is not passed on.
+    /// The owner, 5 Dec 2026, with one station trying 0.4.28-rc1: "it says
+    /// that I can update, I select to update all, then it says they are
+    /// already updated ... Am I on the latest or not, how can I tell?" A
+    /// candidate one station runs is not a release the others are behind:
+    /// they are on the latest, and so is the fleet.
+    #[test]
+    fn a_candidate_one_station_runs_is_not_a_release_the_others_are_behind() {
+        let latest = json!({"state": "latest", "version": "0.4.27", "checked_ms": 5, "ok_ms": 5});
+        let mut stations = vec![
+            row("spark2", "0.4.28-rc1", latest.clone()),
+            row("spark1", "0.4.27", latest.clone()),
+        ];
+        let fleet = fleet_update(&mut stations, "https://example.org/releases");
+        assert_eq!(fleet["state"], json!("latest"), "{fleet}");
+        for s in &stations {
+            assert_eq!(s["update"]["says"], json!("latest"), "{s}");
+        }
+        // A release a station runs still is one, straight after an update.
+        let mut stations = vec![
+            row("spark2", "0.4.28", latest.clone()),
+            row("spark1", "0.4.27", latest),
+        ];
+        let fleet = fleet_update(&mut stations, "https://example.org/releases");
+        assert_eq!(fleet["state"], json!("available"), "{fleet}");
+        assert_eq!(stations[1]["update"]["says"], json!("0.4.28 available"));
+    }
+
     #[test]
     fn the_fleets_view_is_the_newest_any_station_learned() {
         let cannot = json!({"state": "unknown", "why": "no route to github.com"});
