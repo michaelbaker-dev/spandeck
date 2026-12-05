@@ -68,6 +68,7 @@ pub mod https;
 pub mod latest;
 pub mod link;
 pub mod links;
+pub mod localmodels;
 pub mod look;
 pub mod loops;
 pub mod made;

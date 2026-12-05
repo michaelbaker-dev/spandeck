@@ -118,20 +118,33 @@ impl AgentSetup {
             }
         }
         for (agent, d) in &self.defaults {
-            if !matches!(agent.as_str(), "claude" | "codex" | "antigravity") {
+            if !matches!(
+                agent.as_str(),
+                "claude" | "codex" | "antigravity" | "opencode"
+            ) {
                 return Err(format!(
-                    "defaults are per agent (claude, codex, antigravity), not {agent:?}"
+                    "defaults are per agent (claude, codex, antigravity, opencode), not {agent:?}"
                 ));
+            }
+            // OpenCode takes a model here and nothing else: the model its
+            // new panes start with, `<provider>/<model>` (localmodels.rs).
+            if agent == "opencode" && (d.effort.is_some() || d.permission_mode.is_some()) {
+                return Err("for opencode, only the model is set here".to_string());
             }
             for v in [&d.model, &d.effort, &d.permission_mode]
                 .into_iter()
                 .flatten()
             {
-                if v.is_empty()
-                    || !v.chars().all(|c| {
-                        c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '[' | ']')
-                    })
-                {
+                // OpenCode's model is `<provider>/<model>`, and a model
+                // server's ids have a few more marks in them.
+                let plain = v
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '[' | ']'));
+                let ok = match agent.as_str() {
+                    "opencode" => crate::localmodels::id_ok(v),
+                    _ => plain,
+                };
+                if v.is_empty() || !ok {
                     return Err(format!("{agent}: {v:?} is not a valid setting value"));
                 }
             }
@@ -400,7 +413,44 @@ impl Daemon {
             "spandeck".into(),
             json!({"type": "local", "command": [self.exe.display().to_string(), "mcp"], "environment": env, "enabled": true}),
         );
-        json!({"mcp": servers, "skills": {"paths": [skills.display().to_string()]}})
+        let mut config =
+            json!({"mcp": servers, "skills": {"paths": [skills.display().to_string()]}});
+        // The model servers this station can reach, each a provider named
+        // for its machine (localmodels.rs). With none, nothing is added.
+        let providers = self.opencode_local_providers();
+        if providers.as_object().is_some_and(|p| !p.is_empty()) {
+            // The model new OpenCode panes start with, when Agent setup
+            // names one of these.
+            let wanted = setup
+                .defaults
+                .get("opencode")
+                .and_then(|d| d.model.clone())
+                .filter(|m| {
+                    m.split_once('/').is_some_and(|(provider, model)| {
+                        providers[provider]["models"].get(model).is_some()
+                    })
+                });
+            if let Some(model) = wanted {
+                // One of this machine's own, not loaded yet: loaded now at
+                // the largest window that fits, so that the first prompt
+                // finds it at that size and not at LM Studio's default.
+                let own = model
+                    .split_once('/')
+                    .map(|(_, id)| id.to_string())
+                    .filter(|id| self.local_model_unloaded(id));
+                if let Some(id) = own {
+                    let d = self.clone();
+                    tokio::spawn(async move {
+                        if let Err(e) = d.local_model_load(&id, "a new OpenCode pane").await {
+                            tracing::warn!(model = %id, error = %e, "the pane's model was not loaded");
+                        }
+                    });
+                }
+                config["model"] = json!(model);
+            }
+            config["provider"] = providers;
+        }
+        config
     }
 
     /// Write, or bring up to date, spandeck's Antigravity plugin: its MCP

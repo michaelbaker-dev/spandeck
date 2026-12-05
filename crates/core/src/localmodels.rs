@@ -1,0 +1,889 @@
+//! Local models: the model servers on this station's own machine, and an
+//! OpenCode pane configured for them by itself (issue #3, the owner,
+//! 5 Dec 2026: "can spandeck see what endpoints exists so it can configure
+//! opencode panel to the right machine? ... think about this so its
+//! automatic").
+//!
+//! A station asks its own machine, once a minute, on the ports model
+//! servers use and at any address its config names: `GET <base>/models`,
+//! the list every OpenAI-compatible server gives (LM Studio, vLLM, oMLX,
+//! Ollama, llama.cpp). LM Studio and vLLM also say each model's context
+//! window, which is taken where it is said and never guessed. The same
+//! port is asked at the station's own Tailscale address: a server that
+//! answers there can be used from other stations, one that answers only
+//! on 127.0.0.1 from this station alone.
+//!
+//! Nothing but this machine is asked unless the owner names an address,
+//! nothing is asked through a proxy, no key is stored or sent, and a
+//! model server's settings are never changed. What a server says (ids,
+//! names) is data: cleaned, cut short, and an id is used only if it is
+//! made of what model ids are made of.
+
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::daemon::Daemon;
+use crate::paths::now_ms;
+
+/// `[local_models]` in a station's config.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LocalModelsConfig {
+    /// Ask the usual ports on this machine. False: only `endpoints`.
+    pub discover: bool,
+    /// Other addresses to ask, each the base of an OpenAI-compatible API
+    /// (`http://127.0.0.1:9000/v1`).
+    pub endpoints: Vec<String>,
+    /// Work out the largest window each LM Studio model can be loaded
+    /// with in the memory that is free, and load the model an OpenCode
+    /// pane starts with at that size. False: neither.
+    pub fit: bool,
+}
+
+impl Default for LocalModelsConfig {
+    fn default() -> Self {
+        LocalModelsConfig {
+            discover: true,
+            endpoints: vec![],
+            fit: true,
+        }
+    }
+}
+
+/// The largest window found to fit for one model, and when.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Fit {
+    pub context: u64,
+    /// What LM Studio estimated it needs at that window, in bytes.
+    pub needs: u64,
+    /// The memory that was free when it was worked out.
+    pub free: u64,
+    pub at_ms: u64,
+}
+
+/// How long a fit is kept before it is worked out again.
+const FIT_KEEP_MS: u64 = 30 * 60 * 1000;
+/// Of the memory that is free, how much a model may be given: the rest
+/// is for what the machine does besides.
+const FIT_SHARE: f64 = 0.92;
+/// The smallest window worth loading a model for an agent with.
+const FIT_LEAST: u64 = 8192;
+
+/// What `lms load --estimate-only` printed: the memory the model needs
+/// at that window, in bytes, and whether LM Studio's own guardrails let
+/// it be loaded. `None`: not an estimate.
+pub fn parse_estimate(text: &str) -> Option<(u64, bool)> {
+    let line = |name: &str| {
+        text.lines()
+            .map(str::trim)
+            .find_map(|l| l.strip_prefix(name).map(str::trim))
+    };
+    let said = line("Estimated Total Memory:")?;
+    let mut parts = said.split_whitespace();
+    let number: f64 = parts.next()?.replace(',', "").parse().ok()?;
+    let unit: f64 = match parts.next()? {
+        "GiB" | "GB" => 1024.0 * 1024.0 * 1024.0,
+        "MiB" | "MB" => 1024.0 * 1024.0,
+        "KiB" | "KB" => 1024.0,
+        _ => return None,
+    };
+    let may = line("Estimate:").is_some_and(|l| l.contains("may be loaded"));
+    Some(((number * unit) as u64, may))
+}
+
+/// The largest window, from `max` down to `FIT_LEAST`, that `fits`. It
+/// is asked a handful of times: the largest first, then by halves, then
+/// between the last that did not fit and the first that did. Windows are
+/// whole thousands of tokens (1024s).
+pub async fn largest_that_fits<F, Fut>(max: u64, mut fits: F) -> Option<(u64, u64)>
+where
+    F: FnMut(u64) -> Fut,
+    Fut: std::future::Future<Output = Option<u64>>,
+{
+    let round = |n: u64| (n / 1024).max(1) * 1024;
+    let max = round(max);
+    if let Some(needs) = fits(max).await {
+        return Some((max, needs));
+    }
+    // By halves, to the first that fits.
+    let (mut too_big, mut ok) = (max, None);
+    let mut at = round(max / 2);
+    while at >= FIT_LEAST {
+        match fits(at).await {
+            Some(needs) => {
+                ok = Some((at, needs));
+                break;
+            }
+            None => too_big = at,
+        }
+        at = round(at / 2);
+    }
+    let (mut best, mut needs) = ok?;
+    // And three steps between the two, for what the halving left out.
+    for _ in 0..3 {
+        let mid = round((best + too_big) / 2);
+        if mid <= best || mid >= too_big {
+            break;
+        }
+        match fits(mid).await {
+            Some(n) => (best, needs) = (mid, n),
+            None => too_big = mid,
+        }
+    }
+    Some((best, needs))
+}
+
+/// LM Studio's own command on this machine, where it is installed.
+fn lms() -> Option<std::path::PathBuf> {
+    let name = match spandeck_terminal::sys::WINDOWS {
+        true => "lms.exe",
+        false => "lms",
+    };
+    let at = crate::paths::home_dir()
+        .join(".lmstudio")
+        .join("bin")
+        .join(name);
+    at.exists().then_some(at)
+}
+
+/// Run LM Studio's command and take what it printed (it prints an
+/// estimate on its standard error). Nothing is asked of a person: `-y`.
+async fn lms_run(args: &[String], limit: Duration) -> Option<(bool, String)> {
+    let mut cmd = std::process::Command::new(lms()?);
+    cmd.args(args);
+    spandeck_terminal::sys::no_window(&mut cmd);
+    let mut cmd = tokio::process::Command::from(cmd);
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let out = tokio::time::timeout(limit, cmd.output()).await.ok()?.ok()?;
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // Colours and cursor moves are not part of what it said.
+    let mut plain = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            for c in chars.by_ref() {
+                if c.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            plain.push(c);
+        }
+    }
+    Some((out.status.success(), plain))
+}
+
+/// The ports asked on this machine, and the server usually found there.
+pub const PORTS: &[(u16, &str)] = &[
+    (1234, "LM Studio"),
+    (11434, "Ollama"),
+    (8000, "a model server"),
+    (8080, "a model server"),
+];
+
+const EVERY: Duration = Duration::from_secs(60);
+const ASK: Duration = Duration::from_secs(2);
+const MAX_MODELS: usize = 200;
+
+/// Is this an id a model server gives a model? Letters, digits and the
+/// few marks such names use; never a space, a quote or a control.
+pub fn id_ok(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '/' | ':' | '@' | '+')
+        })
+}
+
+/// Text from a model server, for a person: printable, and short.
+fn text(v: &Value, max: usize) -> String {
+    crate::link::mux::clean(v.as_str().unwrap_or(""), max)
+}
+
+fn embedding(id: &str, kind: &str) -> bool {
+    let id = id.to_lowercase();
+    kind.starts_with("embed") || id.contains("embed") || id.contains("rerank")
+}
+
+/// The models in what `GET <base>/models` answered (`list`), with what
+/// the server's own listing adds where there is one (`more`: LM Studio's
+/// `/api/v0/models`). `None`: this is not such a list, so nothing that
+/// answered there is a model server.
+pub fn models_of(list: &Value, more: Option<&Value>) -> Option<Vec<Value>> {
+    let data = list.get("data")?.as_array()?;
+    let extra = |id: &str| {
+        more.and_then(|m| m.get("data"))
+            .and_then(|d| d.as_array())
+            .and_then(|d| d.iter().find(|x| x["id"].as_str() == Some(id)))
+    };
+    let mut out = vec![];
+    for m in data.iter().take(MAX_MODELS) {
+        let Some(id) = m["id"].as_str().filter(|id| id_ok(id)) else {
+            continue;
+        };
+        let x = extra(id);
+        let kind = x.map(|x| text(&x["type"], 20)).unwrap_or_default();
+        if embedding(id, &kind) {
+            continue;
+        }
+        // The window, where the server says it: LM Studio's own listing,
+        // vLLM's `max_model_len`, and what some others put in the list.
+        let window = |v: &Value| v.as_u64().filter(|n| (256..=20_000_000).contains(n));
+        let context = x
+            .and_then(|x| window(&x["max_context_length"]))
+            .or_else(|| window(&m["max_model_len"]))
+            .or_else(|| window(&m["context_length"]))
+            .or_else(|| window(&m["context_window"]));
+        let loaded = x.and_then(|x| x["state"].as_str()).map(|s| s == "loaded");
+        // The window it is loaded with now, which is what it has, whatever
+        // its largest is.
+        let loaded_context = x
+            .filter(|_| loaded == Some(true))
+            .and_then(|x| window(&x["loaded_context_length"]));
+        let tools = x
+            .and_then(|x| x["capabilities"].as_array())
+            .map(|c| c.iter().any(|c| c == "tool_use"));
+        let mut model = json!({"id": id});
+        if let Some(context) = context {
+            model["context"] = json!(context);
+        }
+        if let Some(loaded) = loaded {
+            model["loaded"] = json!(loaded);
+        }
+        if let Some(loaded_context) = loaded_context {
+            model["loaded_context"] = json!(loaded_context);
+        }
+        if let Some(tools) = tools {
+            model["tools"] = json!(tools);
+        }
+        if kind == "vlm" {
+            model["vision"] = json!(true);
+        }
+        out.push(model);
+    }
+    Some(out)
+}
+
+/// A name a provider may have in an agent's settings: the station's, in
+/// small letters, with what is no letter or digit made a dash.
+pub fn provider_name(station: &str, server: &str, alone: bool) -> String {
+    let plain = |s: &str| {
+        let mut out = String::new();
+        for c in s.chars() {
+            match c {
+                c if c.is_ascii_alphanumeric() => out.push(c.to_ascii_lowercase()),
+                _ if !out.ends_with('-') => out.push('-'),
+                _ => {}
+            }
+        }
+        out.trim_matches('-').to_string()
+    };
+    match alone {
+        true => plain(station),
+        false => format!("{}-{}", plain(station), plain(server)),
+    }
+}
+
+/// How much a model may answer with, given its window: a quarter of it,
+/// and 32,768 tokens at most. (OpenCode wants both numbers.)
+fn output_limit(context: u64) -> u64 {
+    (context / 4).clamp(1024, 32_768)
+}
+
+/// The `provider` part of OpenCode's settings for a pane on `station`:
+/// one provider for each model server it can reach. `own`: what this
+/// station found (`local_models` of its own `station.info`); `others`:
+/// each other station's name and the same of theirs. This station's own
+/// are at 127.0.0.1; another's only where its server answers on the
+/// tailnet.
+pub fn opencode_providers(station: &str, own: &Value, others: &[(String, Value)]) -> Value {
+    let mut providers = serde_json::Map::new();
+    let mut add = |at: &str, found: &Value, mine: bool| {
+        let servers: Vec<&Value> = found["servers"]
+            .as_array()
+            .map(|s| s.iter().collect())
+            .unwrap_or_default();
+        let usable: Vec<&Value> = servers
+            .into_iter()
+            .filter(|s| mine || s["fleet_url"].is_string())
+            .collect();
+        let alone = usable.len() == 1;
+        for s in usable {
+            let base = match mine {
+                true => s["url"].as_str(),
+                false => s["fleet_url"].as_str(),
+            };
+            let Some(base) = base.filter(|b| b.starts_with("http://") || b.starts_with("https://"))
+            else {
+                continue;
+            };
+            let server = text(&s["server"], 40);
+            let mut models = serde_json::Map::new();
+            for m in s["models"].as_array().into_iter().flatten() {
+                let Some(id) = m["id"].as_str().filter(|id| id_ok(id)) else {
+                    continue;
+                };
+                let mut model = json!({"name": id});
+                // The window it has: the one it is loaded with; else the
+                // largest that fits in the memory that is free; else its
+                // largest. (What OpenCode is told must be what the server
+                // gives, or a long conversation overruns it.)
+                let window = m["loaded_context"]
+                    .as_u64()
+                    .or(m["fit"].as_u64())
+                    .or(m["context"].as_u64());
+                if let Some(context) = window {
+                    model["limit"] = json!({"context": context, "output": output_limit(context)});
+                }
+                models.insert(id.to_string(), model);
+            }
+            if models.is_empty() {
+                continue;
+            }
+            let mut name = provider_name(at, &server, alone);
+            if name.is_empty() || providers.contains_key(&name) {
+                name = format!("{name}-{}", providers.len() + 1);
+            }
+            providers.insert(
+                name,
+                json!({
+                    "npm": "@ai-sdk/openai-compatible",
+                    "name": format!("{at} ({server})"),
+                    "options": {"baseURL": base},
+                    "models": models,
+                }),
+            );
+        }
+    };
+    add(station, own, true);
+    for (name, found) in others {
+        if name != station {
+            add(name, found, false);
+        }
+    }
+    Value::Object(providers)
+}
+
+/// `base` with one path under it, whatever slash it ends with.
+fn under(base: &str, path: &str) -> String {
+    format!("{}/{path}", base.trim_end_matches('/'))
+}
+
+/// The root of a server whose API is at `base` (`…/v1`): where LM Studio
+/// keeps its own listing.
+fn root_of(base: &str) -> &str {
+    let base = base.trim_end_matches('/');
+    base.strip_suffix("/v1").unwrap_or(base)
+}
+
+impl Daemon {
+    /// Start looking for the model servers on this machine: now, and once
+    /// a minute.
+    pub(crate) fn local_models_start(&self) {
+        let d = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            loop {
+                d.local_models_look().await;
+                tokio::time::sleep(EVERY).await;
+            }
+        });
+    }
+
+    /// What this station last found: for `station.info`.
+    pub fn local_models(&self) -> Value {
+        self.local_models.lock().unwrap().clone()
+    }
+
+    async fn local_models_ask(&self, http: &reqwest::Client, url: &str) -> Option<Value> {
+        let got = http.get(url).timeout(ASK).send().await.ok()?;
+        if !got.status().is_success() {
+            return None;
+        }
+        // A megabyte is far more than any such list.
+        let raw = got.bytes().await.ok()?;
+        if raw.len() > 1_000_000 {
+            return None;
+        }
+        serde_json::from_slice(&raw).ok()
+    }
+
+    /// Ask every place a model server may be on this machine.
+    pub(crate) async fn local_models_look(&self) {
+        let cfg = &self.cfg.local_models;
+        let mut places: Vec<(String, String, Option<u16>)> = vec![];
+        if cfg.discover {
+            for (port, server) in PORTS {
+                // Not this station's own listener, and not a link's port.
+                if *port == self.cfg.web_port {
+                    continue;
+                }
+                places.push((
+                    format!("http://127.0.0.1:{port}/v1"),
+                    server.to_string(),
+                    Some(*port),
+                ));
+            }
+        }
+        for url in cfg.endpoints.iter().take(16) {
+            let url = url.trim().trim_end_matches('/').to_string();
+            if (url.starts_with("http://") || url.starts_with("https://"))
+                && !places.iter().any(|(u, _, _)| *u == url)
+            {
+                places.push((url, "a model server".to_string(), None));
+            }
+        }
+        // The fleet's client: never through a proxy.
+        let http = &self.fleet.http;
+        let tailnet = {
+            let d = self.clone();
+            tokio::task::spawn_blocking(move || d.fleet.tailnet_self())
+                .await
+                .ok()
+                .flatten()
+                .and_then(|me| {
+                    me.ips
+                        .into_iter()
+                        .find(|ip| ip.parse::<std::net::Ipv4Addr>().is_ok())
+                })
+        };
+        let mut servers = vec![];
+        for (url, mut server, port) in places {
+            let Some(list) = self.local_models_ask(http, &under(&url, "models")).await else {
+                continue;
+            };
+            // LM Studio's own listing, where there is one.
+            let more = self
+                .local_models_ask(http, &under(root_of(&url), "api/v0/models"))
+                .await;
+            let Some(models) = models_of(&list, more.as_ref()) else {
+                continue;
+            };
+            if more.is_some() {
+                server = "LM Studio".to_string();
+            } else if list["data"]
+                .as_array()
+                .is_some_and(|d| d.iter().any(|m| m["max_model_len"].is_u64()))
+            {
+                server = "vLLM".to_string();
+            }
+            // Does it answer beyond this machine? Asked at this station's
+            // own tailnet address, on the same port.
+            let mut fleet_url = None;
+            if let (Some(ip), Some(port)) = (&tailnet, port) {
+                let at = format!("http://{ip}:{port}/v1");
+                if self
+                    .local_models_ask(http, &under(&at, "models"))
+                    .await
+                    .is_some_and(|l| l.get("data").is_some())
+                {
+                    fleet_url = Some(at);
+                }
+            }
+            // LM Studio on this machine: the largest window each model
+            // can be loaded with now, as far as it has been worked out.
+            let mut models = models;
+            let fitted = more.is_some() && url.starts_with("http://127.0.0.1:") && cfg.fit;
+            if fitted {
+                self.local_models_fit_one(&models).await;
+                let fits = self.local_fits.lock().unwrap();
+                for m in models.iter_mut() {
+                    let fit = m["id"].as_str().and_then(|id| fits.get(id)).copied();
+                    if let Some(fit) = fit {
+                        m["fit"] = json!(fit.context);
+                        m["fit_needs"] = json!(fit.needs);
+                    }
+                }
+            }
+            servers.push(json!({
+                "url": url,
+                "server": server,
+                "fleet_url": fleet_url,
+                "fitted": fitted,
+                "models": models,
+            }));
+        }
+        let found = json!({"servers": servers});
+        let changed = {
+            let mut held = self.local_models.lock().unwrap();
+            let changed = held["servers"] != found["servers"];
+            *held = json!({"servers": found["servers"], "checked_ms": now_ms()});
+            changed
+        };
+        if changed {
+            self.emit("fleet.updated", None, None, json!({}));
+        }
+    }
+
+    /// The largest window `model` (an LM Studio model on this machine,
+    /// whose largest is `max`) can be loaded with in the memory free now.
+    /// A handful of LM Studio's own estimates; nothing is loaded.
+    pub(crate) async fn local_model_fit(&self, model: &str, max: u64) -> Option<Fit> {
+        if !id_ok(model) {
+            return None;
+        }
+        let free = tokio::task::spawn_blocking(spandeck_terminal::sys::model_memory_free)
+            .await
+            .ok()
+            .flatten()?;
+        let room = (free as f64 * FIT_SHARE) as u64;
+        let found = largest_that_fits(max, |context| async move {
+            let args = [
+                "load".to_string(),
+                model.to_string(),
+                "--estimate-only".to_string(),
+                "--context-length".to_string(),
+                context.to_string(),
+                "-y".to_string(),
+            ];
+            let (_, said) = lms_run(&args, Duration::from_secs(30)).await?;
+            let (needs, may) = parse_estimate(&said)?;
+            (may && needs <= room).then_some(needs)
+        })
+        .await;
+        let fit = match found {
+            Some((context, needs)) => Fit {
+                context,
+                needs,
+                free,
+                at_ms: now_ms(),
+            },
+            // It fits at no window worth having: said as none, and kept,
+            // so that it is not asked again every minute.
+            None => Fit {
+                context: 0,
+                needs: 0,
+                free,
+                at_ms: now_ms(),
+            },
+        };
+        self.local_fits
+            .lock()
+            .unwrap()
+            .insert(model.to_string(), fit);
+        Some(fit)
+    }
+
+    /// Work out one model's fit at each look: the one that has none, or
+    /// whose fit is oldest and past keeping. So a machine with twenty
+    /// models has them all in twenty minutes, and none is estimated more
+    /// than twice an hour.
+    async fn local_models_fit_one(&self, models: &[Value]) {
+        if lms().is_none() {
+            return;
+        }
+        let now = now_ms();
+        let due = {
+            let fits = self.local_fits.lock().unwrap();
+            models
+                .iter()
+                .filter(|m| m["loaded"] != json!(true))
+                .filter_map(|m| Some((m["id"].as_str()?, m["context"].as_u64()?)))
+                .map(|(id, max)| (id.to_string(), max, fits.get(id).map_or(0, |f| f.at_ms)))
+                .filter(|(_, _, at)| now.saturating_sub(*at) > FIT_KEEP_MS)
+                .min_by_key(|(_, _, at)| *at)
+        };
+        if let Some((id, max, _)) = due {
+            self.local_model_fit(&id, max).await;
+        }
+    }
+
+    /// This station's own LM Studio model of that id, as last listed.
+    fn local_model(&self, model: &str) -> Option<Value> {
+        let found = self.local_models();
+        found["servers"]
+            .as_array()?
+            .iter()
+            .filter(|s| s["fitted"] == json!(true))
+            .flat_map(|s| s["models"].as_array().into_iter().flatten())
+            .find(|m| m["id"].as_str() == Some(model))
+            .cloned()
+    }
+
+    /// Is this one of this machine's LM Studio models, not loaded now,
+    /// that this station may load?
+    pub(crate) fn local_model_unloaded(&self, model: &str) -> bool {
+        self.cfg.local_models.fit
+            && self
+                .local_model(model)
+                .is_some_and(|m| m["loaded"] != json!(true))
+    }
+
+    /// `models.load`: load a model of this machine's LM Studio at the
+    /// largest window that fits in the memory free now. Asked of LM
+    /// Studio's own command; a model that is loaded already is left as it
+    /// is, and nothing is ever unloaded. Returns at once: loading takes
+    /// as long as the model is large.
+    pub(crate) async fn local_model_load(
+        &self,
+        model: &str,
+        by: &str,
+    ) -> crate::daemon::Result<Value> {
+        use crate::daemon::invalid;
+        if !self.cfg.local_models.fit {
+            return Err(invalid(
+                "loading models is switched off on this station (`fit = false` under [local_models])",
+            ));
+        }
+        let Some(m) = self.local_model(model) else {
+            return Err(invalid(format!(
+                "{} has no LM Studio model called {model}: `spandeck models` lists what it has",
+                self.station
+            )));
+        };
+        if m["loaded"] == json!(true) {
+            return Ok(
+                json!({"model": model, "loaded": true, "context": m["loaded_context"], "already": true}),
+            );
+        }
+        if lms().is_none() {
+            return Err(invalid(
+                "LM Studio's own command (`lms`) is not on this machine, so spandeck cannot load a model: load it in LM Studio",
+            ));
+        }
+        let max = m["context"].as_u64().unwrap_or(FIT_LEAST);
+        let kept = self.local_fits.lock().unwrap().get(model).copied();
+        let fit = match kept.filter(|f| now_ms().saturating_sub(f.at_ms) < 60_000) {
+            Some(fit) => fit,
+            None => self
+                .local_model_fit(model, max)
+                .await
+                .ok_or_else(|| invalid("this machine does not say how much memory is free"))?,
+        };
+        if fit.context == 0 {
+            return Err(invalid(format!(
+                "{model} does not fit in the memory free on {} now ({:.1} GiB), even with a window of {FIT_LEAST} tokens",
+                self.station,
+                fit.free as f64 / 1_073_741_824.0
+            )));
+        }
+        self.record(
+            "models.load",
+            None,
+            None,
+            None,
+            Some(by),
+            json!({"model": model, "context": fit.context, "needs": fit.needs, "free": fit.free}),
+        );
+        let (d, id) = (self.clone(), model.to_string());
+        tokio::spawn(async move {
+            let args = [
+                "load".to_string(),
+                id.clone(),
+                "--context-length".to_string(),
+                fit.context.to_string(),
+                "-y".to_string(),
+            ];
+            let done = lms_run(&args, Duration::from_secs(900)).await;
+            let ok = done.as_ref().is_some_and(|(ok, _)| *ok);
+            if !ok {
+                let said = done.map(|(_, s)| crate::link::mux::clean(&s, 300));
+                tracing::warn!(model = %id, ?said, "a model was not loaded");
+            }
+            d.record(
+                "models.loaded",
+                None,
+                None,
+                None,
+                None,
+                json!({"model": id, "context": fit.context, "ok": ok}),
+            );
+            d.local_models_look().await;
+        });
+        Ok(
+            json!({"model": model, "loading": true, "context": fit.context,
+            "needs": fit.needs, "free": fit.free}),
+        )
+    }
+
+    /// The model servers a pane on this station can use: its own, and
+    /// those of other stations that answer on the tailnet.
+    pub(crate) fn opencode_local_providers(&self) -> Value {
+        let others: Vec<(String, Value)> = self
+            .fleet
+            .peers()
+            .into_iter()
+            .filter(|p| p.state == "online")
+            .filter_map(|p| {
+                let found = p.info.get("local_models")?.clone();
+                Some((p.station, found))
+            })
+            .collect();
+        opencode_providers(&self.station, &self.local_models(), &others)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The owner's machine, 5 Dec 2026: LM Studio's two listings, as it
+    /// gave them (shortened), and what a vLLM and a plain server give.
+    /// Each model has its window where the server says it, an embedding
+    /// model is no model to chat with, and what is not a list is nothing.
+    #[test]
+    fn what_a_model_server_lists_becomes_models_with_what_it_says_of_them() {
+        let list = json!({"data": [
+            {"id": "qwen/qwen3.6-35b-a3b", "object": "model"},
+            {"id": "text-embedding-qwen3-embedding-8b", "object": "model"},
+            {"id": "qwen3.8-27b", "object": "model"},
+            {"id": "bad id\" , \"x", "object": "model"},
+        ]});
+        let more = json!({"data": [
+            {"id": "qwen/qwen3.6-35b-a3b", "type": "vlm", "state": "not-loaded", "max_context_length": 262144, "capabilities": ["tool_use"]},
+            {"id": "text-embedding-qwen3-embedding-8b", "type": "embeddings", "max_context_length": 40960},
+            {"id": "qwen3.8-27b", "type": "llm", "state": "loaded", "max_context_length": 131072, "capabilities": []},
+        ]});
+        let models = models_of(&list, Some(&more)).unwrap();
+        assert_eq!(
+            models,
+            vec![
+                json!({"id": "qwen/qwen3.6-35b-a3b", "context": 262144, "loaded": false, "tools": true, "vision": true}),
+                json!({"id": "qwen3.8-27b", "context": 131072, "loaded": true, "tools": false}),
+            ]
+        );
+        // vLLM says the window in the list itself.
+        let vllm = json!({"data": [{"id": "Qwen/Qwen3-Coder", "max_model_len": 65536}]});
+        assert_eq!(
+            models_of(&vllm, None).unwrap(),
+            vec![json!({"id": "Qwen/Qwen3-Coder", "context": 65536})]
+        );
+        // A server that says nothing of it: unknown, and not guessed.
+        let plain = json!({"data": [{"id": "llama3.3:70b"}]});
+        assert_eq!(
+            models_of(&plain, None).unwrap(),
+            vec![json!({"id": "llama3.3:70b"})]
+        );
+        // Another program on that port.
+        assert_eq!(models_of(&json!({"status": "ok"}), None), None);
+        assert_eq!(models_of(&json!("<html>"), None), None);
+    }
+
+    /// The owner, 5 Dec 2026: "can we also set the context window for
+    /// opencode, knowing how much memory is free so we can be smart about
+    /// getting the largest context window?" LM Studio's estimate, as it
+    /// printed it on the owner's machine, is read; its "may be loaded"
+    /// alone is not enough (it said so of 66.90 GiB with 49 free), so the
+    /// memory is compared too; and the largest window that fits is found
+    /// in a handful of questions.
+    #[tokio::test]
+    async fn the_largest_window_that_fits_in_the_memory_free_is_found() {
+        let said = "Model: qwen/qwen3.6-35b-a3b\nContext Length: 262,144\nEstimated GPU Memory:   29.66 GiB\nEstimated Total Memory: 29.66 GiB\n\nEstimate: This model may be loaded based on your resource guardrails settings.\n";
+        let (needs, may) = parse_estimate(said).unwrap();
+        assert!(
+            may && (31_840_000_000..31_860_000_000).contains(&needs),
+            "{needs}"
+        );
+        let no = "Estimated Total Memory: 446.86 GiB\nConfidence: LOW\nEstimate: This model will fail to load based on your resource guardrails settings.";
+        assert!(matches!(parse_estimate(no), Some((_, false))));
+        assert_eq!(parse_estimate("Error: model not found"), None);
+
+        // A model that needs 20 GiB and 40 KiB a token, in 46 GiB of room:
+        // the window is the largest whole number of 1024s that fits.
+        let gib = 1024u64 * 1024 * 1024;
+        let needs = |context: u64| 20 * gib + context * 40 * 1024;
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        let room = 46 * gib;
+        let fits = |context: u64| {
+            asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let n = needs(context);
+            async move { (n <= room).then_some(n) }
+        };
+        let (context, n) = largest_that_fits(1_048_576, fits).await.unwrap();
+        assert!(needs(context) <= room && n == needs(context));
+        // Within an eighth of the best there is, in few questions.
+        let best = (room - 20 * gib) / (40 * 1024);
+        assert!(context as f64 >= best as f64 * 0.85, "{context} of {best}");
+        assert!(asked.load(std::sync::atomic::Ordering::SeqCst) <= 8);
+        // All of it fits: one question.
+        assert_eq!(
+            largest_that_fits(131_072, |_| async { Some(1) }).await,
+            Some((131_072, 1))
+        );
+        // Nothing fits, down to the least worth having.
+        assert_eq!(largest_that_fits(262_144, |_| async { None }).await, None);
+    }
+
+    /// What OpenCode is told of a model's window is what the server
+    /// gives: the window it is loaded with, else the largest that fits,
+    /// else its largest.
+    #[test]
+    fn opencode_is_told_the_window_a_model_has() {
+        let own = json!({"servers": [{"url": "http://127.0.0.1:1234/v1", "server": "LM Studio", "models": [
+            {"id": "loaded", "context": 262144, "loaded": true, "loaded_context": 16384, "fit": 131072},
+            {"id": "fitted", "context": 262144, "fit": 98304},
+            {"id": "plain", "context": 65536},
+        ]}]});
+        let models = &opencode_providers("box", &own, &[])["box"]["models"];
+        assert_eq!(models["loaded"]["limit"]["context"], json!(16384));
+        assert_eq!(models["fitted"]["limit"]["context"], json!(98304));
+        assert_eq!(models["plain"]["limit"]["context"], json!(65536));
+    }
+
+    /// "configure opencode panel to the right machine", and "pick multiple
+    /// models on the same machine": a pane gets one provider for each
+    /// server it can reach, named for the machine, with every model. Its
+    /// own station's is at 127.0.0.1; another station's is there only
+    /// when its server answers on the tailnet, at that address.
+    #[test]
+    fn a_pane_gets_a_provider_for_each_model_server_it_can_reach() {
+        let own = json!({"servers": [{
+            "url": "http://127.0.0.1:1234/v1", "server": "LM Studio", "fleet_url": null,
+            "models": [{"id": "qwen3.8-27b", "context": 131072}, {"id": "gpt-oss-20b"}],
+        }]});
+        let reachable = json!({"servers": [
+            {"url": "http://127.0.0.1:8000/v1", "server": "vLLM", "fleet_url": "http://100.64.0.9:8000/v1",
+             "models": [{"id": "Qwen/Qwen3-Coder", "context": 65536}]},
+            {"url": "http://127.0.0.1:11434/v1", "server": "Ollama", "fleet_url": null,
+             "models": [{"id": "llama3.3:70b"}]},
+        ]});
+        let local_only = json!({"servers": [{
+            "url": "http://127.0.0.1:1234/v1", "server": "LM Studio", "fleet_url": null,
+            "models": [{"id": "hidden"}],
+        }]});
+        let providers = opencode_providers(
+            "RTX6000",
+            &own,
+            &[("Spark One".into(), reachable), ("mac".into(), local_only)],
+        );
+        let names: Vec<&String> = providers.as_object().unwrap().keys().collect();
+        assert_eq!(names, ["rtx6000", "spark-one"]);
+        let mine = &providers["rtx6000"];
+        assert_eq!(mine["npm"], json!("@ai-sdk/openai-compatible"));
+        assert_eq!(
+            mine["options"]["baseURL"],
+            json!("http://127.0.0.1:1234/v1")
+        );
+        assert_eq!(
+            mine["models"]["qwen3.8-27b"]["limit"],
+            json!({"context": 131072, "output": 32768})
+        );
+        // No window known: no limit is made up.
+        assert_eq!(
+            mine["models"]["gpt-oss-20b"],
+            json!({"name": "gpt-oss-20b"})
+        );
+        let theirs = &providers["spark-one"];
+        assert_eq!(
+            theirs["options"]["baseURL"],
+            json!("http://100.64.0.9:8000/v1")
+        );
+        assert_eq!(theirs["models"].as_object().unwrap().len(), 1);
+        // A station with two servers of its own: each has a name.
+        let two = json!({"servers": [
+            {"url": "http://127.0.0.1:1234/v1", "server": "LM Studio", "models": [{"id": "a"}]},
+            {"url": "http://127.0.0.1:11434/v1", "server": "Ollama", "models": [{"id": "b"}]},
+        ]});
+        let providers = opencode_providers("box", &two, &[]);
+        let names: Vec<&String> = providers.as_object().unwrap().keys().collect();
+        assert_eq!(names, ["box-lm-studio", "box-ollama"]);
+    }
+}

@@ -1559,3 +1559,23 @@ $app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell
 /// Take a notice away. A toast goes to the notification centre by itself
 /// and is not ours to take back: nothing is done.
 pub fn desktop_notice_close(_key: &str) {}
+
+/// The memory a model could be loaded into now, in bytes: what is free
+/// on this machine's NVIDIA graphics cards. `None`: it has none, or does
+/// not say.
+pub fn model_memory_free() -> Option<u64> {
+    let mut cmd = Command::new("nvidia-smi");
+    cmd.args(["--query-gpu=memory.free", "--format=csv,noheader,nounits"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    no_window(&mut cmd);
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let mib: Vec<u64> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.trim().parse::<u64>().ok())
+        .collect();
+    (!mib.is_empty()).then(|| mib.iter().sum::<u64>() * 1024 * 1024)
+}

@@ -1072,6 +1072,72 @@ pub fn desktop_notice_close(key: &str) {
     }
 }
 
+/// Lines a program printed, when it ran and ended well within a few
+/// seconds.
+fn said(program: &str, args: &[&str]) -> Option<String> {
+    let out = Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+/// What `nvidia-smi` says is free on this machine's graphics cards, in
+/// bytes: where a model server on such a machine keeps a model.
+fn nvidia_free(text: &str) -> Option<u64> {
+    let mib: Vec<u64> = text
+        .lines()
+        .filter_map(|l| l.trim().parse::<u64>().ok())
+        .collect();
+    (!mib.is_empty()).then(|| mib.iter().sum::<u64>() * 1024 * 1024)
+}
+
+/// The memory a model could be loaded into now, in bytes: what is free
+/// on the graphics cards where there are NVIDIA ones, else what the
+/// system says is available (on a Mac, memory is one pool for both).
+/// `None`: this machine does not say.
+pub fn model_memory_free() -> Option<u64> {
+    if let Some(free) = said(
+        "nvidia-smi",
+        &["--query-gpu=memory.free", "--format=csv,noheader,nounits"],
+    )
+    .and_then(|t| nvidia_free(&t))
+    {
+        return Some(free);
+    }
+    if cfg!(target_os = "macos") {
+        // Pages that are free, or held only as cache: what macOS gives
+        // back at once.
+        let text = said("vm_stat", &[])?;
+        let page: u64 = text
+            .lines()
+            .next()
+            .and_then(|l| l.split("page size of ").nth(1))
+            .and_then(|r| r.split(' ').next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(16384);
+        let pages = |name: &str| {
+            text.lines()
+                .find(|l| l.starts_with(name))
+                .and_then(|l| l.rsplit(':').next())
+                .and_then(|n| n.trim().trim_end_matches('.').parse::<u64>().ok())
+                .unwrap_or(0)
+        };
+        let free = pages("Pages free") + pages("Pages inactive") + pages("Pages speculative");
+        return (free > 0).then_some(free * page);
+    }
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    text.lines()
+        .find(|l| l.starts_with("MemAvailable:"))
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|kb| kb.parse::<u64>().ok())
+        .map(|kb| kb * 1024)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

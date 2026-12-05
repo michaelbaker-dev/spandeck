@@ -2414,6 +2414,9 @@ impl Daemon {
                     .await
                     .map_err(|e| Error::Other(anyhow::anyhow!("{e}")))??
             }
+            // Load one of this machine's LM Studio models at the largest
+            // window that fits in the memory free now (localmodels.rs).
+            "models.load" => self.local_model_load(s(&params, "model")?, by).await?,
             // This station's links, for its own deck.
             "link.view" => self.link_list(),
             "link.join" => {
@@ -3647,6 +3650,12 @@ mod tests {
         }
         assert!(allowed(Authority::Owner, "link.join") && not_forwarded("link.join"));
         assert!(local_only("link.join_far") && !allowed(Authority::Owner, "link.join_far"));
+        // Loading a model takes a machine's memory (issue #3): the
+        // owner's alone, never an agent's or a station's own doing.
+        for who in [Authority::Agent, Authority::Peer, Authority::ReadOnly] {
+            assert!(!allowed(who, "models.load"), "{who:?}");
+        }
+        assert!(allowed(Authority::Owner, "models.load") && !reads("models.load"));
         assert_eq!(class("link.unlock", &json!({"name": "x"})), Class::Never);
         // The folder-trust choice (16 Nov 2026) is the owner's alone, by
         // the same rule: starting a pane with it, the one tap, the list

@@ -382,10 +382,17 @@ impl Station {
         } else {
             ("update.check = false\n", tables)
         };
+        // No test asks this machine's ports for model servers: a test of
+        // that names a stand-in under `[local_models]` itself.
+        let models = if extra.contains("[local_models]") {
+            ""
+        } else {
+            "local_models.discover = false\n"
+        };
         std::fs::write(
             root.join("config/config.toml"),
             format!(
-                "station = \"{name}\"\nweb_port = {port}\n{bind}{discovery}keep_awake_cmd = {wait}\n{prices}{newer}{}\n[agents.fake]\nprogram = '{FAKE}'\n{}\n",
+                "station = \"{name}\"\nweb_port = {port}\n{bind}{discovery}keep_awake_cmd = {wait}\n{prices}{newer}{models}{}\n[agents.fake]\nprogram = '{FAKE}'\n{}\n",
                 top.join(""),
                 tables.strip_prefix("[agents.fake]\n").unwrap_or(&tables)
             ),

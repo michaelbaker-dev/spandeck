@@ -360,6 +360,8 @@ pub struct Config {
     pub update: UpdateConfig,
     /// Model list prices for cost estimates: fetched automatically.
     pub prices: crate::prices::PricesConfig,
+    /// `[local_models]`: the model servers on this machine (localmodels.rs).
+    pub local_models: crate::localmodels::LocalModelsConfig,
     /// Switches: `[flags]`, each a true/false, a whole number or a short
     /// text (`holds.restored = false`). Read at start; the owner can also
     /// set one while the station runs (`station.flags`), which wins.
@@ -497,6 +499,7 @@ impl Default for Config {
             wake_broadcast: None,
             update: UpdateConfig::default(),
             prices: Default::default(),
+            local_models: Default::default(),
             flags: BTreeMap::new(),
             link: vec![],
             pane_env: Default::default(),

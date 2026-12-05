@@ -1191,3 +1191,125 @@ fn an_update_shows_the_new_version_and_restarts_each_pane_into_its_conversation(
         "{done}"
     );
 }
+
+/// A stand-in for a model server such as LM Studio: `/v1/models`, and
+/// its own listing with each model's kind and window.
+fn model_server() -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = format!("http://{}/v1", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut conn in listener.incoming().flatten() {
+            let mut buf = [0u8; 2048];
+            let n = conn.read(&mut buf).unwrap_or(0);
+            let asked = String::from_utf8_lossy(&buf[..n]).to_string();
+            let body = if asked.starts_with("GET /v1/models") {
+                json!({"data": [{"id": "qwen/coder-27b"}, {"id": "small-4b"}, {"id": "text-embedding-nomic"}]})
+            } else if asked.starts_with("GET /api/v0/models") {
+                json!({"data": [
+                    {"id": "qwen/coder-27b", "type": "llm", "state": "loaded", "max_context_length": 131072, "capabilities": ["tool_use"]},
+                    {"id": "small-4b", "type": "llm", "state": "not-loaded", "max_context_length": 8192, "capabilities": []},
+                    {"id": "text-embedding-nomic", "type": "embeddings", "max_context_length": 2048},
+                ]})
+            } else {
+                json!({"error": "not found"})
+            }
+            .to_string();
+            let _ = write!(
+                conn,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    at
+}
+
+/// The owner, 5 Dec 2026 (issue #3): "can spandeck see what endpoints
+/// exists so it can configure opencode panel to the right machine? does
+/// opencode let me pick mutiple models on the same machine? think about
+/// this so its automatic". A station with a model server on its machine
+/// says so to the fleet, with each model and its window; an OpenCode pane
+/// started there has that machine as a provider with every model, and the
+/// model Agent setup names as the one it starts with. A pane on another
+/// station does not get a server that answers only on its own machine.
+#[test]
+#[cfg_attr(windows, ignore = "runs a Unix shell script (/bin/sh)")]
+fn an_opencode_pane_is_configured_for_the_model_server_on_its_machine() {
+    let tools = tempfile::tempdir().unwrap();
+    let program = script(
+        tools.path(),
+        "opencode",
+        "[ \"$1\" = --version ] && { echo 1.2.3; exit 0; }\nprintf '%s' \"$OPENCODE_CONFIG_CONTENT\" > ./oc-config.json\necho AGENT-STARTED\nsleep 60",
+    );
+    let server = model_server();
+    let fleet = Station::fleet(&["alpha", "bravo"], |name, _| {
+        let models = match name {
+            "bravo" => format!("[local_models]\ndiscover = false\nendpoints = [\"{server}\"]\n"),
+            _ => String::new(),
+        };
+        (
+            format!("{models}[agents.opencode]\nprogram = \"{program}\"\n"),
+            vec![],
+        )
+    });
+    let (alpha, bravo) = (&fleet[0], &fleet[1]);
+    // The fleet knows: alpha's own view of bravo says what bravo found.
+    let found = wait_for("alpha to hear of bravo's model server", 30, || {
+        alpha.call("fleet.refresh", json!({}))["stations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["station"] == json!("bravo"))
+            .map(|s| s["local_models"]["servers"].clone())
+            .filter(|s| s.as_array().is_some_and(|s| !s.is_empty()))
+    });
+    assert_eq!(found[0]["server"], json!("LM Studio"), "{found}");
+    assert_eq!(found[0]["url"], json!(server));
+    assert_eq!(found[0]["fleet_url"], Value::Null);
+    assert_eq!(
+        found[0]["models"],
+        json!([
+            {"id": "qwen/coder-27b", "context": 131072, "loaded": true, "tools": true},
+            {"id": "small-4b", "context": 8192, "loaded": false, "tools": false},
+        ])
+    );
+    // The model new OpenCode panes start with, from Agent setup.
+    let mut setup = bravo.call("setup.get", json!({}));
+    setup["defaults"]["opencode"] = json!({"model": "bravo/qwen/coder-27b"});
+    bravo.call("setup.set", json!({"setup": setup}));
+    let config_of = |s: &Station| {
+        let home = s.root.join("home");
+        let pane = s.call("pane.spawn", json!({"agent": "opencode", "cwd": home}))["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        s.wait_text(&pane, "AGENT-STARTED");
+        let text = std::fs::read_to_string(home.join("oc-config.json")).unwrap();
+        serde_json::from_str::<Value>(&text).unwrap()
+    };
+    let config = config_of(bravo);
+    let provider = &config["provider"]["bravo"];
+    assert_eq!(
+        provider["npm"],
+        json!("@ai-sdk/openai-compatible"),
+        "{config}"
+    );
+    assert_eq!(provider["options"]["baseURL"], json!(server));
+    assert_eq!(
+        provider["models"],
+        json!({
+            "qwen/coder-27b": {"name": "qwen/coder-27b", "limit": {"context": 131072, "output": 32768}},
+            "small-4b": {"name": "small-4b", "limit": {"context": 8192, "output": 2048}},
+        })
+    );
+    assert_eq!(config["model"], json!("bravo/qwen/coder-27b"));
+    assert!(
+        config["mcp"]["spandeck"].is_object(),
+        "spandeck's tools are still there"
+    );
+    // On the other station: that server answers only on bravo's machine.
+    let config = config_of(alpha);
+    assert_eq!(config.get("provider"), None, "{config}");
+    assert_eq!(config.get("model"), None);
+}

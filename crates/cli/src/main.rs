@@ -254,6 +254,16 @@ enum Cmd {
         #[arg(long)]
         no_check: bool,
     },
+    /// The model servers on the fleet's machines (LM Studio, vLLM, Ollama
+    /// and the like) and their models: where each can be used from, its
+    /// window, and whether it is loaded. An OpenCode pane is configured
+    /// for them by itself. `spandeck models load <model>` loads one of an
+    /// LM Studio's models at the largest window that fits in the memory
+    /// free on its machine.
+    Models {
+        #[command(subcommand)]
+        cmd: Option<ModelsCmd>,
+    },
     /// The tools the fleet's agents have (a browser, an MCP server of your
     /// own): tool by station, where each is chosen, its state and version.
     /// A tool from spandeck's catalogue is installed by each station it is
@@ -324,6 +334,19 @@ enum AgentsCmd {
         /// started afterwards.
         #[arg(long)]
         no_restart: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ModelsCmd {
+    /// Load a model at the largest window that fits now. It is loaded by
+    /// LM Studio on the station that has it; one that is loaded already
+    /// is left as it is.
+    Load {
+        model: String,
+        /// The station whose model it is. Default: this one.
+        #[arg(long)]
+        station: Option<String>,
     },
 }
 
@@ -1787,6 +1810,35 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
                 }
             }
         }
+        Cmd::Models { cmd: None } => {
+            let v = c.call("fleet.view", json!({}))?;
+            show(j, &v, models_words);
+        }
+        Cmd::Models {
+            cmd: Some(ModelsCmd::Load { model, station }),
+        } => {
+            let params = json!({"model": model});
+            let v = match station {
+                Some(station) => c.call(
+                    "peer.call",
+                    json!({"station": station, "method": "models.load", "params": params}),
+                )?,
+                None => c.call("models.load", params)?,
+            };
+            show(j, &v, |v| {
+                let tokens = v["context"].as_u64().unwrap_or(0);
+                if v["already"] == json!(true) {
+                    format!("{model} is loaded already, with a window of {tokens} tokens.")
+                } else {
+                    let gib = |b: &Value| b.as_u64().unwrap_or(0) as f64 / 1_073_741_824.0;
+                    format!(
+                        "{model} is being loaded with a window of {tokens} tokens: about {:.1} GiB of the {:.1} GiB free. `spandeck models` says when it is loaded.",
+                        gib(&v["needs"]),
+                        gib(&v["free"])
+                    )
+                }
+            });
+        }
         Cmd::Tools { cmd, no_check } => match cmd {
             None => tools_cmd::grid(&mut c, j, !no_check, false)?,
             Some(ToolsCmd::Check) => tools_cmd::grid(&mut c, j, true, true)?,
@@ -2266,6 +2318,56 @@ fn came_with(with: &Value) -> String {
         1 => format!(" and 1 other station ({})", names[0]),
         n => format!(" and {n} other stations ({})", names.join(", ")),
     }
+}
+
+/// `spandeck models`: each station's model servers and models. Every
+/// name here is text from a model server or another station.
+fn models_words(v: &Value) -> String {
+    let plain = |v: &Value| -> String {
+        v.as_str()
+            .unwrap_or("")
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect()
+    };
+    let mut out = vec![];
+    for s in v["stations"].as_array().into_iter().flatten() {
+        for server in s["local_models"]["servers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let from = match server["fleet_url"].as_str() {
+                Some(_) => "panes on any station can use it",
+                None => "only panes on this station can use it: it answers on 127.0.0.1 alone",
+            };
+            out.push(format!(
+                "{} · {} at {} ({from})",
+                plain(&s["station"]),
+                plain(&server["server"]),
+                plain(&server["url"])
+            ));
+            for m in server["models"].as_array().into_iter().flatten() {
+                let window = match (
+                    m["loaded_context"].as_u64(),
+                    m["fit"].as_u64(),
+                    m["context"].as_u64(),
+                ) {
+                    (Some(n), _, _) => format!("loaded, window {n}"),
+                    (_, Some(0), _) => "does not fit in the memory free now".to_string(),
+                    (_, Some(fit), Some(max)) if fit < max => format!("fits at {fit} of {max}"),
+                    (_, Some(fit), _) => format!("fits at {fit}"),
+                    (_, None, Some(max)) => format!("window up to {max}"),
+                    _ => "window not known".to_string(),
+                };
+                out.push(format!("    {:<44} {window}", plain(&m["id"])));
+            }
+        }
+    }
+    if out.is_empty() {
+        return "No station of the fleet has found a model server on its machine (LM Studio, vLLM, Ollama and the like are looked for once a minute).".into();
+    }
+    out.join("\n")
 }
 
 /// What `fleet.remove` did, in the owner's words.

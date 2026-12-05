@@ -578,6 +578,10 @@ pub struct Inner {
     pub quit: tokio::sync::Notify,
     /// Counters for the Performance page. Measured, never acted on.
     pub perf: Arc<crate::perf::Perf>,
+    /// The model servers found on this machine (localmodels.rs).
+    pub local_models: Mutex<Value>,
+    /// The largest window worked out for each LM Studio model here.
+    pub local_fits: Mutex<std::collections::HashMap<String, crate::localmodels::Fit>>,
     /// What the local Tailscale client last said of key expiry.
     pub tailnet: crate::tailnet::TailnetState,
     /// The HTTPS certificate, and how things stand with it (https.rs).
@@ -809,6 +813,8 @@ impl Daemon {
             adding: Default::default(),
             held: Default::default(),
             link: Default::default(),
+            local_models: Mutex::new(json!({"servers": []})),
+            local_fits: Default::default(),
             quit: tokio::sync::Notify::new(),
         }));
         daemon.prices_load();
@@ -855,6 +861,11 @@ impl Daemon {
         // nothing is started and nothing listens.
         if !daemon.cfg.link.is_empty() {
             daemon.link_start();
+        }
+        // The model servers on this machine: looked for now and once a
+        // minute, off to one side.
+        if daemon.cfg.local_models.discover || !daemon.cfg.local_models.endpoints.is_empty() {
+            daemon.local_models_start();
         }
         Ok(daemon)
     }
@@ -3444,6 +3455,8 @@ impl Daemon {
             "trust_relay": true,
             // What this station can be asked for that an older one cannot.
             "caps": self.caps(),
+            // The model servers on this machine, and their models.
+            "local_models": self.local_models(),
             "pane_host": self.pane_host_info(),
             "arch": std::env::consts::ARCH,
             "panes": panes.iter().filter(|p| p.meta.lock().unwrap().exit.is_none()).count(),
