@@ -481,6 +481,22 @@ pub fn read(lines: &[String]) -> Option<Picker> {
     }
 }
 
+/// A row of Antigravity's list of commands still running, under its box:
+/// `● [14:06:34] ls -la … running`. Its own, like its list of sub-agents.
+fn task_row(line: &str) -> bool {
+    let Some(rest) = line.trim_start().strip_prefix("● [") else {
+        return false;
+    };
+    let Some((time, _)) = rest.split_once("] ") else {
+        return false;
+    };
+    let parts: Vec<&str> = time.split(':').collect();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|p| p.len() == 2 && p.chars().all(|c| c.is_ascii_digit()))
+}
+
 /// A short row set against the right edge, with nothing that could be a
 /// choice or a question in it: a program's status row.
 fn status_row(line: &str) -> bool {
@@ -572,6 +588,7 @@ pub fn showing(agent: crate::AgentKind, lines: &[String]) -> bool {
                             && !own_row(l)
                             && !status_row(l)
                             && !l.trim_start().starts_with("● Agent(")
+                            && !task_row(l)
                     })
                 }
                 None => false,
@@ -1566,6 +1583,20 @@ mod tests {
         let listed = "────────────────────────────────────────────────────────────\n>\n────────────────────────────────────────────────────────────\n  ● Agent(image-generator: a watercolour of the heron) · Gemini 4 Hydrogen                  · 11s\n────────────────────────────────────────────────────────────\n? for shortcuts                                                        Gemini 4 Carbon · medium · 1 subagent(s)";
         assert!(!showing(AgentKind::Antigravity, &lines(listed)), "{listed}");
         assert_eq!(read(&lines(listed)), None);
+        // The owner's pane on 5 Dec 2026 (Antigravity, after a turn that
+        // left a command running): "can you see why ... antigravity is
+        // popping up this message?" Its list of running commands stands
+        // in the same place, each row with the time it began, and the
+        // status row counts them. The pane said it needed the owner.
+        let running = "────────────────────────────────────────────────────────────\n>\n────────────────────────────────────────────────────────────\n  ● [14:06:34] ls -la \"/Volumes/Some Drive\" running\n────────────────────────────────────────────────────────────\n? for shortcuts                                  auto · Gemini 4 Carbon · high · 1 task(s) · /tasks";
+        assert!(
+            !showing(AgentKind::Antigravity, &lines(running)),
+            "{running}"
+        );
+        assert_eq!(read(&lines(running)), None);
+        // What only looks like such a row is still something shown.
+        assert!(!task_row("  ● [not a time] something else"));
+        assert!(!task_row("  [14:06:34] no bullet"));
         // Its own lists and screens are not its wait.
         for (agent, screen) in [
             (AgentKind::Claude, real::MODEL),
