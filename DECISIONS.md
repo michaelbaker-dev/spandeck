@@ -2662,10 +2662,22 @@ not been tried on a real machine is said where it applies.
   command, run it in the pane, Ctrl-C skips, start the first copy that answers).
 - **The agent catalogue has a Windows list**, read from each vendor's documentation on
   14 Nov 2026: Claude Code (PowerShell script, npm, WinGet), Codex (PowerShell script, npm),
-  OpenCode (npm only: its page has no Windows installer and says Windows package managers are
-  not supported), Antigravity (PowerShell script). All four document native Windows. The
+  OpenCode (npm, and since 6 Dec 2026 a download: its page has no Windows installer and says
+  Windows package managers are not supported, so a station without npm could not install it),
+  Antigravity (PowerShell script). All four document native Windows. The
   update commands of Codex, OpenCode and Antigravity were read from the programs on Linux and
   are not confirmed for Windows.
+- **OpenCode on Windows is installed by steps of spandeck's own** (`OPENCODE_WINDOWS` in the
+  catalogue; the way is called `download` and is the default, as the vendor's script is
+  elsewhere). They are what OpenCode's install script (`opencode.ai/v2/install`) does on Windows
+  under Git Bash, which a station cannot be assumed to have: ask opencode.ai for the newest
+  version, fetch `@opencode/cli-windows-x64` (or `-arm64`) from npm's registry, put
+  `opencode.exe` in `~\.opencode\bin`. Two differences: the file is checked against the
+  checksum the registry publishes, and the `-baseline` package for a processor without AVX2 is
+  not chosen (npm is the way there). It is the one install line that is not a vendor's script or
+  one named package; the catalogue's test holds it to the vendor's address and its own package,
+  with nothing fetched run as a script. The same line updates, moving a running copy aside
+  first. Run on Windows 11 (rtx6000) on 6 Dec 2026: 2.4.5.
 - **Hooks.** Claude Code on Windows runs a hook in Git Bash when that is installed and in
   PowerShell when it is not; no one command line is right in both, so spandeck's entries name
   PowerShell (`"shell": "powershell"`) and use `& '<path>' hook claude`. Each hook then costs a

@@ -20,14 +20,16 @@
 //!
 //! Windows has its own list (`CATALOGUE_WINDOWS`), read from the same
 //! pages on the same day: a PowerShell line where the vendor documents one,
-//! npm, and WinGet for Claude Code. `all()` gives the list for this system.
+//! npm, and WinGet for Claude Code. OpenCode documents none, so its first
+//! way is the steps of its install script, written out (`OPENCODE_WINDOWS`). `all()` gives the list for this system.
 
 use crate::AgentKind;
 
 /// One way to install an agent program.
 pub struct Method {
     /// `script` (the vendor's own installer, first wherever there is one:
-    /// the default), `npm`, `brew`, or on Windows `winget`.
+    /// the default), `npm`, `brew`, or on Windows `winget` and `download`
+    /// (the vendor's package fetched by steps written here).
     pub id: &'static str,
     pub label: &'static str,
     /// The tool that must be on the station for this to be offered.
@@ -281,6 +283,42 @@ pub const CATALOGUE: &[Program] = &[
     },
 ];
 
+/// OpenCode on Windows, where its vendor has no PowerShell installer: what
+/// `opencode.ai/v2/install` does there, step for step. The newest version is
+/// asked of opencode.ai, the package for this processor is fetched from npm's
+/// registry and checked against the checksum the registry publishes (the
+/// script does not check), and `opencode.exe` is put in `~\.opencode\bin`,
+/// the script's own folder. A copy that is running is moved aside, since
+/// Windows does not let a running program be written over. Left out: the
+/// script's `-baseline` package for an x64 processor without AVX2.
+///
+/// No double quote is in the line, so it reaches PowerShell as written
+/// however the command line is quoted.
+pub const OPENCODE_WINDOWS: &str = concat!(
+    "$ErrorActionPreference = 'Stop'; ",
+    "$v = (irm https://opencode.ai/update/api/latest/cli/npm).version; ",
+    "if ($v -notmatch '^[0-9][0-9A-Za-z.-]*$') { throw 'opencode.ai named no version' }; ",
+    "$t = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'windows-arm64' } else { 'windows-x64' }; ",
+    "$m = irm ('https://registry.npmjs.org/@opencode/cli-{0}/{1}' -f $t, $v); ",
+    "$d = Join-Path $env:TEMP ('opencode-' + $v); ",
+    "$f = Join-Path $d 'cli.tgz'; ",
+    "$b = Join-Path $HOME '.opencode\\bin'; ",
+    "$e = Join-Path $b 'opencode.exe'; ",
+    "New-Item -ItemType Directory -Force $d, $b | Out-Null; ",
+    "curl.exe -fsSL -o $f ('https://registry.npmjs.org/@opencode/cli-{0}/-/cli-{0}-{1}.tgz' -f $t, $v); ",
+    "if ($LASTEXITCODE) { throw 'the download failed' }; ",
+    "$h = 'sha512-' + [Convert]::ToBase64String([Security.Cryptography.SHA512]::Create().ComputeHash([IO.File]::ReadAllBytes($f))); ",
+    "if ($h -ne $m.dist.integrity) { throw 'the download is not the file npm published' }; ",
+    "tar.exe -xzf $f -C $d; ",
+    "if ($LASTEXITCODE) { throw 'the download could not be unpacked' }; ",
+    "Remove-Item -Force -ErrorAction SilentlyContinue ($e + '.old'); ",
+    "if (Test-Path $e) { Move-Item -Force $e ($e + '.old') }; ",
+    "Move-Item -Force (Join-Path $d 'package\\bin\\opencode.exe') $e; ",
+    "Remove-Item -Recurse -Force $d; ",
+    "Remove-Item -Force -ErrorAction SilentlyContinue ($e + '.old'); ",
+    "& $e --version",
+);
+
 /// The Windows list. Each line is run by Windows PowerShell
 /// (`powershell -NoProfile -ExecutionPolicy Bypass -Command <line>`).
 pub const CATALOGUE_WINDOWS: &[Program] = &[
@@ -361,20 +399,38 @@ pub const CATALOGUE_WINDOWS: &[Program] = &[
         by_itself: "Codex checks for an update when it starts (`check_for_update_on_startup`, on unless set to false) and `codex update` applies one. Whether it installs one without being asked was not established (developers.openai.com/codex/config-reference; /codex/cli/reference).",
     },
     // OpenCode's page has no PowerShell installer and says "Windows package
-    // managers are not supported": npm is the only documented command.
+    // managers are not supported". Its install script (opencode.ai/v2/install)
+    // does handle Windows, under Git Bash: `OPENCODE_WINDOWS` is those steps
+    // in PowerShell, for a machine with neither Git Bash nor npm.
     Program {
         kind: AgentKind::OpenCode,
         program: "opencode",
         version_args: &["--version"],
-        methods: &[Method {
-            id: "npm",
-            label: "npm",
-            tool: Some("npm"),
-            install: "npm install -g @opencode/cli",
-            update: None,
-            source: "opencode.ai/docs",
-            latest: command("npm view @opencode/cli version", None, NPM_VIEW),
-        }],
+        methods: &[
+            Method {
+                id: "download",
+                label: "OpenCode's own package, fetched as its install script does",
+                tool: None,
+                install: OPENCODE_WINDOWS,
+                // The same line: it moves a running copy aside first.
+                update: Some(OPENCODE_WINDOWS),
+                source: "opencode.ai/v2/install, read 6 Dec 2026 (its windows-x64 and windows-arm64 steps); run on Windows 11 the same day",
+                latest: json(
+                    "https://opencode.ai/update/api/latest/cli/npm",
+                    "/version",
+                    "opencode.ai/v2/install (the address the script reads), fetched 6 Dec 2026: `2.4.5`",
+                ),
+            },
+            Method {
+                id: "npm",
+                label: "npm",
+                tool: Some("npm"),
+                install: "npm install -g @opencode/cli",
+                update: None,
+                source: "opencode.ai/docs",
+                latest: command("npm view @opencode/cli version", None, NPM_VIEW),
+            },
+        ],
         update_args: &["upgrade"],
         source: "`opencode upgrade --help` 2.3.0 on Linux; not confirmed on Windows",
         by_itself: "OpenCode checks by itself and, unless its config says otherwise, only tells you: `update` \"defaults to \"notify\"\"; with \"auto\" it installs, and \"does not restart a running server\" (opencode.ai/docs/config).",
@@ -636,11 +692,26 @@ mod tests {
                                 || line.starts_with("winget upgrade "))
                                 && m.tool == Some("winget")
                         }
+                        // Steps of spandeck's own, where the vendor has no
+                        // installer for Windows: nothing fetched is run as a
+                        // script, and every address is the vendor's or its
+                        // package on npm's registry.
+                        "download" => {
+                            let hosts_ok = line.split("https://").skip(1).all(|rest| {
+                                rest.starts_with("opencode.ai/")
+                                    || rest.starts_with("registry.npmjs.org/@opencode/cli-")
+                            });
+                            assert!(hosts_ok && !line.contains("iex"), "{line}");
+                            assert!(!line.contains(['"', '`']) && !line.contains("http://"));
+                            assert!(line.contains("dist.integrity"), "the checksum is checked");
+                            i == 0 && m.tool.is_none()
+                        }
                         _ => false,
                     };
                     let rest = line.strip_suffix(" | iex").unwrap_or(line);
-                    let plain = !line.contains("http://")
-                        && !rest.contains([';', '&', '`', '$', '>', '<', '|', '(', '{']);
+                    let plain = m.id == "download"
+                        || (!line.contains("http://")
+                            && !rest.contains([';', '&', '`', '$', '>', '<', '|', '(', '{']));
                     assert!(ok && plain, "{}: {line}", p.program);
                 }
             }

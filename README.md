@@ -283,7 +283,9 @@ buttons to update or reinstall it. `spandeck doctor` shows the same on one stati
 | Antigravity | `curl -fsSL https://antigravity.google/cli/install.sh \| bash` | not offered | not offered |
 
 These were read from each vendor's documentation and the package registries on
-14 Nov 2026. To use another command on one station, set it in that station's
+14 Nov 2026. On Windows each agent has a PowerShell line of its vendor's, except
+OpenCode, which has none: there spandeck fetches OpenCode's own package itself, the
+way OpenCode's install script does, so nothing else (npm, Git Bash) is needed. To use another command on one station, set it in that station's
 `config.toml`; it then wins over everything:
 
 ```toml
