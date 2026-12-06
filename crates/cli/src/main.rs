@@ -2360,6 +2360,10 @@ fn models_words(v: &Value) -> String {
                     (_, None, Some(max)) => format!("window up to {max}"),
                     _ => "window not known".to_string(),
                 };
+                let window = match m["elsewhere"] == json!(true) {
+                    true => format!("{window}, on a machine this LM Studio is linked to"),
+                    false => window,
+                };
                 out.push(format!("    {:<44} {window}", plain(&m["id"])));
             }
         }

@@ -190,6 +190,31 @@ async fn lms_run(args: &[String], limit: Duration) -> Option<(bool, String)> {
     Some((out.status.success(), plain))
 }
 
+/// The models in what `lms ls --json` printed that are not on this
+/// machine: LM Studio lists, as its own, the models of every machine it is
+/// linked to, and names the machine in `deviceIdentifier` (null for its
+/// own). `None`: that is not such a list.
+pub fn elsewhere_of(listed: &Value) -> Option<std::collections::HashSet<String>> {
+    Some(
+        listed
+            .as_array()?
+            .iter()
+            .filter(|m| !m["deviceIdentifier"].is_null())
+            .filter_map(|m| m["modelKey"].as_str().map(String::from))
+            .collect(),
+    )
+}
+
+/// Which of LM Studio's models are on another machine, asked of its own
+/// command. `None`: it did not say.
+async fn lms_elsewhere() -> Option<std::collections::HashSet<String>> {
+    let args = ["ls".to_string(), "--json".to_string()];
+    let (ok, text) = lms_run(&args, Duration::from_secs(20)).await?;
+    let from = text.find('[').filter(|_| ok)?;
+    let till = text.rfind(']')?;
+    elsewhere_of(&serde_json::from_str(text.get(from..=till)?).ok()?)
+}
+
 /// The ports asked on this machine, and the server usually found there.
 pub const PORTS: &[(u16, &str)] = &[
     (1234, "LM Studio"),
@@ -501,11 +526,28 @@ impl Daemon {
             let mut models = models;
             let fitted = more.is_some() && url.starts_with("http://127.0.0.1:") && cfg.fit;
             if fitted {
+                // A model LM Studio lists from a machine it is linked to
+                // loads there: this machine's memory says nothing of it.
+                // Where LM Studio does not say which those are, nothing
+                // is worked out.
+                let elsewhere = match lms() {
+                    Some(_) => lms_elsewhere().await,
+                    None => Some(Default::default()),
+                };
+                for m in models.iter_mut() {
+                    let there = m["id"]
+                        .as_str()
+                        .is_some_and(|id| elsewhere.as_ref().is_none_or(|e| e.contains(id)));
+                    if there {
+                        m["elsewhere"] = json!(true);
+                    }
+                }
                 self.local_models_fit_one(&models).await;
                 let fits = self.local_fits.lock().unwrap();
                 for m in models.iter_mut() {
                     let fit = m["id"].as_str().and_then(|id| fits.get(id)).copied();
-                    if let Some(fit) = fit.filter(|f| !f.unknown) {
+                    let here = m["elsewhere"] != json!(true);
+                    if let Some(fit) = fit.filter(|f| !f.unknown && here) {
                         m["fit"] = json!(fit.context);
                         m["fit_needs"] = json!(fit.needs);
                     }
@@ -618,7 +660,7 @@ impl Daemon {
             let fits = self.local_fits.lock().unwrap();
             models
                 .iter()
-                .filter(|m| m["loaded"] != json!(true))
+                .filter(|m| m["loaded"] != json!(true) && m["elsewhere"] != json!(true))
                 .filter_map(|m| Some((m["id"].as_str()?, m["context"].as_u64()?)))
                 .filter(|(id, _)| match fits.get(*id) {
                     Some(fit) => stale(fit),
@@ -650,7 +692,7 @@ impl Daemon {
         self.cfg.local_models.fit
             && self
                 .local_model(model)
-                .is_some_and(|m| m["loaded"] != json!(true))
+                .is_some_and(|m| m["loaded"] != json!(true) && m["elsewhere"] != json!(true))
     }
 
     /// `models.load`: load a model of this machine's LM Studio at the
@@ -679,6 +721,12 @@ impl Daemon {
             return Ok(
                 json!({"model": model, "loaded": true, "context": m["loaded_context"], "already": true}),
             );
+        }
+        if m["elsewhere"] == json!(true) {
+            return Err(invalid(format!(
+                "{model} is on another machine that LM Studio on {} is linked to, so the memory free here says nothing of what fits: load it in LM Studio on that machine",
+                self.station
+            )));
         }
         if lms().is_none() {
             return Err(invalid(
@@ -982,5 +1030,20 @@ mod tests {
         let providers = opencode_providers("box", &two, &[]);
         let names: Vec<&String> = providers.as_object().unwrap().keys().collect();
         assert_eq!(names, ["box-lm-studio", "box-ollama"]);
+    }
+    /// What happened (6 Dec 2026): LM Studio on a Windows machine listed a
+    /// linked Mac's models as its own, and a window was worked out for
+    /// them from the Windows machine's free memory.
+    #[test]
+    fn a_model_of_a_linked_machine_is_not_one_of_this_machine() {
+        let listed = json!([
+            {"type": "llm", "modelKey": "google/gemma-4-26b-a4b", "deviceIdentifier": null},
+            {"type": "llm", "modelKey": "llama-3.2-3b-instruct",
+             "deviceIdentifier": "c6d690be7f11a413c1930a09ccbea73d"},
+        ]);
+        let elsewhere = elsewhere_of(&listed).unwrap();
+        assert!(elsewhere.contains("llama-3.2-3b-instruct"));
+        assert!(!elsewhere.contains("google/gemma-4-26b-a4b"));
+        assert_eq!(elsewhere_of(&json!({"error": "no"})), None);
     }
 }
