@@ -1039,7 +1039,7 @@ mod tests {
         let listed = json!([
             {"type": "llm", "modelKey": "google/gemma-4-26b-a4b", "deviceIdentifier": null},
             {"type": "llm", "modelKey": "llama-3.2-3b-instruct",
-             "deviceIdentifier": "c6d690be7f11a413c1930a09ccbea73d"},
+             "deviceIdentifier": "another-machine"},
         ]);
         let elsewhere = elsewhere_of(&listed).unwrap();
         assert!(elsewhere.contains("llama-3.2-3b-instruct"));
