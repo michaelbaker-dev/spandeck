@@ -270,6 +270,26 @@ impl Daemon {
         task: Option<String>,
         mark: Option<&SendMark>,
     ) -> Result<Value> {
+        self.msg_send_inner(caller, to, kind, body, refs, thread, task, mark, false)
+            .await
+    }
+
+    /// `answers_owner`: the message answers one the owner sent from the
+    /// station it goes to, so the route there is the owner's own doing
+    /// and is not asked for again.
+    #[allow(clippy::too_many_arguments)]
+    async fn msg_send_inner(
+        &self,
+        caller: &Caller,
+        to: &str,
+        kind: &str,
+        body: &str,
+        refs: Value,
+        thread: Option<String>,
+        task: Option<String>,
+        mark: Option<&SendMark>,
+        answers_owner: bool,
+    ) -> Result<Value> {
         // A station named by a name it had before is that station.
         let to = &self.address_now(to);
         let (name, station) = split_address(to);
@@ -306,7 +326,7 @@ impl Daemon {
                 } else {
                     "you".to_string()
                 }
-            } else if agent {
+            } else if agent && !answers_owner {
                 // An agent's first route to another station needs one approval.
                 self.ensure_route(caller, project.as_deref().unwrap_or("-"), &sender, dest)
                     .await?
@@ -488,7 +508,12 @@ impl Daemon {
             "note"
         });
         self.mail().ack(id, now_ms());
-        self.msg_send_marked(
+        // What happened (7 Dec 2026): the owner wrote to a pane from
+        // another station, and the pane's reply waited, saying nothing,
+        // for the owner to allow a route to that station. The owner
+        // opened that route by writing: the answer goes back unasked.
+        let answers_owner = matches!(split_address(&orig.sender), ("you", Some(_)));
+        self.msg_send_inner(
             caller,
             &orig.sender,
             kind,
@@ -499,6 +524,7 @@ impl Daemon {
             Some(orig.thread.clone()),
             orig.task.clone(),
             mark,
+            answers_owner,
         )
         .await
     }

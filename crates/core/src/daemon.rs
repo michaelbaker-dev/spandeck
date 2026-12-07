@@ -3439,6 +3439,23 @@ impl Daemon {
                 })
                 .count()
         };
+        // A pane whose request waits for the owner needs the owner too,
+        // whatever its program is doing (7 Dec 2026: a pane's message to
+        // another station waited for approval, and the station said "0
+        // need you").
+        let asking: std::collections::HashSet<String> = self
+            .approvals
+            .list(true)
+            .iter()
+            .filter_map(|a| a["pane"].as_str().map(str::to_string))
+            .collect();
+        let needs_you = panes
+            .iter()
+            .filter(|p| {
+                let m = p.meta.lock().unwrap();
+                m.exit.is_none() && (m.state == AgentState::NeedsYou || asking.contains(&p.id))
+            })
+            .count();
         json!({
             "station": self.station,
             "version": VERSION,
@@ -3464,7 +3481,7 @@ impl Daemon {
             "arch": std::env::consts::ARCH,
             "panes": panes.iter().filter(|p| p.meta.lock().unwrap().exit.is_none()).count(),
             "working": count(AgentState::Working),
-            "needs_you": count(AgentState::NeedsYou),
+            "needs_you": needs_you,
             "keep_awake": self.keep_awake_active(),
             "at_keyboard": self.at_keyboard(),
             "web": self.web_addrs.lock().unwrap().clone(),

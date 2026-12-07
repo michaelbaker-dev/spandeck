@@ -1558,6 +1558,8 @@ fn messages_and_recall_cross_stations() {
     });
     assert_eq!(route["kind"], json!("route"));
     assert!(route["summary"].as_str().unwrap().contains("bravo"));
+    // A request that waits for the owner counts as a pane that needs them.
+    assert_eq!(a.call("station.info", json!({}))["needs_you"], json!(1));
     a.call("approval.answer", json!({"id": route["id"], "allow": true}));
     let screen = b.wait_text(&sink, "second message, same route");
     assert!(screen.contains("otter branch") && screen.contains("demo/sender@alpha"));
@@ -1570,6 +1572,44 @@ fn messages_and_recall_cross_stations() {
         "the second message needed no approval"
     );
     assert!(a.text(&sender).matches("msg.send ->").count() == 2);
+
+    // What happened (7 Dec 2026): the owner wrote to a pane from another
+    // station, and the pane's reply waited for a route approval nobody
+    // was shown. The owner's own message is the route: the reply goes
+    // back at once, and nothing is asked on the pane's station.
+    a.call(
+        "msg.send",
+        json!({"to": "sink@bravo", "body": "which branch has the heron fix?"}),
+    );
+    let asked = wait_for("the owner's message at bravo", 15, || {
+        let inbox = b
+            .call_as_pane(&sink, "msg.inbox", json!({"all": true}))
+            .ok()?;
+        inbox
+            .as_array()?
+            .iter()
+            .find(|m| m["from"] == json!("you@alpha"))
+            .cloned()
+    });
+    b.call_as_pane(
+        &sink,
+        "msg.reply",
+        json!({"id": asked["id"], "body": "the heron fix is on main"}),
+    )
+    .expect("a reply to the owner is sent without asking");
+    assert!(b
+        .call("approval.list", json!({"all": true}))
+        .as_array()
+        .unwrap()
+        .is_empty());
+    wait_for("the reply in the owner's inbox on alpha", 15, || {
+        let inbox = a.call("msg.inbox", json!({"all": true}));
+        inbox
+            .as_array()?
+            .iter()
+            .any(|m| m["body"] == json!("the heron fix is on main"))
+            .then_some(())
+    });
 
     // History recorded on bravo is found from alpha, scrubbed, and labelled.
     let secret = "ghp_PLANTEDplantedPLANTEDplanted012345";

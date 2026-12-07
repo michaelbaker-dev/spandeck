@@ -1318,7 +1318,9 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
             }
         },
         Cmd::Send { to, body, kind } => {
+            let slow = SlowSend::watch();
             let v = c.call("msg.send", json!({"to": to, "body": body, "kind": kind}))?;
+            drop(slow);
             show(j, &v, |v| {
                 format!(
                     "{} ({})",
@@ -1354,6 +1356,7 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
             });
         }
         Cmd::Reply { id, body } => {
+            let _slow = SlowSend::watch();
             c.call("msg.reply", json!({"id": id, "body": body}))?;
         }
         Cmd::Ack { id } => {
@@ -2569,5 +2572,34 @@ fn fix_with_sudo() -> anyhow::Result<()> {
         }
         Ok(_) => anyhow::bail!("the profile was not installed"),
         Err(e) => anyhow::bail!("could not run sudo: {e}"),
+    }
+}
+
+/// A pane's message that has no answer after three seconds is most often
+/// one that waits for the owner: said once, on stderr, so that whoever
+/// ran the command is not left with a command that only hangs.
+struct SlowSend(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl SlowSend {
+    fn watch() -> SlowSend {
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        if std::env::var_os("SPANDECK_PANE").is_some() {
+            let seen = done.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                if !seen.load(std::sync::atomic::Ordering::SeqCst) {
+                    eprintln!(
+                        "still waiting: a pane's first message to another station waits for the owner to allow it (in the Control Deck, or with `spandeck approve`). This command returns when the owner has answered."
+                    );
+                }
+            });
+        }
+        SlowSend(done)
+    }
+}
+
+impl Drop for SlowSend {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 }
