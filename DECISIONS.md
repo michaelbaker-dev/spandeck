@@ -2228,6 +2228,13 @@ The second step of the same design. The setting is the one above: a company lapt
   is silent and shows a bar with a button to this machine's deck at Links. The password is still
   asked only there. The Links panel builds its rows again only when a link has changed, so a
   password box keeps the caret.
+- **That page carries on through the station it is open on (7 Dec 2026, the owner: "This is my
+  laptop. I'm running local").** A far deck asks the far station for everything, this machine's
+  own panes included, so with the link down they could not be typed in. The link's port also
+  names this station, and where the two are one fleet the page takes it as a station to carry on
+  through, at `localhost` and its deck's port ("carrying on through another station": the same
+  countdown, the same way back). For this a member at a link's port has `http://localhost:<port>`
+  as a deck origin beside `http://127.0.0.1:<port>`. Not one fleet: only the bar above.
 
 ## A fleet over SSH: a linked station is a member like any other (2 Dec 2026, the owner's request, issue #2)
 

@@ -42,7 +42,20 @@ export function initFailover(env) {
   addEventListener('keydown', key, true);
   addEventListener('input', key, true);
 
+  // This page is a far station's deck, open over a link on the machine
+  // that has the link (`spandeck link`), and the link's port said which
+  // station this machine is and where its own deck listens: that station
+  // is reached here, whatever the fleet knows of its address. Never kept.
+  let near = null;
+  function nearIs(station, port) {
+    if (SECURE || !LOCAL || !station || station === F.home) return;
+    const url = `ws://${location.hostname}:${port}`;
+    if (near?.station === station && near.url === url) return;
+    near = { station, url };
+    F.measuredAt = 0;
+  }
   const cands = () => R.candidates(F.roster, { secure: SECURE, host: location.host, home: F.home })
+    .map(c => (near && c.station === near.station && !c.isHome && c.caps.includes('deck_via') ? { ...c, url: near.url, cannot: undefined } : c))
     .map(c => (F.refusedBy.has(c.station) ? { ...c, url: undefined, cannot: 'did not accept this browser' } : c));
   // The station this page is working through now, by name.
   const through = () => (api.target ? api.target.station : F.home || api.station);
@@ -389,5 +402,5 @@ export function initFailover(env) {
     });
   }
 
-  return { F, keep, drawBar, calm, viaBar, boot, none, noneScreen, shell, shellBar, secureBar, httpsDialog, can, through, measureNow, unsave };
+  return { F, nearIs, keep, drawBar, calm, viaBar, boot, none, noneScreen, shell, shellBar, secureBar, httpsDialog, can, through, measureNow, unsave };
 }

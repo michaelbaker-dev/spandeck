@@ -4999,6 +4999,10 @@ function viaLinkTick(level) {
     const name = r.status === 503 ? (r.headers.get('x-spandeck-link') || '') : '', state = r.headers.get('x-spandeck-link-state') || '';
     const port = Number(r.headers.get('x-spandeck-link-deck'));
     if (!name || !Number.isInteger(port) || port < 1 || port > 65535) { viaLinkBar.hidden = true; viaLinkKey = ''; return; }
+    // This machine's own station is one the page can carry on through.
+    let here = '';
+    try { here = decodeURIComponent(r.headers.get('x-spandeck-link-station') || ''); } catch (e) { /* not said */ }
+    if (here) fo.nearIs(here, port);
     const key = [name, state, port].join(' ');
     if (key !== viaLinkKey) {
       viaLinkKey = key;

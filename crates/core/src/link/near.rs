@@ -83,6 +83,8 @@ pub struct Near {
     /// This station's own deck, where a link is signed in: said by the
     /// local port while the link is down.
     deck_port: u16,
+    /// This station's name, said with it.
+    here: String,
     status: Mutex<Status>,
     conn: Mutex<Option<Conn>>,
     /// Told when the owner holds or lets go of the link, or says "now".
@@ -569,6 +571,7 @@ impl Daemon {
                 cmd: cfg.cmd.clone(),
                 port,
                 deck_port: self.cfg.web_port,
+                here: self.cfg.station.clone(),
                 status: Mutex::new(Status {
                     state: if trouble.is_some() {
                         NOT_STARTED
@@ -838,13 +841,22 @@ async fn answer_down(mut tcp: tokio::net::TcpStream, link: &Near) {
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || "-_.".contains(*c))
         .collect();
+    // This station's name may be any text: as in an address.
+    let here: String = link
+        .here
+        .bytes()
+        .map(|b| match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect();
     let state = match s.state {
         HELD => "held",
         NEEDS_YOU => "needs-you",
         _ => "down",
     };
     let answer = format!(
-        "HTTP/1.1 503 Service Unavailable\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: {}\r\ncache-control: no-store\r\nx-content-type-options: nosniff\r\nx-spandeck-link: {name}\r\nx-spandeck-link-state: {state}\r\nx-spandeck-link-deck: {}\r\nretry-after: 3\r\nrefresh: 3\r\nconnection: close\r\n\r\n{body}",
+        "HTTP/1.1 503 Service Unavailable\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: {}\r\ncache-control: no-store\r\nx-content-type-options: nosniff\r\nx-spandeck-link: {name}\r\nx-spandeck-link-state: {state}\r\nx-spandeck-link-deck: {}\r\nx-spandeck-link-station: {here}\r\nretry-after: 3\r\nrefresh: 3\r\nconnection: close\r\n\r\n{body}",
         body.len(),
         link.deck_port
     );

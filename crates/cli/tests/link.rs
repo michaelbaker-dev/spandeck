@@ -804,6 +804,39 @@ fn a_far_deck_whose_link_went_leads_to_the_deck_that_has_the_link() {
     );
 }
 
+/// The owner, the same day: "This is my laptop. I'm running local", and
+/// the laptop's own pane said typing was off, because the page was the
+/// far station's and asked it for everything. With the two in one fleet,
+/// the page carries on through the station of the machine it is open on,
+/// which the link's port names, and that station's pane is typed in.
+#[test]
+#[ignore = "merge tier: a browser"]
+fn a_far_deck_whose_link_went_carries_on_through_the_station_it_is_open_on() {
+    let l = joined();
+    let pane = l.near.fake(
+        json!({"steps": [{"say": "printed on the near side"}, {"work": 600_000}]}),
+        json!({"name": "local"}),
+    );
+    l.near.wait_text(&pane, "printed on the near side");
+    let (url, _, _) = l.open();
+    let page = Page::open_address(&url, 1400, 900);
+    page.wait(
+        "the near station in the far deck",
+        "[...document.querySelectorAll('.station, [data-station]')].some(e => e.textContent.includes('near'))",
+    );
+    assert!(l.cli(&["down", "devbox"]).0);
+    page.wait(
+        "the page to work through the near station",
+        "document.querySelector('.via-bar')?.textContent.includes('working through near')",
+    );
+    page.goto(&format!("#/s/near/p/{pane}"));
+    page.terminal_face();
+    page.wait(
+        "the near pane, live",
+        "document.querySelector('.pane .xterm-rows')?.textContent.includes('printed on the near side') && !document.querySelector('.pane')?.textContent.includes('typing is off')",
+    );
+}
+
 /// A stand-in for `ssh` on a server that takes passwords only. With
 /// `BatchMode` it is refused, as OpenSSH is; without, it asks for the
 /// password through ssh's own askpass helper and takes one only. A

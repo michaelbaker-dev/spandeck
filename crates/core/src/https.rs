@@ -409,6 +409,11 @@ pub fn deck_origins(addr: &str, https: &Value, tailscale_name: Option<&str>) -> 
             .trim_matches(['[', ']'])
             .parse::<std::net::IpAddr>()
             .is_ok_and(|ip| ip.is_loopback());
+    // A link's port on this machine is opened in a browser as `localhost`
+    // (`spandeck link open`): the same place.
+    if let Some(port) = addr.strip_prefix("127.0.0.1:") {
+        out.push(format!("http://localhost:{port}"));
+    }
     if let (Some(name), Some(port)) = (https["name"].as_str(), https["port"].as_u64()) {
         if tailscale_name == Some(name) || (local && name == "localhost") {
             out.push(format!("https://{name}:{port}"));
@@ -1045,11 +1050,16 @@ mod tests {
             deck_origins("100.64.0.2:7391", &https, None),
             ["http://100.64.0.2:7391"]
         );
-        // Stations on one machine (the tests): `localhost`, and only there.
+        // Stations on one machine (the tests, and a link's port, which a
+        // browser opens as `localhost`): `localhost`, and only there.
         let local = brief(&json!({"https": {"name": "localhost", "port": 9001}}));
         assert_eq!(
             deck_origins("127.0.0.1:9000", &local, None),
-            ["http://127.0.0.1:9000", "https://localhost:9001"]
+            [
+                "http://127.0.0.1:9000",
+                "http://localhost:9000",
+                "https://localhost:9001"
+            ]
         );
         assert_eq!(
             deck_origins("100.64.0.2:7391", &local, None),
