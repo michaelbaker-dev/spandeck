@@ -1301,7 +1301,7 @@ fn opencode_output(part: &Value) -> String {
 
 /// A row of OpenCode's `session_message`, as the archive keeps it
 /// (stores.rs): `{type, id, seq, ts, data}`, `data` being OpenCode's own.
-/// Seen on 2.3.0.
+/// Seen on 2.3.0 and 2.4.5.
 fn opencode_line(line: u64, raw: &str) -> Parsed {
     let mut out = Parsed::default();
     let Ok(v) = serde_json::from_str::<Value>(raw) else {
@@ -1384,6 +1384,45 @@ fn opencode_line(line: u64, raw: &str) -> Parsed {
                 }
             }
             other => out.unknown = Some(kind_name("idle:", other)),
+        },
+        // The owner chose another model (2.4.5): a line of the conversation.
+        "model-switched" => {
+            let name = |m: &Value| {
+                let id = m["id"].as_str().unwrap_or("").trim();
+                match m["providerID"].as_str().map(str::trim) {
+                    Some(p) if !p.is_empty() && !id.is_empty() => format!("{p}/{id}"),
+                    _ => id.to_string(),
+                }
+            };
+            let to = name(&data["model"]);
+            if !to.is_empty() {
+                let said = match name(&data["previous"]) {
+                    was if was.is_empty() => format!("Model: {to}"),
+                    was => format!("Model: {to} (was {was})"),
+                };
+                let mut item = Item::notice(line, 0, "info", ts).with_text(&one_line(&said, 300));
+                item.level = Some("info".into());
+                out.items.push(item);
+            }
+        }
+        // What the program tells its model by itself (the date): nothing
+        // the owner or the agent said.
+        "system" => {}
+        // What the program puts into the conversation by itself (2.4.5).
+        // A sub-agent's result coming back: the same notice as any
+        // agent's task that ended, named as the agent named it.
+        "synthetic" => match data["metadata"]["source"].as_str().unwrap_or("") {
+            "subagent" => {
+                let said = data["text"].as_str().unwrap_or("");
+                let named = said
+                    .split_once("description=\"")
+                    .and_then(|(_, rest)| rest.split_once('"'))
+                    .map_or("", |(name, _)| name);
+                let mut item = Item::notice(line, 0, "task", ts).with_text(&one_line(named, 300));
+                item.level = data["metadata"]["state"].as_str().map(|s| one_line(s, 40));
+                out.items.push(item);
+            }
+            other => out.unknown = Some(kind_name("synthetic:", other)),
         },
         other => out.unknown = Some(kind_name("", other)),
     }
@@ -3170,6 +3209,162 @@ mod tests {
         assert!(!serde_json::to_string(&more)
             .unwrap()
             .contains("count quickly"));
+    }
+
+    /// The owner's report of 7 Dec 2026: "Im not seeing the normal chat
+    /// like I do on claude and antigravity with opencode": what they said
+    /// and "Turn ended", none of the replies, "2 records not shown".
+    /// OpenCode 2.4.5 keeps a reply's parts in `session_part`, and has a
+    /// row for a change of model and one for what it tells its model.
+    /// Lines kept before this was read get their parts when the archive
+    /// is next opened. Made-up words.
+    #[test]
+    fn an_opencode_reply_is_read_where_a_later_version_keeps_its_parts() {
+        use crate::stores::tests::{opencode_db, opencode_say};
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("opencode.db");
+        let conn = opencode_db(&db);
+        conn.execute_batch(
+            "CREATE TABLE session_part (message_id text NOT NULL, session_id text NOT NULL, ordinal integer NOT NULL,
+                type text NOT NULL, call_id text, time_created integer NOT NULL, time_updated integer NOT NULL,
+                data text NOT NULL, PRIMARY KEY(message_id, ordinal));",
+        )
+        .unwrap();
+        let say = |seq, ty, ts, data| opencode_say(&conn, "ses_p", seq, ty, ts, data);
+        let part = |seq: i64, ordinal: i64, data: Value| {
+            conn.execute(
+                "INSERT INTO session_part VALUES(?1,'ses_p',?2,?3,NULL,0,0,?4)",
+                rusqlite::params![
+                    format!("msg_ses_p_{seq}"),
+                    ordinal,
+                    data["type"].as_str().unwrap(),
+                    data.to_string()
+                ],
+            )
+            .unwrap();
+        };
+        say(
+            1,
+            "model-switched",
+            900,
+            json!({"model": {"id": "heron-2", "providerID": "marsh"},
+            "previous": {"id": "wren-1", "providerID": "fen"}}),
+        );
+        say(
+            2,
+            "system",
+            950,
+            json!({"text": "Today's date is now: a day", "metadata": {"notice": "instructions"}}),
+        );
+        say(
+            3,
+            "user",
+            1000,
+            json!({"text": "count the reeds", "time": {"created": 1000}}),
+        );
+        say(
+            4,
+            "assistant",
+            1100,
+            json!({"content": [], "time": {"created": 1100, "completed": 2700}}),
+        );
+        say(5, "idle", 3000, json!({"outcome": "succeeded"}));
+        say(
+            6,
+            "synthetic",
+            3100,
+            json!({"metadata": {"source": "subagent", "childID": "ses_c", "state": "completed"},
+            "text": "<background-result kind=\"subagent\" sessionID=\"ses_c\" state=\"completed\" description=\"Count the rushes\">\nNine.\n</background-result>"}),
+        );
+        let kept = dir.path().join("archive.db");
+        {
+            // As it was kept before the parts were read.
+            let a = Archive::open(&kept).unwrap();
+            a.follow("ses_p", "opencode", db.to_str().unwrap(), None, Some("p1"));
+            let page = a.conversation("ses_p", Range::Tail, 200).unwrap();
+            assert_eq!(
+                kinds(&page.items),
+                vec!["info", "user", "turn_ended", "task"]
+            );
+            assert_eq!(
+                (
+                    page.items[3].text.as_deref(),
+                    page.items[3].level.as_deref()
+                ),
+                (Some("Count the rushes"), Some("completed"))
+            );
+            assert_eq!(
+                page.items[0].text.as_deref(),
+                Some("Model: marsh/heron-2 (was fen/wren-1)")
+            );
+            assert!(
+                page.not_understood_kinds.is_empty(),
+                "{:?}",
+                page.not_understood_kinds
+            );
+        }
+        part(
+            4,
+            0,
+            json!({"type": "reasoning", "text": "look first", "time": {"created": 1100, "completed": 1400}}),
+        );
+        part(
+            4,
+            1,
+            json!({"type": "tool", "id": "call_1", "name": "shell",
+            "state": {"status": "completed", "input": {"command": "wc -l reeds.txt"},
+                      "content": [{"type": "text", "text": "41 reeds.txt"}], "metadata": {"exit": 0}}}),
+        );
+        part(
+            4,
+            2,
+            json!({"type": "text", "text": "There are **41** reeds."}),
+        );
+        let a = Archive::open(&kept).unwrap();
+        let page = a.conversation("ses_p", Range::Tail, 200).unwrap();
+        assert_eq!(
+            kinds(&page.items),
+            vec![
+                "info",
+                "user",
+                "thinking",
+                "tool",
+                "text",
+                "turn_ended",
+                "task"
+            ],
+            "{:#?}",
+            page.items
+        );
+        let d = a
+            .conversation_detail("ses_p", &page.items[3].id, 0)
+            .unwrap();
+        assert_eq!(d["output"]["text"], json!("41 reeds.txt"));
+        // A reply made from now on is read with its parts as it settles.
+        say(
+            7,
+            "user",
+            5000,
+            json!({"text": "and the rushes", "time": {"created": 5000}}),
+        );
+        say(
+            8,
+            "assistant",
+            5100,
+            json!({"content": [], "time": {"created": 5100, "completed": 5200}}),
+        );
+        part(8, 0, json!({"type": "text", "text": "Nine rushes."}));
+        a.stores_seen.lock().unwrap().clear();
+        let more = a
+            .conversation("ses_p", Range::After(page.cursor), 200)
+            .unwrap();
+        assert_eq!(
+            more.items
+                .iter()
+                .map(|i| i.text.as_deref())
+                .collect::<Vec<_>>(),
+            vec![Some("and the rushes"), Some("Nine rushes.")]
+        );
     }
 
     /// The same report, for OpenCode ("Shouldn't chat be the same code base

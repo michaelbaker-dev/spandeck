@@ -15,7 +15,14 @@
 //!   taken only once it is settled: it is complete, or a later row exists.
 //!   Each settled row becomes one line of the archive, in `seq` order: the
 //!   archive's own shape (`mirror_line`), with OpenCode's `data` untouched
-//!   inside it.
+//!   inside it. From 2.4.5 (seen 7 Dec 2026) an assistant row's `content`
+//!   is an empty list and its parts are rows of `session_part`
+//!   (`message_id`, `ordinal`, `data`: the same part objects). They are
+//!   put back into `content`, so a line of the archive has one shape
+//!   whichever version wrote it. Two more types are seen there:
+//!   `model-switched` (`model`, `previous`) and `system` (a notice the
+//!   program gives its model, such as the date), and `synthetic`
+//!   (`metadata.source` `subagent`: a sub-agent's result, come back).
 //! - **Antigravity** (`agy` 1.5.9) writes a transcript for each
 //!   conversation as JSON lines:
 //!   `~/.gemini/antigravity-cli/brain/<conversation id>/.system_generated/logs/transcript_full.jsonl`
@@ -307,6 +314,46 @@ fn settled(data: &Value) -> bool {
     done && !running
 }
 
+/// An assistant message's parts where 2.4.5 keeps them: the rows of
+/// `session_part`, in order. `None` on a database without that table, or
+/// for a message with no part there.
+fn parts_of(conn: &Connection, message: &str) -> Option<Vec<Value>> {
+    let mut stmt = conn
+        .prepare("SELECT data FROM session_part WHERE message_id=?1 ORDER BY ordinal")
+        .ok()?;
+    let parts: Vec<Value> = stmt
+        .query_map([message], |r| r.get::<_, String>(0))
+        .ok()?
+        .filter_map(Result::ok)
+        .filter_map(|d| serde_json::from_str(&d).ok())
+        .collect();
+    (!parts.is_empty()).then_some(parts)
+}
+
+/// A row's `data` with its parts in `content`, wherever the program that
+/// wrote it keeps them.
+fn whole(conn: &Connection, id: &str, ty: &str, mut data: Value) -> Value {
+    let empty = data["content"].as_array().is_none_or(|c| c.is_empty());
+    if ty == "assistant" && empty && data.is_object() {
+        if let Some(parts) = parts_of(conn, id) {
+            data["content"] = Value::Array(parts);
+        }
+    }
+    data
+}
+
+/// A line the archive kept of an assistant message before it read
+/// `session_part`, with the parts it lacks; `None` when it lacks none.
+pub fn opencode_mended(db: &Path, line: &str) -> Option<String> {
+    let mut v: Value = serde_json::from_str(line).ok()?;
+    if v["type"] != json!("assistant") || !v["data"]["content"].as_array()?.is_empty() {
+        return None;
+    }
+    let parts = parts_of(&read_only(db)?, v["id"].as_str()?)?;
+    v["data"]["content"] = Value::Array(parts);
+    Some(v.to_string())
+}
+
 /// One settled row as a line of the archive.
 fn mirror_line(id: &str, ty: &str, seq: i64, ts: i64, data: Value, extra: Value) -> String {
     let mut line = json!({"type": ty, "id": id, "seq": seq, "ts": ts.max(0), "data": data});
@@ -356,6 +403,7 @@ pub fn opencode_messages(
             break;
         };
         let data: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
+        let data = whole(&conn, &id, &ty, data);
         if ty == "assistant" && seq >= last && !settled(&data) {
             break;
         }
@@ -423,6 +471,7 @@ pub fn opencode_tail(db: &Path, session: &str, max: usize) -> Vec<String> {
         .into_iter()
         .map(|(id, ty, seq, ts, data)| {
             let data = serde_json::from_str(&data).unwrap_or(Value::Null);
+            let data = whole(&conn, &id, &ty, data);
             mirror_line(&id, &ty, seq, ts, data, json!({}))
         })
         .collect();

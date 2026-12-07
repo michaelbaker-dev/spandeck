@@ -83,6 +83,60 @@ pub struct Hit {
     pub excerpt: String,
 }
 
+/// Lines kept of OpenCode's replies before `session_part` was read
+/// (OpenCode 2.4.5; the owner's report of 7 Dec 2026: a chat with what
+/// they said and none of the replies) get the parts they lack, and are
+/// indexed for search as they would have been. A line keeps its number.
+fn mend_opencode(conn: &Connection) {
+    let lacking: Vec<(String, i64, String, String, Option<String>)> = {
+        let Ok(mut stmt) = conn.prepare(
+            r#"SELECT r.session, r.line, r.raw, s.path, s.commit_sha FROM raw r
+               JOIN sessions s ON s.id=r.session
+               WHERE s.agent='opencode' AND r.raw LIKE '%"content":[]%'"#,
+        ) else {
+            return;
+        };
+        stmt.query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })
+        .map(|rows| rows.filter_map(Result::ok).collect())
+        .unwrap_or_default()
+    };
+    for (session, line, raw, path, commit) in lacking {
+        let Some(mended) = stores::opencode_mended(Path::new(&path), &raw) else {
+            continue;
+        };
+        let _ = conn.execute(
+            "UPDATE raw SET raw=?3 WHERE session=?1 AND line=?2",
+            params![session, line, mended],
+        );
+        for e in normalize::normalize("opencode", &mended) {
+            let mut text = scrub(&e.text);
+            if text.len() > INDEX_CAP {
+                let mut cut = INDEX_CAP;
+                while !text.is_char_boundary(cut) {
+                    cut -= 1;
+                }
+                text.truncate(cut);
+            }
+            let _ = conn.execute(
+                "INSERT INTO entries(session,line,ts,role,kind,text,tool,files,commit_sha) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                params![
+                    session,
+                    line,
+                    e.ts,
+                    e.role,
+                    e.kind,
+                    text,
+                    e.tool,
+                    serde_json::to_string(&e.files).unwrap_or_else(|_| "[]".into()),
+                    commit
+                ],
+            );
+        }
+    }
+}
+
 impl Archive {
     pub fn open(path: &Path) -> anyhow::Result<Archive> {
         if let Some(dir) = path.parent() {
@@ -122,6 +176,7 @@ impl Archive {
             "#,
         )?;
         conn.execute_batch(usage::SCHEMA)?;
+        mend_opencode(&conn);
         Ok(Archive {
             conn: Mutex::new(conn),
             found: Mutex::new(vec![]),
