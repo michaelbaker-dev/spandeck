@@ -1022,10 +1022,15 @@ impl Daemon {
         if role.effort.is_some() {
             d.effort = role.effort;
         }
-        // A word Codex has no flag for is not passed on (setup.rs).
-        let codex_knows = |m: &str| matches!(m, "auto" | "never" | "on-request");
+        // A word Codex or OpenCode has no flag for is not passed on
+        // (setup.rs).
+        let knows = |m: &str| match agent {
+            AgentKind::Codex => matches!(m, "auto" | "never" | "on-request"),
+            AgentKind::OpenCode => m == "auto",
+            _ => true,
+        };
         if let Some(mode) = role.permission_mode {
-            if agent != AgentKind::Codex || codex_knows(&mode) {
+            if knows(&mode) {
                 d.permission_mode = Some(mode);
             }
         }

@@ -1883,6 +1883,14 @@ instruction to build what the report recommended.
   permission mode `auto`) is not held for the owner by the station's hook. The permission
   mode set for an agent reaches Codex as it reaches Claude Code and Antigravity, and is
   chosen in Agent setup.
+- **Auto is a choice by name for every program (7 Dec 2026, the owner: "I dont see Auto
+  as an option in claude… I want to set this globally for any time I start an agent").**
+  Agent setup names the modes each program's own `--help` lists (Claude Code: manual,
+  acceptEdits, auto, plan; Antigravity: accept-edits, auto, plan), and another word can
+  still be typed. OpenCode has a row: its one flag, `--auto`, which does whatever its own
+  configuration does not deny, with nothing reviewing a step, and the page says so. Any
+  other word for OpenCode is refused, as for Codex. Nothing is written into a program's
+  own settings: the mode is passed when spandeck starts a pane.
 
 ## Roles for agents (18 Nov 2026, the owner's request)
 

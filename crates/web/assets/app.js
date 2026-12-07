@@ -1847,15 +1847,26 @@ function agentsPanel() {
 // which passes it when a pane starts). Codex's three are the ones the
 // station takes for it (`validate`), with what each means (`launch_args`).
 // Claude Code and Antigravity are passed the word as it is
-// (`--permission-mode`, `--mode`) and nothing in spandeck lists their
-// modes: none is made up here, the owner types the program's own word.
+// (`--permission-mode`, `--mode`): the modes named here are the ones
+// their `--help` lists (Claude Code 2.1.329, `agy` 1.5.9), and another
+// word can still be typed as the program spells it. OpenCode has one
+// flag (`--auto`, 2.4.5), so one choice beside its own setting.
 const PERMISSION = {
   codex: { choices: [
     ['on-request', 'Ask me', 'Codex asks you before a step that needs your say.'],
     ['auto', 'Review for itself', 'Codex\'s own reviewer decides what it would otherwise ask you, inside its sandbox for the folder. You are not asked.'],
     ['never', 'Never ask', 'Codex never asks you: a step that fails or is not allowed goes back to the model, which carries on by itself.']] },
-  claude: { flag: '--permission-mode' },
-  antigravity: { flag: '--mode' },
+  claude: { flag: '--permission-mode', named: [
+    ['manual', 'Ask me', 'Claude Code asks you before a step that needs your say.'],
+    ['acceptEdits', 'Accept edits', 'Claude Code changes files without asking, and asks you before other steps that need your say.'],
+    ['auto', 'Auto', 'Claude Code\'s own reviewer decides what it would otherwise ask you. You are not asked, unless it sends a step back to you.'],
+    ['plan', 'Plan only', 'Claude Code reads and plans, and changes nothing until you approve the plan.']] },
+  antigravity: { flag: '--mode', named: [
+    ['accept-edits', 'Accept edits', 'Antigravity changes files without asking, and asks you before other steps that need your say.'],
+    ['auto', 'Auto', 'Antigravity decides for itself what it would otherwise ask you.'],
+    ['plan', 'Plan only', 'Antigravity reads and plans, and changes nothing until you approve the plan.']] },
+  opencode: { choices: [
+    ['auto', 'Approve what is not denied', 'OpenCode does every step its own configuration does not deny, without asking you. Nothing reviews a step: it is not what Claude Code and Codex call auto.']] },
 };
 // What the station takes as a setting's value (setup.rs, `validate`).
 const SETTING_WORD = /^[A-Za-z0-9._[\]-]+$/;
@@ -1906,16 +1917,30 @@ async function setupPanel() {
       }
       const box = h('input', { 'aria-label': `${a.name} permission mode, as ${a.name} spells it`, placeholder: `a mode, as ${a.name} spells it`, value: now(), autocapitalize: 'off', spellcheck: false,
         oninput: (e) => { put(e.target.value.trim()); tell(); } });
-      const pick = h('select', { 'aria-label': `${a.name} permission mode`, onchange: (e) => { if (e.target.value) permTyped.add(a.agent); else { permTyped.delete(a.agent); box.value = ''; put(''); } tell(); } },
-        [['', NOT_SET], ['typed', 'A mode I type']].map(([v, l]) => h('option', { value: v, selected: (v === 'typed') === (!!now() || permTyped.has(a.agent)) }, l)));
+      // (The modes named for the program, then a word typed. The option's
+      // value for a named mode is `=` and its word, which no word typed is.)
+      const named = known.named || [], isNamed = () => !permTyped.has(a.agent) && named.some(c => c[0] === now());
+      const chosen = () => isNamed() ? '=' + now() : (now() || permTyped.has(a.agent)) ? 'typed' : '';
+      const pick = h('select', { 'aria-label': `${a.name} permission mode`, onchange: (e) => {
+        const v = e.target.value;
+        if (v === 'typed') { permTyped.add(a.agent); box.value = now(); }
+        else { permTyped.delete(a.agent); box.value = ''; put(v.slice(1)); }
+        tell(); } },
+        [['', NOT_SET], ...named.map(c => ['=' + c[0], c[1]]), ['typed', 'A mode I type']].map(([v, l]) => h('option', { value: v, selected: v === chosen() }, l)));
       const tell = () => {
         const typed = pick.value === 'typed', bad = typed && now() && !SETTING_WORD.test(now());
+        const mode = !typed && named.find(c => '=' + c[0] === pick.value);
+        if (mode) {
+          box.hidden = true; box.setAttribute('aria-invalid', 'false'); says.className = 'perm-says';
+          says.replaceChildren(h('span', { class: 'on' }, h('b', {}, mode[1] + ': '), `${mode[2]} Passed to ${a.name} as "${known.flag} ${mode[0]}" when a pane starts.`));
+          return;
+        }
         box.hidden = !typed;
         box.setAttribute('aria-invalid', String(!!bad));
         says.className = 'perm-says' + (bad ? ' warn-text' : '');
         says.textContent = bad ? 'Letters, digits and - _ . [ ] only: the station refuses anything else.'
           : !typed ? `spandeck passes nothing: ${a.name} uses its own setting.`
-            : `Passed to ${a.name} as "${known.flag} ${now() || '…'}" when a pane starts. spandeck does not know ${a.name}'s list of modes: type one exactly as ${a.name} names it. A word it does not know may stop it from starting.`;
+            : `Passed to ${a.name} as "${known.flag} ${now() || '…'}" when a pane starts. Type a mode exactly as ${a.name} names it: a word it does not know may stop it from starting.`;
       };
       tell();
       return h('div', { class: 'perm-row', dataset: { agent: a.agent } }, h('label', { class: 'field' }, h('span', {}, a.name), pick), box, says);

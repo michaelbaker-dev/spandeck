@@ -126,10 +126,21 @@ impl AgentSetup {
                     "defaults are per agent (claude, codex, antigravity, opencode), not {agent:?}"
                 ));
             }
-            // OpenCode takes a model here and nothing else: the model its
-            // new panes start with, `<provider>/<model>` (localmodels.rs).
-            if agent == "opencode" && (d.effort.is_some() || d.permission_mode.is_some()) {
-                return Err("for opencode, only the model is set here".to_string());
+            // OpenCode takes a model here, the model its new panes start
+            // with, `<provider>/<model>` (localmodels.rs), and one
+            // permission mode, the only one it has a flag for.
+            if agent == "opencode" && d.effort.is_some() {
+                return Err(
+                    "for opencode, the model and the permission mode are set here, no effort"
+                        .to_string(),
+                );
+            }
+            if let ("opencode", Some(m)) = (agent.as_str(), d.permission_mode.as_deref()) {
+                if m != "auto" {
+                    return Err(format!(
+                        "opencode: the permission mode is auto or not set, not {m:?}"
+                    ));
+                }
             }
             for v in [&d.model, &d.effort, &d.permission_mode]
                 .into_iter()
@@ -258,6 +269,13 @@ impl AgentSetup {
                         _ => {}
                     }
                 }
+            }
+            // `opencode --help` 2.4.5: "--auto  Auto-approve permissions
+            // that are not explicitly denied". No reviewer decides: what
+            // its own configuration does not deny is done. Its model is
+            // given where the pane starts (localmodels.rs).
+            AgentKind::OpenCode if d.permission_mode.as_deref() == Some("auto") => {
+                args.push("--auto".to_string());
             }
             _ => {}
         }
@@ -835,6 +853,44 @@ mod tests {
         // Nothing set: Codex starts as its own settings say.
         assert!(AgentSetup::default()
             .launch_args(AgentKind::Codex)
+            .is_empty());
+    }
+
+    /// The owner's word of 7 Dec 2026: "I want to set this globally for
+    /// any time I start an agent", OpenCode among them. Each program is
+    /// given its own flag for the mode in which it does not ask.
+    #[test]
+    fn auto_reaches_every_program_as_its_own_flag() {
+        let auto = |agent: &str| {
+            let mut s = AgentSetup::default();
+            s.defaults.insert(
+                agent.into(),
+                AgentDefaults {
+                    permission_mode: Some("auto".into()),
+                    ..Default::default()
+                },
+            );
+            assert!(s.validate().is_ok(), "{agent}");
+            s
+        };
+        assert_eq!(
+            auto("claude").launch_args(AgentKind::Claude),
+            ["--permission-mode", "auto"]
+        );
+        assert_eq!(
+            auto("antigravity").launch_args(AgentKind::Antigravity),
+            ["--mode", "auto"]
+        );
+        assert_eq!(
+            auto("opencode").launch_args(AgentKind::OpenCode),
+            ["--auto"]
+        );
+        // OpenCode has no flag for another word: refused, not dropped.
+        let mut odd = auto("opencode");
+        odd.defaults.get_mut("opencode").unwrap().permission_mode = Some("plan".into());
+        assert!(odd.validate().is_err());
+        assert!(AgentSetup::default()
+            .launch_args(AgentKind::OpenCode)
             .is_empty());
     }
 }

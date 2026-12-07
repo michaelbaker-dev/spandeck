@@ -375,7 +375,14 @@ fn the_permission_mode_is_chosen_in_agent_setup() {
         page.js(&format!(
             "[...{CLAUDE}.querySelectorAll('option')].map(o => o.textContent)"
         )),
-        json!(["Not set (Claude Code's own setting)", "A mode I type"])
+        json!([
+            "Not set (Claude Code's own setting)",
+            "Ask me",
+            "Accept edits",
+            "Auto",
+            "Plan only",
+            "A mode I type"
+        ])
     );
     page.js(&format!(
         "(() => {{ const row = {CLAUDE}, pick = row.querySelector('select'), box = row.querySelector('input'); \
@@ -395,6 +402,18 @@ fn the_permission_mode_is_chosen_in_agent_setup() {
         "(() => {{ const pick = {CLAUDE}.querySelector('select'); pick.value = ''; pick.dispatchEvent(new Event('change', {{bubbles: true}})); return true; }})()"
     ));
 
+    // Claude Code's Auto is a choice by name (the owner, 7 Dec 2026: "I
+    // dont see Auto as an option in claude"), and says what is passed.
+    page.js(&format!(
+        "(() => {{ const pick = {CLAUDE}.querySelector('select'); pick.value = [...pick.options].find(o => o.textContent === 'Auto').value; pick.dispatchEvent(new Event('change', {{bubbles: true}})); return true; }})()"
+    ));
+    let on = page.js(&format!("{CLAUDE}.querySelector('.perm-says').textContent"));
+    assert!(
+        on.as_str()
+            .unwrap()
+            .ends_with("Passed to Claude Code as \"--permission-mode auto\" when a pane starts."),
+        "{on}"
+    );
     // Codex reviews for itself.
     page.js(&format!(
         "(() => {{ const pick = {CODEX}; pick.value = [...pick.options].find(o => o.textContent === 'Review for itself').value; pick.dispatchEvent(new Event('change', {{bubbles: true}})); return true; }})()"
@@ -419,16 +438,16 @@ fn the_permission_mode_is_chosen_in_agent_setup() {
     );
     assert_eq!(
         saved["setup"]["defaults"]["claude"]["permission_mode"],
-        json!(null)
+        json!("auto")
     );
     // And it is what the screen shows when it is opened again.
     page.reload();
     open(&page);
     assert_eq!(
         page.js(&format!(
-            "[{CODEX}.value, {CODEX}.selectedOptions[0].textContent, {CLAUDE}.querySelector('select').value]"
+            "[{CODEX}.value, {CODEX}.selectedOptions[0].textContent, {CLAUDE}.querySelector('select').selectedOptions[0].textContent]"
         )),
-        json!(["auto", "Review for itself", ""])
+        json!(["auto", "Review for itself", "Auto"])
     );
 }
 
