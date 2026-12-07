@@ -600,6 +600,17 @@ async fn a_link_that_stops_answering_says_so_and_comes_back_by_itself() {
         told.headers()["content-type"].to_str().unwrap(),
         "text/plain; charset=utf-8"
     );
+    // A deck that was open through the link can ask what happened to it,
+    // and where this machine's own deck is.
+    let said = |name: &str| told.headers()[name].to_str().unwrap().to_string();
+    assert_eq!(
+        [
+            said("x-spandeck-link"),
+            said("x-spandeck-link-state"),
+            said("x-spandeck-link-deck")
+        ],
+        ["devbox".to_string(), "held".into(), l.near.port.to_string()]
+    );
     let text = told.text().await.unwrap();
     assert!(
         text.contains("The link to devbox is held closed")
@@ -719,7 +730,13 @@ async fn a_far_side_with_no_station_running_is_started_and_one_with_no_spandeck_
         .await
         .unwrap();
     assert_eq!(told.status().as_u16(), 503);
-    assert!(told.text().await.unwrap().contains("it needs you"));
+    assert_eq!(told.headers()["x-spandeck-link-state"], "needs-you");
+    let text = told.text().await.unwrap();
+    assert!(
+        text.contains("it needs you")
+            && text.contains(&format!("http://127.0.0.1:{}/#links", near.port)),
+        "{text}"
+    );
 }
 
 /// The owner's use, in a real browser: the address `spandeck link open`
@@ -752,6 +769,38 @@ fn a_browser_opens_the_far_deck_through_the_link_and_sees_a_pane() {
     assert_eq!(
         again.js("localStorage.getItem('spandeck.token')"),
         Value::Null
+    );
+}
+
+/// The owner, 7 Dec 2026: the far station's deck was open on the machine
+/// that has the link, the link went, and "there doesn't seem to be a way"
+/// to sign it in again from that page (it is the far station's deck, and
+/// has no Links). It says the link is what is down and leads to this
+/// machine's own deck, at Links.
+#[test]
+#[ignore = "merge tier: a browser"]
+fn a_far_deck_whose_link_went_leads_to_the_deck_that_has_the_link() {
+    let l = linked();
+    let (url, _, _) = l.open();
+    let page = Page::open_address(&url, 1400, 900);
+    page.wait(
+        "the far deck",
+        "!!document.querySelector('.links-btn, .topbar, header')",
+    );
+    assert!(l.cli(&["down", "devbox"]).0);
+    page.wait(
+        "the bar that says the link is what is down",
+        "!!document.querySelector('.via-link-bar:not([hidden]) .via-link-open')",
+    );
+    assert_eq!(
+        page.js("[document.querySelector('.via-link-bar').textContent.includes('reached over the link devbox from this machine'), document.querySelector('.via-link-open').dataset.to]"),
+        json!([true, format!("http://localhost:{}/#links", l.near.port)])
+    );
+    // Open again: the bar is gone with the reason for it.
+    assert!(l.cli(&["up", "devbox"]).0);
+    page.wait(
+        "the bar to go when the link is back",
+        "document.querySelector('.via-link-bar').hidden",
     );
 }
 

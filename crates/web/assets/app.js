@@ -4981,6 +4981,36 @@ const clockOf = (at) => new Date(at).toLocaleTimeString([], { hour: '2-digit', m
 const linkChip = h('span', { class: 'chip link-chip', role: 'status', hidden: true });
 const linkAsOf = h('span', { class: 'chip warn as-of link-as-of', hidden: true });
 const linkBar = h('div', { class: 'link-bar', role: 'alert', hidden: true });
+// A deck reached over a link (`spandeck link`), on the machine that has the
+// link: when its station stops answering, the link itself may be what is
+// down, and it is this machine that signs it in. The local port answers
+// for the link while it is down (headers `x-spandeck-link…`, from this
+// machine's own spandeck, never from the far station), and this bar leads
+// to this machine's own deck, where Links is.
+const viaLinkBar = h('div', { class: 'link-bar via-link-bar', role: 'alert', hidden: true });
+let viaLinkAsked = 0, viaLinkKey = '';
+function viaLinkTick(level) {
+  if (!/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)) return;
+  if (level < 2) { viaLinkBar.hidden = true; viaLinkKey = ''; viaLinkAsked = 0; return; }
+  const now = Date.now();
+  if (now - viaLinkAsked < 3000) return;
+  viaLinkAsked = now;
+  fetch('/api/link-state', { cache: 'no-store' }).then((r) => {
+    const name = r.status === 503 ? (r.headers.get('x-spandeck-link') || '') : '', state = r.headers.get('x-spandeck-link-state') || '';
+    const port = Number(r.headers.get('x-spandeck-link-deck'));
+    if (!name || !Number.isInteger(port) || port < 1 || port > 65535) { viaLinkBar.hidden = true; viaLinkKey = ''; return; }
+    const key = [name, state, port].join(' ');
+    if (key !== viaLinkKey) {
+      viaLinkKey = key;
+      const what = state === 'needs-you' ? 'and the link needs you: a password, or another sign-in of your own ssh.'
+        : state === 'held' ? `and the link is held closed (\`spandeck link up ${name}\` on this machine opens it).`
+          : 'and the link is down. spandeck keeps trying by itself.';
+      viaLinkBar.replaceChildren(h('div', { class: 'grow' }, h('b', {}, `This deck is reached over the link ${name} from this machine, `), what),
+        h('button', { class: 'via-link-open', dataset: { to: `http://${location.hostname}:${port}/#links` }, onclick: () => window.open(`http://${location.hostname}:${port}/#links`, '_blank', 'noopener') }, state === 'needs-you' ? `Sign in to ${name} in this machine's deck` : 'Open this machine\'s deck'));
+    }
+    viaLinkBar.hidden = false;
+  }).catch(() => { viaLinkBar.hidden = true; viaLinkKey = ''; });
+}
 // Carrying on through another station, the secure deck and the saved copy.
 const fo = initFailover({
   api, update, render, hopOpen, hopTo,
@@ -5020,6 +5050,7 @@ function linkTick() {
     linkAsOf.title = `Everything on this page (who needs you, approvals, the inbox, every station's agents) is as it was at ${clockOf(l.asOf)}, when ${me} last answered.`;
   }
   linkBar.hidden = l.level < 3;
+  viaLinkTick(l.level);
   // A page that can carry on through another station offers the ones that
   // answer, and takes the fastest after a few seconds (failover.js).
   if (l.level < 3) fo.calm(linkBar);
@@ -5109,7 +5140,7 @@ function render() {
   if (!layCtx) arranging = null;
   // A view that is already on the page stays attached: replacing it would
   // take the keyboard away from whatever is being typed into.
-  const kids = [linkBar, fo.viaBar(), fo.shellBar(), fo.secureBar(), signInBar(), versionBar(), vaultPromptBox, main].filter(Boolean);
+  const kids = [linkBar, viaLinkBar, fo.viaBar(), fo.shellBar(), fo.secureBar(), signInBar(), versionBar(), vaultPromptBox, main].filter(Boolean);
   if (root.children.length === kids.length + 1 && kids.every((k, i) => root.children[i + 1] === k)) root.replaceChild(topbar(), root.children[0]);
   else root.replaceChildren(topbar(), ...kids);
   const side = document.querySelector('.sidebar');

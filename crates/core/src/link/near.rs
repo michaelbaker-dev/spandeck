@@ -80,6 +80,9 @@ pub struct Near {
     pub name: String,
     pub cmd: Vec<String>,
     pub port: u16,
+    /// This station's own deck, where a link is signed in: said by the
+    /// local port while the link is down.
+    deck_port: u16,
     status: Mutex<Status>,
     conn: Mutex<Option<Conn>>,
     /// Told when the owner holds or lets go of the link, or says "now".
@@ -565,6 +568,7 @@ impl Daemon {
                 name: clean(&cfg.name, 32),
                 cmd: cfg.cmd.clone(),
                 port,
+                deck_port: self.cfg.web_port,
                 status: Mutex::new(Status {
                     state: if trouble.is_some() {
                         NOT_STARTED
@@ -817,17 +821,32 @@ async fn answer_down(mut tcp: tokio::net::TcpStream, link: &Near) {
             link.name, link.name
         ),
         NEEDS_YOU => format!(
-            "{} is not connected since {since}, and it needs you.\n`spandeck link list` on this machine says what to do.\n",
-            link.name
+            "{} is not connected since {since}, and it needs you.\nThis machine's own Control Deck says what to do, under Links: http://127.0.0.1:{}/#links\n(`spandeck link list` on this machine says the same.)\n",
+            link.name, link.deck_port
         ),
         _ => format!(
             "{} is not answering over its link since {since}.\nspandeck keeps trying by itself, and this page asks again every few seconds.\n`spandeck link list` on this machine says more.\n",
             link.name
         ),
     };
+    // For a deck of the far station that was open when the link went: it
+    // can ask (it is the same origin) and say where the link is signed in.
+    // The name is this station's own configuration; kept to what a header
+    // may hold.
+    let name: String = link
+        .name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || "-_.".contains(*c))
+        .collect();
+    let state = match s.state {
+        HELD => "held",
+        NEEDS_YOU => "needs-you",
+        _ => "down",
+    };
     let answer = format!(
-        "HTTP/1.1 503 Service Unavailable\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: {}\r\ncache-control: no-store\r\nx-content-type-options: nosniff\r\nretry-after: 3\r\nrefresh: 3\r\nconnection: close\r\n\r\n{body}",
-        body.len()
+        "HTTP/1.1 503 Service Unavailable\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: {}\r\ncache-control: no-store\r\nx-content-type-options: nosniff\r\nx-spandeck-link: {name}\r\nx-spandeck-link-state: {state}\r\nx-spandeck-link-deck: {}\r\nretry-after: 3\r\nrefresh: 3\r\nconnection: close\r\n\r\n{body}",
+        body.len(),
+        link.deck_port
     );
     let _ = tcp.write_all(answer.as_bytes()).await;
     let _ = tcp.shutdown().await;
