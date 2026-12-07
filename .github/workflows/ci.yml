@@ -16,7 +16,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    # 25, not 15: when a dependency changes, the macOS runner builds
+    # everything again (about 10 minutes) before the tests (about 5), and a
+    # job cancelled at 15 saves no cache, so the next run is as slow.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
