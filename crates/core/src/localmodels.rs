@@ -405,6 +405,56 @@ pub fn opencode_providers(station: &str, own: &Value, others: &[(String, Value)]
     Value::Object(providers)
 }
 
+/// Who loads a pane's starting model before the pane's first prompt.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Load {
+    /// This station, of its own LM Studio.
+    Here(String),
+    /// The station that has it: its name, and the model.
+    There(String, String),
+}
+
+/// Which station has `model` (`<provider>/<id>`, a provider of
+/// `opencode_providers`) in an LM Studio that spandeck loads for, when it
+/// is not loaded there now. `None`: nothing is to be loaded (it is loaded,
+/// it is a linked machine's, or its server fixes its window itself).
+pub fn load_for(
+    station: &str,
+    own: &Value,
+    others: &[(String, Value)],
+    model: &str,
+) -> Option<Load> {
+    let (provider, id) = model.split_once('/')?;
+    let providers = opencode_providers(station, own, others);
+    let entry = providers.get(provider)?;
+    let base = entry["options"]["baseURL"].as_str()?;
+    let at = entry["name"].as_str()?.rsplit_once(" (")?.0;
+    let mine = at == station;
+    let found = match mine {
+        true => own,
+        false => &others.iter().find(|(name, _)| name == at)?.1,
+    };
+    let key = if mine { "url" } else { "fleet_url" };
+    let server = found["servers"]
+        .as_array()?
+        .iter()
+        .find(|s| s[key].as_str() == Some(base))?;
+    if server["fitted"] != json!(true) {
+        return None;
+    }
+    let m = server["models"]
+        .as_array()?
+        .iter()
+        .find(|m| m["id"].as_str() == Some(id))?;
+    if m["loaded"] == json!(true) || m["elsewhere"] == json!(true) {
+        return None;
+    }
+    Some(match mine {
+        true => Load::Here(id.to_string()),
+        false => Load::There(at.to_string(), id.to_string()),
+    })
+}
+
 /// `base` with one path under it, whatever slash it ends with.
 fn under(base: &str, path: &str) -> String {
     format!("{}/{path}", base.trim_end_matches('/'))
@@ -686,15 +736,6 @@ impl Daemon {
             .cloned()
     }
 
-    /// Is this one of this machine's LM Studio models, not loaded now,
-    /// that this station may load?
-    pub(crate) fn local_model_unloaded(&self, model: &str) -> bool {
-        self.cfg.local_models.fit
-            && self
-                .local_model(model)
-                .is_some_and(|m| m["loaded"] != json!(true) && m["elsewhere"] != json!(true))
-    }
-
     /// `models.load`: load a model of this machine's LM Studio at the
     /// largest window that fits in the memory free now. Asked of LM
     /// Studio's own command; a model that is loaded already is left as it
@@ -817,16 +858,7 @@ impl Daemon {
                 *value = config.to_string();
             }
         }
-        if let Some((_, id)) = model.split_once('/') {
-            if self.local_model_unloaded(id) {
-                let (d, id) = (self.clone(), id.to_string());
-                tokio::spawn(async move {
-                    if let Err(e) = d.local_model_load(&id, "a pane's own model").await {
-                        tracing::warn!(model = %id, error = %e, "the pane's model was not loaded");
-                    }
-                });
-            }
-        }
+        self.opencode_model_ready(&model, "a pane's own model");
     }
 
     /// The models a pane on this station may be started on, for the
@@ -846,11 +878,9 @@ impl Daemon {
         out
     }
 
-    /// The model servers a pane on this station can use: its own, and
-    /// those of other stations that answer on the tailnet.
-    pub(crate) fn opencode_local_providers(&self) -> Value {
-        let others: Vec<(String, Value)> = self
-            .fleet
+    /// What each other station that is online found on its machine.
+    fn local_models_of_others(&self) -> Vec<(String, Value)> {
+        self.fleet
             .peers()
             .into_iter()
             .filter(|p| p.state == "online")
@@ -858,8 +888,77 @@ impl Daemon {
                 let found = p.info.get("local_models")?.clone();
                 Some((p.station, found))
             })
-            .collect();
-        opencode_providers(&self.station, &self.local_models(), &others)
+            .collect()
+    }
+
+    /// The model servers a pane on this station can use: its own, and
+    /// those of other stations that answer on the tailnet.
+    pub(crate) fn opencode_local_providers(&self) -> Value {
+        opencode_providers(
+            &self.station,
+            &self.local_models(),
+            &self.local_models_of_others(),
+        )
+    }
+
+    /// A pane's starting model that is not loaded is loaded now at the
+    /// largest window that fits, so that the first prompt finds it at
+    /// that size and not at LM Studio's default: by this station when the
+    /// model is its own, and by the station that has it when it is
+    /// another's (`models.want`). What happened (7 Dec 2026): a model of
+    /// another station's LM Studio was loaded by the first prompt at
+    /// 4,096 tokens, while OpenCode had been told 262,144.
+    pub(crate) fn opencode_model_ready(&self, model: &str, why: &'static str) {
+        let others = self.local_models_of_others();
+        let d = self.clone();
+        match load_for(&self.station, &self.local_models(), &others, model) {
+            Some(Load::Here(id)) if self.cfg.local_models.fit => {
+                tokio::spawn(async move {
+                    if let Err(e) = d.local_model_load(&id, why).await {
+                        tracing::warn!(model = %id, error = %e, "the pane's model was not loaded");
+                    }
+                });
+            }
+            Some(Load::There(station, id)) => {
+                tokio::spawn(async move {
+                    let asked = d
+                        .fleet
+                        .call(&station, "models.want", json!({"model": id}))
+                        .await;
+                    if let Err(e) = asked {
+                        tracing::warn!(model = %id, %station, error = %e, "the pane's model was not loaded");
+                    }
+                });
+            }
+            _ => {}
+        }
+    }
+
+    /// `models.want`, a station's: a pane of its is starting with one of
+    /// this machine's LM Studio models. Loaded as `models.load` loads it,
+    /// and only where this station's LM Studio answers on the tailnet:
+    /// what is served to the fleet is what the fleet may have ready.
+    pub(crate) async fn local_model_want(
+        &self,
+        model: &str,
+        by: &str,
+    ) -> crate::daemon::Result<Value> {
+        let found = self.local_models();
+        let served = found["servers"].as_array().is_some_and(|servers| {
+            servers
+                .iter()
+                .filter(|s| s["fitted"] == json!(true) && s["fleet_url"].is_string())
+                .flat_map(|s| s["models"].as_array().into_iter().flatten())
+                .any(|m| m["id"].as_str() == Some(model))
+        });
+        if !served {
+            return Err(crate::daemon::invalid(format!(
+                "{} serves no LM Studio model called {model} to other stations",
+                self.station
+            )));
+        }
+        self.local_model_load(model, &format!("a pane on {by}"))
+            .await
     }
 }
 
@@ -1030,6 +1129,50 @@ mod tests {
         let providers = opencode_providers("box", &two, &[]);
         let names: Vec<&String> = providers.as_object().unwrap().keys().collect();
         assert_eq!(names, ["box-lm-studio", "box-ollama"]);
+    }
+    /// What happened (7 Dec 2026): a pane on one station was to start
+    /// with a model of another station's LM Studio; nobody loaded it, and
+    /// the first prompt had LM Studio load it at its default of 4,096
+    /// tokens. The station that has the model is the one asked; a model
+    /// of the same name on this machine is not loaded in its place.
+    #[test]
+    fn a_starting_model_is_loaded_by_the_station_that_has_it() {
+        let lm = |fleet_url: Value, loaded: bool| {
+            json!({"servers": [{
+                "url": "http://127.0.0.1:1234/v1", "server": "LM Studio", "fitted": true,
+                "fleet_url": fleet_url,
+                "models": [{"id": "qwen/qwen3.6", "context": 262144, "loaded": loaded},
+                           {"id": "linked", "elsewhere": true}],
+            }]})
+        };
+        let own = lm(Value::Null, false);
+        let theirs = lm(json!("http://100.64.0.9:1234/v1"), false);
+        let others = [("Tower".to_string(), theirs)];
+        assert_eq!(
+            load_for("box", &own, &others, "tower/qwen/qwen3.6"),
+            Some(Load::There("Tower".into(), "qwen/qwen3.6".into()))
+        );
+        assert_eq!(
+            load_for("box", &own, &others, "box/qwen/qwen3.6"),
+            Some(Load::Here("qwen/qwen3.6".into()))
+        );
+        // Loaded already, a linked machine's, or no such model: nothing.
+        let loaded = [(
+            "Tower".to_string(),
+            lm(json!("http://100.64.0.9:1234/v1"), true),
+        )];
+        assert_eq!(load_for("box", &own, &loaded, "tower/qwen/qwen3.6"), None);
+        assert_eq!(load_for("box", &own, &others, "tower/linked"), None);
+        assert_eq!(load_for("box", &own, &others, "tower/none"), None);
+        // A server that fixes its window itself is asked nothing.
+        let vllm = [(
+            "Tower".to_string(),
+            json!({"servers": [{
+                "url": "http://127.0.0.1:8000/v1", "server": "vLLM",
+                "fleet_url": "http://100.64.0.9:8000/v1", "models": [{"id": "m"}],
+            }]}),
+        )];
+        assert_eq!(load_for("box", &own, &vllm, "tower/m"), None);
     }
     /// What happened (6 Dec 2026): LM Studio on a Windows machine listed a
     /// linked Mac's models as its own, and a window was worked out for

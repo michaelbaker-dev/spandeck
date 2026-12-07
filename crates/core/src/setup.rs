@@ -431,21 +431,8 @@ impl Daemon {
                     })
                 });
             if let Some(model) = wanted {
-                // One of this machine's own, not loaded yet: loaded now at
-                // the largest window that fits, so that the first prompt
-                // finds it at that size and not at LM Studio's default.
-                let own = model
-                    .split_once('/')
-                    .map(|(_, id)| id.to_string())
-                    .filter(|id| self.local_model_unloaded(id));
-                if let Some(id) = own {
-                    let d = self.clone();
-                    tokio::spawn(async move {
-                        if let Err(e) = d.local_model_load(&id, "a new OpenCode pane").await {
-                            tracing::warn!(model = %id, error = %e, "the pane's model was not loaded");
-                        }
-                    });
-                }
+                // Not loaded yet: loaded now, by the station that has it.
+                self.opencode_model_ready(&model, "a new OpenCode pane");
                 config["model"] = json!(model);
             }
             config["provider"] = providers;

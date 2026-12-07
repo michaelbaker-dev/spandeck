@@ -85,6 +85,10 @@ const PEER_METHODS: &[&str] = &[
     "project.link.record",
     "project.link.findings",
     "notify.relay",
+    // A station asking that a model this one serves to the fleet be
+    // loaded at the largest window that fits, for a pane of its own
+    // (localmodels.rs). `models.load` itself stays the owner's.
+    "models.want",
     "sync.pull",
     "prefs.push",
     // A station offering its copy of the tools document (tooldoc.rs).
@@ -2417,6 +2421,7 @@ impl Daemon {
             // Load one of this machine's LM Studio models at the largest
             // window that fits in the memory free now (localmodels.rs).
             "models.load" => self.local_model_load(s(&params, "model")?, by).await?,
+            "models.want" => self.local_model_want(s(&params, "model")?, by).await?,
             // This station's links, for its own deck.
             "link.view" => self.link_list(),
             "link.join" => {
@@ -3656,6 +3661,12 @@ mod tests {
             assert!(!allowed(who, "models.load"), "{who:?}");
         }
         assert!(allowed(Authority::Owner, "models.load") && !reads("models.load"));
+        // A station may ask another to have ready a model that one serves
+        // to the fleet (7 Dec 2026); an agent may not.
+        assert!(allowed(Authority::Peer, "models.want") && !reads("models.want"));
+        for who in [Authority::Agent, Authority::ReadOnly] {
+            assert!(!allowed(who, "models.want"), "{who:?}");
+        }
         assert_eq!(class("link.unlock", &json!({"name": "x"})), Class::Never);
         // The folder-trust choice (16 Nov 2026) is the owner's alone, by
         // the same rule: starting a pane with it, the one tap, the list
