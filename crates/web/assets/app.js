@@ -1210,13 +1210,17 @@ const linkWaits = () => (S.links || []).filter(l => l.signin).length;
 function linksPanel() {
   dialog(`Links of ${api.station}`, (close) => {
     const list = h('div', { class: 'list links-list' });
+    const when = (l) => [[l.station, l.version].filter(Boolean).join(' '), l.since_ms ? `${ago(l.since_ms)} ago` : ''].filter(Boolean).join(' · ');
+    // What a row is built from, the passing seconds aside.
+    const facts = () => JSON.stringify((S.links || []).map(l => [l.name, l.state, l.station, l.version, l.said, l.port, l.signin, l.fleet, l.joined]));
+    let drawn = '';
     const draw = () => {
       const links = S.links || [];
+      drawn = facts();
       list.replaceChildren(...(links.length ? links.map(l => {
-        const far = [l.station, l.version].filter(Boolean).join(' ');
         const row = h('div', { class: 'note' + (l.signin ? ' unread' : ''), 'data-link': String(l.name) },
           h('div', { class: 'row' }, h('b', {}, String(l.name)), h('span', { class: 'chip link-state ' + (l.state === 'up' ? 'ok' : l.state === 'needs you' ? 'warn' : '') }, String(l.state)),
-            h('span', { class: 'muted' }, [far, l.since_ms ? `${ago(l.since_ms)} ago` : ''].filter(Boolean).join(' · '))),
+            h('span', { class: 'muted link-when' }, when(l))),
           l.said ? h('div', { class: 'muted small link-said' }, String(l.said)) : null,
           l.port ? h('div', { class: 'muted small' }, `Its own Control Deck, on this machine: http://localhost:${l.port}/ (\`spandeck link open ${l.name}\` signs a browser in).`) : null);
         // One fleet with this station: the far station asks, over the
@@ -1260,7 +1264,21 @@ function linksPanel() {
       }) : [h('p', { class: 'muted' }, 'This station has no links. `spandeck link add me@host`, in a terminal at this machine, makes one over your own ssh.')]));
     };
     draw();
-    const t = setInterval(() => { if (!list.isConnected) return clearInterval(t); loadLinks(); if (![...list.querySelectorAll('input')].some(i => i.value) && !list.querySelector('button:disabled') && !list.querySelector('.link-join-said .code')) draw(); }, 1000);
+    // The rows are built again only when a link has changed: a box that is
+    // being typed in, and what was said of a wrong password, stay as they
+    // are while the seconds pass. A box in use (the caret in it, or text)
+    // is left alone for as long as its link still asks for a password.
+    const inUse = () => [...list.querySelectorAll('input')].some(i => (i.value || i === document.activeElement)
+      && (S.links || []).some(l => l.signin && String(l.name) === i.closest('[data-link]')?.dataset.link));
+    const t = setInterval(() => {
+      if (!list.isConnected) return clearInterval(t);
+      loadLinks();
+      if (facts() !== drawn && !inUse() && !list.querySelector('button:disabled') && !list.querySelector('.link-join-said .code')) return draw();
+      for (const row of list.querySelectorAll('[data-link]')) {
+        const l = (S.links || []).find(x => String(x.name) === row.dataset.link);
+        if (l) row.querySelector('.link-when').textContent = when(l);
+      }
+    }, 1000);
     return h('div', {}, list,
       h('p', { class: 'muted small' }, 'A link is added, removed, held and opened from this machine\'s own command line (`spandeck link`). Nothing here names a host.'));
   });

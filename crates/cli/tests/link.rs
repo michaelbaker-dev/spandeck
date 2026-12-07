@@ -1129,6 +1129,16 @@ fn a_link_is_signed_in_from_the_deck_of_the_station_that_has_it() {
         page.js("[document.querySelector('.links-list .link-state').textContent, document.querySelector('.links-list .link-said').textContent.includes('Permission denied'), document.querySelector('.links-list .link-said').children.length]"),
         json!(["needs you", true, 0])
     );
+    // The caret stays in the box while the panel keeps itself up to date
+    // (it once left within a second, so no password could be typed).
+    page.js("document.querySelector('.links-list input[type=password]').focus()");
+    std::thread::sleep(std::time::Duration::from_millis(2500));
+    assert_eq!(
+        page.js(
+            "document.activeElement === document.querySelector('.links-list input[type=password]')"
+        ),
+        json!(true)
+    );
     // A wrong one is said in the panel, and the box is empty again.
     let type_and_send = |password: &str| {
         page.js(&format!(
