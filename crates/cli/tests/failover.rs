@@ -576,7 +576,7 @@ read -r pw
 case "$pw" in
   right-pw-*) shift 4; exec "$@" ;;
   second) echo "Verification code: " >&2; echo "sudo: 1 incorrect password attempt" >&2; exit 1 ;;
-  outsider) echo "$USER is not in the sudoers file." >&2; exit 1 ;;
+  outsider-pw) echo "$USER is not in the sudoers file." >&2; exit 1 ;;
   *) echo "Sorry, try again." >&2; echo "sudo: no password was provided" >&2; echo "sudo: 1 incorrect password attempt" >&2; exit 1 ;;
 esac
 "#,
@@ -627,9 +627,9 @@ esac
         m.contains("Verification code:") && m.contains("sudo tailscale set --operator="),
         "{m}"
     );
-    let (c, m) = code(ask("outsider"));
+    let (c, m) = code(ask("outsider-pw"));
     assert_eq!(c, "not_allowed", "{m}");
-    let (c, m) = code(ask("a guess"));
+    let (c, m) = code(ask("wrong-pw-guess"));
     assert_eq!(c, "wrong_password", "{m}");
     assert!(m.contains(&format!("{user}'s password on alpha")), "{m}");
     assert_eq!(code(a.try_call("tailnet.operator", json!({}))).0, "invalid");
@@ -654,7 +654,7 @@ esac
         .unwrap()
         .ends_with("tailscale:set --operator=\n"));
     // Three wrong tries a minute, then a wait, whatever is typed.
-    assert_eq!(code(ask("a guess")).0, "wrong_password");
+    assert_eq!(code(ask("wrong-pw-guess")).0, "wrong_password");
     assert_eq!(code(ask("right-pw-4711")).0, "too_many");
 
     // Every use is in the ship's log, and the password is nowhere: not in
@@ -689,7 +689,7 @@ esac
     assert!(all.iter().any(|p| p.ends_with("spandeck.db")));
     for p in all {
         let bytes = std::fs::read(&p).unwrap_or_default();
-        for secret in [&b"right-pw-"[..], b"a guess", b"outsider"] {
+        for secret in [&b"right-pw-"[..], b"wrong-pw-guess", b"outsider-pw"] {
             assert!(
                 !bytes.windows(secret.len()).any(|w| w == secret),
                 "{} holds a password",
@@ -1379,11 +1379,11 @@ fn secure_access_is_turned_on_from_the_deck() {
         page.js(&format!("(i => {{ i.value = {}; return true; }})(document.querySelector('.https-dialog input[type=password]'))", json!(password)));
         page.js("([...document.querySelectorAll('.https-dialog button')].find(b => b.textContent === 'Turn on').click(), true)");
     };
-    give("a guess");
+    give("wrong-pw-guess");
     page.wait("the wrong password said", &format!("(document.querySelector('.https-said')?.textContent || '').includes(\"That is not {user}'s password on alpha\")"));
     assert!(!allowed.exists());
     // The box is empty again, and nothing of the password is on the page.
-    assert_eq!(page.js("[document.querySelector('.https-dialog input[type=password]').value, document.body.innerHTML.includes('a guess')]"), json!(["", false]));
+    assert_eq!(page.js("[document.querySelector('.https-dialog input[type=password]').value, document.body.innerHTML.includes('wrong-pw-guess')]"), json!(["", false]));
     give("the right one");
     page.wait("the dialog saying it is on", &format!("(document.querySelector('.https-dialog')?.innerText || '').includes('The deck is served at https://localhost:{port}')"));
     assert_eq!(
