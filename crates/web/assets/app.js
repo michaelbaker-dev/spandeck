@@ -3095,6 +3095,7 @@ function movePin(st, by) {
 }
 
 const foldQuiet = () => pref('stations.foldQuiet', false) === true;
+const busiestFirst = () => pref('stations.busiestFirst', false) === true;
 // Whether the folded row is open is this page's, until it is loaded again.
 let quietOpen = false;
 // How many panes run on a station, as far as this page knows: its own list
@@ -3115,12 +3116,21 @@ function stationList() {
   const all = stationsByName();
   const pinned = pinnedStations().map(n => all.find(s => s.station === n)).filter(Boolean);
   const rest = all.filter(s => !pinned.includes(s));
+  // "Busiest first" (the owner, 13 Dec 2026: "sorted by highest use as an
+  // option"): the rest by how many panes run there, most first, then by
+  // name. By what runs, not by what works at this moment: a list that
+  // moved whenever an agent began or ended a turn could not be read. The
+  // stations that are away come last. The pinned keep the owner's order.
+  if (busiestFirst()) rest.sort((a, b) => (b.state === 'online') - (a.state === 'online') || (liveCount(b) || 0) - (liveCount(a) || 0) || a.station.localeCompare(b.station));
   const quiet = foldQuiet() ? rest.filter(stationQuiet) : [];
   return { pinned, rest: rest.filter(s => !quiet.includes(s)), quiet };
 }
 // The tick at the top of the Stations section, on a computer and a phone.
 const foldOption = () => (S.fleet.stations.length > 1 ? h('label', { class: 'fold-opt', title: 'Stations with nothing running (and those that are away) become one row at the end. Never a pinned one, the one you are on, or one that needs you.' },
-  h('input', { type: 'checkbox', checked: foldQuiet(), dataset: { keep: 'fold-quiet' }, onchange: (e) => { setPref('stations.foldQuiet', e.target.checked); render(); } }), 'Fold quiet stations') : null);
+  h('input', { type: 'checkbox', checked: foldQuiet(), dataset: { keep: 'fold-quiet' }, onchange: (e) => { setPref('stations.foldQuiet', e.target.checked); render(); } }), 'Fold quiet') : null);
+// And the other: the order of the stations that are not pinned.
+const busiestOption = () => (S.fleet.stations.length > 1 ? h('label', { class: 'busiest-opt', title: 'The stations with the most panes running come first, then by name. Pinned stations stay at the top in your order.' },
+  h('input', { type: 'checkbox', checked: busiestFirst(), dataset: { keep: 'busiest-first' }, onchange: (e) => { setPref('stations.busiestFirst', e.target.checked); render(); } }), 'Busiest first') : null);
 // The quiet stations as one row, a small square for each in its colour.
 const quietRow = (quiet, cls) => (quiet.length ? h('button', { type: 'button', class: cls + ' st-quiet', 'aria-expanded': String(quietOpen), dataset: { keep: 'quiet-row' }, title: quiet.map(s => s.station).join(', '),
   onclick: () => { quietOpen = !quietOpen; render(); } }, h('span', { class: 'caret', 'aria-hidden': 'true' }, quietOpen ? '▾' : '▸'), h('span', { class: 'side-name' }, plural(quiet.length, 'quiet station')),
@@ -3218,8 +3228,9 @@ function sidebar() {
       h('button', { class: 'icon-btn side-more', 'aria-label': `More for ${st}`, title: `More for ${st}`, onclick: (e) => stationMenu(e, s) }, '⋯')),
       !up || folded.has(key) ? null : h('div', { class: 'side-kids' },
         projects.map(pr => project(st, pr)),
-        loose.length ? h('div', { class: 'side-group side-proj' }, projects.length ? h('div', { class: 'side-row side-project side-other' }, h('span', { class: 'caret' }), h('b', { class: 'side-name' }, 'Other panes')) : null,
-          h('div', { class: projects.length ? 'side-kids' : '' }, loose.map(p => paneRow(st, p)))) : null,
+        // With no project its panes hang from the station itself.
+        !loose.length ? null : projects.length ? h('div', { class: 'side-group side-proj' }, h('div', { class: 'side-row side-project side-other' }, h('span', { class: 'caret' }), h('b', { class: 'side-name' }, 'Other panes')),
+          h('div', { class: 'side-kids' }, loose.map(p => paneRow(st, p)))) : loose.map(p => paneRow(st, p)),
         !projects.length && !loose.length ? h('div', { class: 'muted small side-hint' }, 'Nothing is running here.') : null)), st);
   };
 
@@ -3232,7 +3243,7 @@ function sidebar() {
   pins.length ? h('div', { class: 'side-group side-pinned' }, h('div', { class: 'side-section' }, h('span', { class: 'ico-wrap' }, pinIcon()), h('b', {}, 'Pinned')),
     pins.map(x => x.p ? paneRow(x.st, x.p, `${x.st}${x.p.project ? ' · ' + x.p.project : ''}`) : x.lay ? layRow(x.lay, layShort(x.lay))
       : h('div', { class: 'side-row side-gone muted', title: 'Pinned, but not here now' }, h('span', { class: 'side-name' }, x.gone), h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Unpin', title: 'Unpin', onclick: () => togglePin(x.pin) }, '✕')))) : null,
-  h('div', { class: 'side-group side-stations' }, h('div', { class: 'side-section' }, h('b', {}, 'Stations'), h('span', { class: 'grow' }), foldOption()),
+  h('div', { class: 'side-group side-stations' }, h('div', { class: 'side-section' }, h('b', {}, 'Stations'), h('span', { class: 'grow' }), busiestOption(), foldOption()),
     sl.pinned.map(s => station(s, true)), sl.rest.map(s => station(s)), quietRow(sl.quiet, 'side-row'), quietOpen ? sl.quiet.map(s => station(s)) : null),
   h('div', { class: 'side-group side-globals' }, h('div', { class: 'side-section' }, h('b', {}, 'Layouts'), h('span', { class: 'grow' }),
     h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'New global layout', title: 'New global layout: the same on every station', onclick: () => newLayoutDialog(null, null) }, '＋')),
@@ -4901,7 +4912,7 @@ function phoneList() {
     pins.length ? h('section', { class: 'phone-pinned' }, h('h2', {}, 'Pinned'), pins.map(x => x.p ? row(x.st, x.p) : x.lay ? layRow(x.lay, layShort(x.lay)) : h('div', { class: 'phone-row muted' }, x.gone))) : null,
     homeSwitch(),
     byStation ? null : h('section', { class: 'phone-recents' }, h('h2', {}, 'Recents'), recentRows()),
-    byStation ? h('section', { class: 'phone-stations' }, h('div', { class: 'row st-head' }, h('h2', {}, 'Stations'), h('span', { class: 'grow' }), foldOption()),
+    byStation ? h('section', { class: 'phone-stations' }, h('div', { class: 'row st-head' }, h('h2', {}, 'Stations'), h('span', { class: 'grow' }), busiestOption(), foldOption()),
       S.fleet.stations.length > 1 ? h('div', { class: 'st-tiles' }, [...sl.pinned, ...sl.rest].map(tile), quietRow(sl.quiet, 'st-tile wide'), quietOpen ? sl.quiet.map(tile) : null) : null,
       shown.map(station), addRow(), twinsLine()) : null,
     byStation && globals.length ? h('section', { class: 'phone-layouts' }, h('h2', {}, 'Layouts'), globals.map(x => [layRow(x, 'every station'), viewRows(x)])) : null,

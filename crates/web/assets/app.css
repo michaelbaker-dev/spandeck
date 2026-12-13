@@ -149,9 +149,25 @@ input, select, textarea { width: 100%; } textarea { resize: vertical; }
 .station-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 
 /* The list on the left: pinned, stations (projects, layouts, Watch, panes), global layouts */
-.sidebar { width: 264px; flex: none; background: var(--panel); border-right: 1px solid var(--line); overflow: auto; padding: 8px 6px; display: flex; flex-direction: column; gap: 10px; }
+.sidebar { width: 288px; flex: none; background: var(--panel); border-right: 1px solid var(--line); overflow: auto; padding: 8px 6px; display: flex; flex-direction: column; gap: 10px; }
 .side-group { display: flex; flex-direction: column; gap: 1px; }
-.side-kids { display: flex; flex-direction: column; gap: 1px; margin-left: 9px; padding-left: 6px; border-left: 1px solid var(--line); }
+/* The list is a tree, and is drawn as one (the owner, 13 Dec 2026: "draw
+   lines … to show the hierarchy … and have them offset a bit more, it's
+   really hard to read"). What is inside something hangs from a line that
+   comes down from it: a tick to every row, and a rounded corner at the last,
+   where the line ends. So a row's parent is found by following its line up,
+   and where a group ends is seen. Each level is 26px in from the one above.
+   `--in`: from the line to the rows; `--m`: from the parent's edge to the line. */
+.side-kids { --in: 13px; --m: 13px; --tree: color-mix(in srgb, var(--muted) 60%, var(--panel)); display: flex; flex-direction: column; gap: 1px; margin-left: var(--m); padding-left: var(--in); }
+.side-kids > * { position: relative; }
+.side-kids > *::after { content: ''; position: absolute; left: calc(-1 * var(--in)); top: -1px; bottom: 0; border-left: 1px solid var(--tree); pointer-events: none; }
+.side-kids > :not(.side-kids)::before { content: ''; position: absolute; left: calc(-1 * var(--in)); top: 13px; width: calc(var(--in) - 3px); border-top: 1px solid var(--tree); pointer-events: none; }
+.side-kids > :not(.side-kids):last-child::before { display: none; }
+.side-kids > :not(.side-kids):last-child::after { bottom: auto; height: 14px; width: calc(var(--in) - 3px); border-bottom: 1px solid var(--tree); border-bottom-left-radius: 6px; }
+/* A layout's views are a group under the layout's row: the line of the rows
+   around them goes on past them. */
+.side-kids > .side-kids::after { left: calc(-1 * (var(--in) + var(--m))); }
+.side-kids > .side-kids:last-child::after { display: none; }
 .side-row { display: flex; gap: 7px; align-items: center; min-height: 26px; padding: 2px 6px; border-radius: 6px; min-width: 0; }
 a.side-row:hover { background: var(--panel2); }
 .side-row.current { background: var(--sel-bg); box-shadow: inset 2px 0 0 var(--blue); }
@@ -1402,7 +1418,7 @@ button.gchip { cursor: pointer; } button.gchip:hover:not(:disabled) { border-col
 /* The kind is a word at the end of a row and in a pane's header. It has no colour of its own: colour is the dot's, and the dot is the state. */
 .kind-tag { flex: none; display: inline-block; font-size: calc(10px * var(--ui-scale)); line-height: 1.5; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; padding: 0 5px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel2); color: var(--muted); white-space: nowrap; }
 .side-row .kind-tag { margin-left: auto; } .side-row.current .kind-tag { color: var(--text); }
-.side-views { margin-left: 14px; } .side-view { color: var(--text); text-decoration: none; }
+.side-view { color: var(--text); text-decoration: none; }
 .phone-row .kind-tag { align-self: center; } .phone-view-row { padding-left: 28px; }
 /* A view in a layout's cell: a head that says its kind, then the view. */
 .view-cell { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--bg); container-type: inline-size; }
@@ -1504,10 +1520,15 @@ a.side-row.side-station:hover { background: color-mix(in srgb, var(--st) 30%, va
 /* Away: the colour is a hint only, and the words at the end say why. */
 .side-row.side-station.away { background: color-mix(in srgb, var(--st) 8%, var(--panel)); box-shadow: inset 3px 0 0 var(--st-line); }
 .side-row.side-station.away .side-name { color: var(--muted); }
-.side-station-group > .side-kids { border-left-color: var(--st-line); }
+/* A station is a block of its own, in its colour, and what runs on it hangs
+   from a line of that colour; the lines further in are plain. */
+.side-station-group { border: 1px solid var(--st-line); border-radius: 9px; padding: 2px 2px 4px; margin-top: 5px; background: color-mix(in srgb, var(--st) 4%, var(--panel)); }
+.side-row.side-station { border-radius: 7px; }
+.side-station-group > .side-kids { --tree: var(--st-edge); }
+.side-station-group > .side-kids .side-kids { --tree: color-mix(in srgb, var(--muted) 60%, var(--panel)); }
 .st-pin .ico { width: 12px; height: 12px; }
-.fold-opt { flex: none; display: inline-flex; align-items: center; gap: 5px; cursor: pointer; white-space: nowrap; color: var(--muted); font-size: calc(11px * var(--ui-scale)); }
-.fold-opt input { margin: 0; padding: 0; width: 13px; height: 13px; accent-color: var(--blue); }
+:is(.fold-opt, .busiest-opt) { flex: none; display: inline-flex; align-items: center; gap: 5px; cursor: pointer; white-space: nowrap; color: var(--muted); font-size: calc(11px * var(--ui-scale)); }
+:is(.fold-opt, .busiest-opt) input { margin: 0; padding: 0; width: 13px; height: 13px; accent-color: var(--blue); }
 button.st-quiet .caret { display: inline-flex; align-items: center; justify-content: center; }
 button.side-row.st-quiet { width: 100%; margin-top: 2px; background: none; border: 1px dashed var(--line); color: var(--muted); text-align: left; font-size: inherit; }
 .st-dots { display: flex; gap: 3px; flex: none; } .st-dots i { width: 7px; height: 7px; border-radius: 2px; background: var(--st); }
@@ -1518,7 +1539,7 @@ button.side-row.st-quiet { width: 100%; margin-top: 2px; background: none; borde
 .st-swatch.on { border-color: var(--blue); box-shadow: 0 0 0 1px var(--blue); }
 /* The phone: a tile for each station, two to a row, then each station's block under a band of its colour. */
 .st-head { min-height: 44px; } .st-head h2 { margin: 0; }
-.phone .fold-opt { min-height: 44px; padding: 0 2px; gap: 8px; font-size: calc(13px * var(--ui-scale)); } .phone .fold-opt input { width: 20px; height: 20px; }
+.phone :is(.fold-opt, .busiest-opt) { min-height: 44px; padding: 0 2px; gap: 8px; font-size: calc(13px * var(--ui-scale)); } .phone :is(.fold-opt, .busiest-opt) input { width: 20px; height: 20px; }
 .st-tiles { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
 .st-tile { flex-direction: column; align-items: stretch; justify-content: center; gap: 4px; min-width: 0; min-height: 56px; padding: 8px 10px; border-radius: 10px; text-align: left; white-space: normal; background: var(--st-band); border-color: var(--st-line); }
 .st-tile > b { display: flex; align-items: center; gap: 5px; min-width: 0; color: var(--st-ink); } .st-tile > b > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

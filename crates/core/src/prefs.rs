@@ -67,6 +67,8 @@ fn value_ok(key: &str, v: &Value) -> Option<bool> {
         }),
         // "Fold quiet stations": those with nothing running are one row.
         "stations.foldQuiet" => v.is_boolean(),
+        // "Busiest first": the stations with the most running come first.
+        "stations.busiestFirst" => v.is_boolean(),
         // "Continue the last conversation" in the New pane dialog.
         "newPane.resumeLast" => v.is_boolean(),
         // The parts of the list on the left that are folded shut.

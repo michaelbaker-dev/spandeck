@@ -280,6 +280,66 @@ fn the_list_has_a_colour_for_each_station_the_pinned_first_and_the_quiet_folded(
 /// The phone's "By station" list: a tile for each station in its colour, in
 /// the list's order, the quiet ones one tile when the owner ticks it, each
 /// station's block under its colour, and a pane's bar says whose it is.
+/// The owner, 13 Dec 2026: "draw lines in the left panel to show the
+/// hierarchy … and have them offset a bit more, it's really hard to read",
+/// and "the fleet should be sorted by highest use as an option". The list
+/// is drawn as a tree: every row hangs from its parent's line by a tick,
+/// the last by a corner, a level further in than its parent. And with
+/// "Busiest first" ticked the stations with the most panes running come
+/// first; the tick is the fleet's.
+#[test]
+fn the_list_is_drawn_as_a_tree_and_the_busiest_stations_come_first_when_asked() {
+    let all = fleet(&["alpha", "bravo", "charlie"]);
+    let (a, b, c) = (&all[0], &all[1], &all[2]);
+    let shell = |n: &str| json!({"name": n, "agent": "shell"});
+    b.call(
+        "project.new",
+        json!({"path": "~/models", "panes": [shell("serve")], "open": true}),
+    );
+    for n in ["one", "two", "three"] {
+        c.call("pane.spawn", json!({"agent": "shell", "name": n}));
+    }
+    let page = Page::open(a, 1300, 900);
+    page.wait(
+        "the list, by name",
+        &format!("JSON.stringify({SIDE}) === '[\"alpha\",\"bravo\",\"charlie\"]' && document.querySelectorAll('.sidebar .side-pane').length === 4"),
+    );
+
+    // The tree. charlie has no project: its panes hang from the station
+    // itself. bravo's pane hangs from its project, which hangs from bravo.
+    let tree = page.js(
+        "(() => { const group = (st) => [...document.querySelectorAll('.side-station-group')].find(g => g.dataset.station === st);
+            const line = (el, which) => { const s = getComputedStyle(el, which); return [s.content !== 'none', s.borderLeftStyle, s.borderTopStyle, s.borderBottomStyle, parseFloat(s.borderBottomLeftRadius) > 0]; };
+            const left = (el) => Math.round(el.getBoundingClientRect().left);
+            const rows = [...group('charlie').querySelector('.side-kids').children], b = group('bravo'), proj = b.querySelector('.side-project'), pane = b.querySelector('.side-pane');
+            return { direct: rows.map(r => r.classList.contains('side-pane')), tick: line(rows[0], '::before'), spine: line(rows[0], '::after'), last: line(rows[2], '::after'),
+                steps: [left(proj) - left(b.querySelector('.side-station')), left(pane) - left(proj)].map(d => d >= 22 && d <= 30) }; })()",
+    );
+    assert_eq!(
+        tree,
+        json!({"direct": [true, true, true],
+            "tick": [true, "none", "solid", "none", false],
+            "spine": [true, "solid", "none", "none", false],
+            "last": [true, "solid", "none", "solid", true],
+            "steps": [true, true]})
+    );
+
+    // Busiest first: off until ticked.
+    assert_eq!(
+        page.js("document.querySelector('.busiest-opt input').checked"),
+        json!(false)
+    );
+    page.js("(document.querySelector('.busiest-opt input').click(), true)");
+    page.wait(
+        "the stations by what runs on them",
+        &format!("JSON.stringify({SIDE}) === '[\"charlie\",\"bravo\",\"alpha\"]'"),
+    );
+    wait_for("the tick to be the fleet's", 10, || {
+        (kept(b, "stations.busiestFirst") == json!(true)).then_some(())
+    });
+    shot(&page, "computer-busiest-first");
+}
+
 #[test]
 fn on_a_phone_stations_are_tiles_and_a_pane_says_whose_it_is() {
     let all = fleet(&["alpha", "bravo", "charlie"]);
