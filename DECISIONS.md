@@ -2785,6 +2785,8 @@ The owner's MacBook (0.4.18) was listed as unreachable for days while the machin
 - **The Tailscale program is given 8 s** for a question (`whois`, `status`), and is ended after that. It was run with no limit, once for each connection from an address not known yet.
 - **Not established:** what used up the 256. Nothing of that station from before the restart was looked at but its last log lines; an M4 on 0.4.23 held 72 after eight days. So this is room and a bound, not a leak found. Not tested (no test fills a process's files): the limit is read back by nothing.
 
+- **The Tailscale program is looked for until it is found** (13 Dec 2026; `Found` in `crates/core/src/fleet.rs`). It was looked for once. A station that starts at login asked a moment before Tailscale could answer, held "there is none" for as long as it ran, listened on no Tailscale address and told every caller "Tailscale is not answering here": the owner's Mac "monitoring" was unreachable after each restart of the machine until spandeck was restarted. Not found, it is looked for again no more often than every 5 seconds; found, it is kept. The addresses and the machine's name were already followed every ten seconds, and are served as soon as the program answers.
+
 ## A terminal does not jump to the top of its history (25 Nov 2026)
 
 "antigravity terminal window is jumping to the top all the time, I dont know if its this terminal or all of them". Which device, and whether the program was at work, was not said. Two causes were reproduced in a browser, both in the terminal as a computer shows it, and both are fixed there (`term.js`; test `a_terminal_does_not_jump_to_the_top_of_its_history`, which fails without the change).

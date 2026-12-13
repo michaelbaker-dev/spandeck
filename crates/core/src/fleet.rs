@@ -1064,10 +1064,46 @@ fn says_a_version(out: &str) -> bool {
         })
 }
 
-/// The Tailscale program on this machine, looked for once.
+/// Something looked for until it is found, and kept from then on. While it
+/// is not found it is looked for again, no more often than `AGAIN`.
+///
+/// It was looked for once: a station that starts at login asked for the
+/// Tailscale program a moment before Tailscale could answer, was told
+/// there was none, and held that for as long as it ran. It listened on no
+/// Tailscale address and told every caller "Tailscale is not answering
+/// here" until spandeck was restarted (the owner's Mac "monitoring", twice
+/// by 13 Dec 2026, each time after the machine restarted).
+#[derive(Default)]
+struct Found {
+    found: std::sync::OnceLock<String>,
+    tried: std::sync::Mutex<Option<std::time::Instant>>,
+}
+
+impl Found {
+    const AGAIN: std::time::Duration = std::time::Duration::from_secs(5);
+
+    fn get(&self, look: impl FnOnce() -> Option<String>) -> Option<&String> {
+        if let Some(found) = self.found.get() {
+            return Some(found);
+        }
+        // One caller looks at a time; the rest wait for what it finds.
+        let mut tried = self.tried.lock().unwrap();
+        if let Some(found) = self.found.get() {
+            return Some(found);
+        }
+        if tried.is_some_and(|at| at.elapsed() < Self::AGAIN) {
+            return None;
+        }
+        *tried = Some(std::time::Instant::now());
+        let found = look()?;
+        Some(self.found.get_or_init(|| found))
+    }
+}
+
+/// The Tailscale program on this machine: looked for until it is found.
 fn tailscale_found() -> Option<&'static String> {
-    static BIN: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    BIN.get_or_init(tailscale_bin).as_ref()
+    static BIN: std::sync::OnceLock<Found> = std::sync::OnceLock::new();
+    BIN.get_or_init(Found::default).get(tailscale_bin)
 }
 
 /// Is there a Tailscale program on this machine at all?
@@ -2140,6 +2176,30 @@ impl crate::rounds::Link for Daemon {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The owner's Mac "monitoring", 13 Dec 2026: its station started at
+    /// login before Tailscale could answer, and held "there is no Tailscale
+    /// here" until it was restarted. What is not found is looked for again,
+    /// a few seconds on and not at every call; what is found is kept.
+    #[test]
+    fn a_tailscale_that_was_not_there_at_the_start_is_found_later() {
+        let f = Found::default();
+        let looks = std::cell::Cell::new(0);
+        let look = |there: bool| {
+            looks.set(looks.get() + 1);
+            there.then(|| "tailscale".to_string())
+        };
+        assert_eq!(f.get(|| look(false)), None);
+        // Asked again at once: not looked for a second time.
+        assert_eq!(f.get(|| look(true)), None);
+        assert_eq!(looks.get(), 1);
+        // A few seconds on, it is there.
+        *f.tried.lock().unwrap() = std::time::Instant::now().checked_sub(Found::AGAIN);
+        assert_eq!(f.get(|| look(true)).map(String::as_str), Some("tailscale"));
+        // And kept: nothing looks again.
+        assert_eq!(f.get(|| look(false)).map(String::as_str), Some("tailscale"));
+        assert_eq!(looks.get(), 2);
+    }
 
     /// What happened (26 Nov 2026): the owner's Mac mini joined as "Mac",
     /// was renamed MacBookM5 and then mbagents-mac-mini, and the portable
