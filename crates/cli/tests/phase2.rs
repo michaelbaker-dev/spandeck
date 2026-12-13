@@ -385,6 +385,25 @@ fn browser_opens_a_pane_types_copies_pastes_splits_resizes_and_drops_a_file() {
     page.press_key("Enter");
     s.wait_text(&a, "pasted-33");
 
+    // The keys every other program has (the owner, 13 Dec 2026: "why can't
+    // just normal ctrl c and v work on every terminal"). Where Ctrl is the
+    // key of copy and paste, Ctrl+C copies what is selected and lets go of
+    // it, so that the next one interrupts; and Ctrl+V is the browser's
+    // paste, not a key sent to the program. On a Mac both stay the
+    // program's: Cmd is the key there.
+    let keys = page.js(&format!(
+        "(() => {{ const p = {first}.paneTerm, t = p.term, b = t.buffer.active, box = {first}.querySelector('.xterm-helper-textarea'); window.__copied = null;
+            for (let y = 0; y < b.length; y++) if (b.getLine(y).translateToString(true) === 'typed-23') t.select(0, y, 8);
+            const key = (k) => t._core._customKeyEventHandler(new KeyboardEvent('keydown', {{ key: k, ctrlKey: true, bubbles: true, cancelable: true }}));
+            const c = key('c');
+            return [/Mac|iPhone|iPad|iPod/.test(navigator.platform), c, window.__copied, t.hasSelection(), key('c'), key('v')]; }})()"
+    ));
+    if keys[0] == json!(true) {
+        assert_eq!(keys, json!([true, true, null, true, true, true]));
+    } else {
+        assert_eq!(keys, json!([false, false, "typed-23", false, true, false]));
+    }
+
     // Drag the gutter: the split is resized and the panes are re-fitted.
     let before = s.pane(&b)["cols"].as_u64().unwrap();
     let wide = page.js("(() => { const g = document.querySelector('.gutter').getBoundingClientRect(); return [g.left + 2, g.top + 80]; })()");

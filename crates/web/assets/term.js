@@ -23,6 +23,10 @@ import { retryIn } from './api.js';
 import { BASE, termOptions, applyPaneFrame, SIZING } from './look.js';
 import { axisOf, speedOf, glide, linesOf, framer, REST_SPEED } from './touch.js';
 import { Hist, CHUNK } from './hist.js';
+import { ScreenText } from './seltext.js';
+
+// Where Cmd is the key of copy and paste, and Ctrl is the program's own.
+const APPLE = /Mac|iPhone|iPad|iPod/.test(navigator.platform || '');
 
 // A terminal as every pane has it. Emoji take two cells, as the programs
 // that print them expect: the terminal's own table (Unicode 6) gives them
@@ -34,6 +38,7 @@ import { Hist, CHUNK } from './hist.js';
 // next frame; a scroll of its view heard in between at offset 0 was 0/0
 // lines, the line it shows was no number from then on, and the screen was
 // drawn blank until the pane printed enough to scroll. Keep it at an upgrade.
+
 export function newTerminal(options) {
   const term = new Terminal({ allowProposedApi: true, ...options });
   term.loadAddon(new Unicode11Addon.Unicode11Addon());
@@ -138,12 +143,18 @@ export class PaneTerm {
     this.term.onScroll(() => this._keepEnd());
     const byHand = () => { this._wiped = false; this._viewSet = false; this._hand = performance.now(); };
     for (const kind of ['wheel', 'touchstart', 'pointerdown', 'keydown']) this.el.addEventListener(kind, byHand, { capture: true, passive: true });
-    // Ctrl+Shift+C copies what is selected, and Ctrl+Shift+V is left to the
-    // browser, which pastes. (Cmd-C and Cmd-V on a Mac need nothing here.)
+    // Copy and paste by the keys of the device. Cmd-C and Cmd-V on a Mac
+    // need nothing here. Elsewhere Ctrl+Shift+C copies what is selected and
+    // Ctrl+Shift+V is left to the browser, which pastes; and so are the keys
+    // every other program there uses: Ctrl+C copies when something is
+    // selected (and lets go of the selection, so the next one interrupts, as
+    // it does whenever nothing is selected), and Ctrl+V pastes. On a Mac
+    // Ctrl+C and Ctrl+V stay the program's own.
     this.term.attachCustomKeyEventHandler((e) => {
-      if (e.type !== 'keydown' || !e.ctrlKey || !e.shiftKey || e.altKey || e.metaKey) return true;
+      if (e.type !== 'keydown' || !e.ctrlKey || e.altKey || e.metaKey) return true;
       const k = e.key.toLowerCase();
-      if (k === 'c' && this.hasSelection()) { e.preventDefault(); this.copySelection(); return false; }
+      if (!e.shiftKey && APPLE) return true;
+      if (k === 'c' && this.hasSelection()) { e.preventDefault(); this.copySelection(); if (!e.shiftKey) this.term.clearSelection(); return false; }
       return k !== 'v';
     });
     // Paste of images or files goes to the station as a file drop.
@@ -276,6 +287,7 @@ export class PaneTerm {
       this._keepEnd();
     }, { passive: true });
     if (this.flow) { this.body.prepend(this.hist.el); this.el.append(this.pill); }
+    if (this.flow || matchMedia('(pointer: coarse)').matches) this.seltext = new ScreenText(this.term).mount();
     // Whoever is typed into last is who gets the keyboard back after a
     // reconnect, however it got it (a click, Tab, the layout's own keys).
     this.term.textarea?.addEventListener('focus', () => this.opts.onFocus && this.opts.onFocus(this));
@@ -987,7 +999,7 @@ export class PaneTerm {
       xterm.style.width = '';
       this.body.classList.remove('letterbox');
       const dims = this.fit.proposeDimensions();
-      if (!dims || !dims.cols || !dims.rows) { if (this.flow) this._laid(); return; }
+      if (!dims || !dims.cols || !dims.rows) { if (this.flow) this._laid(); if (this.seltext) this.seltext.look(); return; }
       if (dims.cols !== this.term.cols || dims.rows !== this.term.rows) this.term.resize(dims.cols, dims.rows);
       if (this.chan !== null && (dims.cols !== this.size.cols || dims.rows !== this.size.rows)) {
         this.size = { cols: dims.cols, rows: dims.rows };
@@ -1011,6 +1023,7 @@ export class PaneTerm {
       }
     }
     if (this.flow) this._laid();
+    if (this.seltext) this.seltext.look();
   }
 
   // The look this pane is shown in. `page` is the look of the page around
@@ -1032,6 +1045,7 @@ export class PaneTerm {
     }
     // The rows of history take the colours at once (they are variables).
     if (this.flow) this.hist.look(this.hist.th);
+    if (this.seltext) this.seltext.look();
     // In control: fit again and tell the station. Watching: scale again.
     // Another window in control of the same pane does the same and arrives at
     // the same size, which `resizedBy` does not take for a loss of control.
@@ -1200,6 +1214,10 @@ export class PaneTerm {
   }
 
   _menu(e) {
+    // A finger held on the text of the screen or of the history selects it,
+    // as on any page: where the device says so with this event (Android), it
+    // is left to the device. The pane's menu is its button in the strip.
+    if (e.pointerType === 'touch' && e.target?.closest && e.target.closest('.term-seltext, .term-hist')) return;
     e.preventDefault();
     e.stopPropagation();
     if (this.opts.onMenu) this.opts.onMenu(e, this);
@@ -1236,6 +1254,7 @@ export class PaneTerm {
     clearTimeout(this._lostTimer);
     clearTimeout(this._settle);
     if (this.hist) this.hist.dispose();
+    if (this.seltext) this.seltext.dispose();
     this._stopGlide();
     this._offStatus();
     this._offEvents();

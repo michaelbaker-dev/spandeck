@@ -733,7 +733,8 @@ async function pasteInto(term) {
     } catch (e) { /* not allowed: ask for the text instead */ }
   }
   dialog(`Paste into ${term.pane.name}`, (close) => {
-    const box = h('textarea', { rows: 5, 'aria-label': 'Text to paste', placeholder: 'Press Cmd-V or Ctrl-V here, then Paste' });
+    const finger = matchMedia('(pointer: coarse)').matches;
+    const box = h('textarea', { rows: 5, 'aria-label': 'Text to paste', placeholder: finger ? 'Hold a finger here and choose Paste' : 'Press Cmd-V or Ctrl-V here, then Paste' });
     // One deliberate act: sent now or not at all. When it is not sent the
     // dialog stays, with the text in it, and says why.
     const said = h('p', { class: 'send-said', role: 'alert', hidden: true });
@@ -746,7 +747,7 @@ async function pasteInto(term) {
       catch (err) { said.textContent = `${err.message} Your text is still here.`; said.hidden = false; go.disabled = false; go.textContent = 'Paste'; }
     };
     return h('form', { onsubmit: submit },
-      h('p', { class: 'muted' }, 'This browser does not let a page read the clipboard here. Press Cmd-V or Ctrl-V in the box, then Paste. Nothing runs until you press Enter in the pane.'),
+      h('p', { class: 'muted' }, `This browser does not let a page read the clipboard here. ${finger ? 'Hold a finger in the box and choose Paste' : 'Press Cmd-V or Ctrl-V in the box'}, then Paste. Nothing runs until you press Enter in the pane.`),
       box, said, h('div', { class: 'row end' }, h('button', { type: 'button', onclick: close }, 'Cancel'), go));
   });
 }
@@ -4530,7 +4531,10 @@ function composer(st, p) {
   const talk = micFor({ box, changed: () => box.dispatchEvent(new Event('input')), st: st || api.station });
   const mic = talk.button;
   c = h('div', { class: 'composer' },
-    h('div', { class: 'keys', role: 'group', 'aria-label': 'Keys' }, PHONE_KEYS.map(([label, bytes]) => h('button', { type: 'button', class: 'key', 'aria-label': KEY_NAMES[label] || label, onclick: () => key1(bytes) }, label))),
+    h('div', { class: 'keys', role: 'group', 'aria-label': 'Keys' }, PHONE_KEYS.map(([label, bytes]) => h('button', { type: 'button', class: 'key', 'aria-label': KEY_NAMES[label] || label, onclick: () => key1(bytes) }, label)),
+      // What the device holds, put in at the cursor with no Enter: a held
+      // finger offers Paste only in a box, and the terminal is not one.
+      h('button', { type: 'button', class: 'key paste-key', 'aria-label': 'Paste', title: 'Paste what you copied into this pane, at its cursor', onclick: (e) => { e.currentTarget.blur(); const t = S.terms.get(`phone-fit:${key}`) || S.terms.get(`phone:${key}`); if (t) pasteInto(t); } }, 'Paste')),
     said, talk.said,
     h('form', { class: 'composer-row', onsubmit: (e) => { e.preventDefault(); send(); } }, box, mic, sendBtn));
   composers.set(key, c);

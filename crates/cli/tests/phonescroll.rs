@@ -226,6 +226,79 @@ fn the_rest_of_a_terminals_history_on_a_phone() {
 ///
 /// Here the flips are the station's own (`pane.report_agent`, as the pane),
 /// ten a second for four seconds, on a phone's list long enough to scroll.
+/// The owner, 13 Dec 2026: a finger held on a terminal on the phone selected
+/// nothing, so the phone's own Copy never came up, and there was no easy way
+/// to paste. The screen is text the phone selects, where the terminal drew
+/// it; what is selected stays as it was while the pane prints; and Paste is
+/// a key of the row, which puts the text at the cursor with no Enter.
+#[test]
+#[ignore = "merge tier: a station and a phone-sized browser"]
+fn a_phone_selects_the_text_of_a_terminals_screen_and_pastes_into_it() {
+    let s = Station::start("alpha");
+    let pane = shell(&s, "sh");
+    let phone = phone_of(&s);
+    phone.goto(&format!("#/s/alpha/p/{pane}"));
+    phone.wait(
+        "the pane on the phone",
+        &format!("(t => !!t && t.chan !== null && !!t.seltext)({T})"),
+    );
+    paste(&s, &pane, "echo copy-me-12345");
+    s.wait_text(&pane, "copy-me-12345");
+    // The word, in the layer and in what the terminal drew: the same row of
+    // the screen, at the same place, and the layer is what a finger lands on.
+    let word = "(root => { const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); let n, hit = null;
+        while ((n = w.nextNode())) { const i = n.data.indexOf('copy-me-12345'); if (i >= 0 && !n.data.includes('echo')) { hit = [n, i]; } }
+        if (!hit) return null; const r = document.createRange(); r.setStart(hit[0], hit[1]); r.setEnd(hit[0], hit[1] + 13); return r; })";
+    let seen = phone.wait(
+        "the screen as text that can be selected",
+        &format!("(t => {{ if (!t || !t.seltext) return null; const a = {word}(t.seltext.el), b = {word}(t.term.element.querySelector('.xterm-rows')); if (!a || !b) return null;
+            const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect(), at = document.elementFromPoint(ra.left + 4, ra.top + ra.height / 2);
+            return [getComputedStyle(t.seltext.el).userSelect, Math.abs(ra.left - rb.left) < 2, Math.abs(ra.top - rb.top) < 2, Math.abs(ra.width - rb.width) < 3, !!at && t.seltext.el.contains(at), t.seltext.rows.length === t.term.rows]; }})({T})"),
+    );
+    assert_eq!(seen, json!(["text", true, true, true, true, true]));
+
+    // Selected, as the phone does it: what its Copy would take.
+    let marked = phone.js(&format!(
+        "(t => {{ const r = {word}(t.seltext.el), sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); return [String(sel), t.seltext.selecting()]; }})({T})"
+    ));
+    assert_eq!(marked, json!(["copy-me-12345", true]));
+    // The pane prints: the terminal shows it, and what is selected is as it was.
+    paste(&s, &pane, "echo later-output");
+    phone.wait(
+        "the new output on the terminal",
+        &format!("/^later-output/m.test([...{T}.term.element.querySelectorAll('.xterm-rows > div')].map(r => r.textContent).join('\\n'))"),
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        phone.js(&format!(
+            "(t => [String(getSelection()), /later-output/.test(t.seltext.el.textContent)])({T})"
+        )),
+        json!(["copy-me-12345", false])
+    );
+    // Let go of: the layer is the screen again.
+    phone.js("getSelection().removeAllRanges()");
+    phone.wait(
+        "the layer brought up to date",
+        &format!("(t => t.seltext.rows.map(r => r.textContent).join('\\n') === [...Array(t.term.rows).keys()].map(y => t.term.buffer.active.getLine(t.term.buffer.active.viewportY + y).translateToString(true)).join('\\n') && /later-output/.test(t.seltext.el.textContent))({T})"),
+    );
+
+    // Paste, a key of the row: what the phone holds, at the cursor, no Enter.
+    phone.js("(() => { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { readText: async () => 'pasted-from-the-phone', writeText: async () => {} } }); document.querySelector('.composer .paste-key').click(); return true; })()");
+    s.wait_text(&pane, "pasted-from-the-phone");
+    std::thread::sleep(Duration::from_millis(400));
+    let text = s.call("pane.text", json!({"pane": pane}))["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l.as_str().unwrap().trim_end().to_string())
+        .collect::<Vec<_>>();
+    let rows: Vec<&String> = text
+        .iter()
+        .filter(|l| l.contains("pasted-from-the-phone"))
+        .collect();
+    assert_eq!(rows.len(), 1, "typed once and not run: {text:?}");
+}
+
 #[test]
 #[ignore = "merge tier: a station and a browser (about ten seconds)"]
 fn a_pane_that_flips_its_state_over_and_over_does_not_take_the_page() {

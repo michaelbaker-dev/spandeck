@@ -262,6 +262,11 @@ button.toggle { padding: 2px 10px; } button.toggle.on { background: var(--toggle
 .term-body.flow.alt { touch-action: none; }
 .term-body.flow.alt .term-hist { display: none; }
 .term-hist { overflow: hidden; white-space: pre; color: var(--tf); background: var(--tb); font-kerning: none; font-variant-ligatures: var(--lig, normal); -webkit-user-select: text; user-select: text; }
+/* The live screen as text a finger can select (seltext.js): over the rows,
+   not seen, in the terminal's font and row height. Its selection shows. */
+.term-seltext { position: absolute; inset: 0; z-index: 3; overflow: hidden; white-space: pre; color: transparent; font-kerning: none; font-variant-ligatures: none; cursor: text; -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
+.term-seltext > div { height: var(--th, 16px); line-height: var(--th, 16px); }
+.term-seltext ::selection { color: transparent; background: rgba(120, 160, 255, .45); }
 .hist-chunk { height: calc(var(--th, 16px) * var(--n, 0)); overflow: hidden; contain: strict; }
 .hist-row { height: var(--th, 16px); line-height: var(--th, 16px); }
 .hist-chunk.gone { white-space: normal; font: calc(12px * var(--ui-scale)) / 1.4 var(--ui-font, system-ui, sans-serif); color: var(--muted); padding: 4px 8px; box-sizing: border-box; }
@@ -389,7 +394,8 @@ html.kbd .dialog-head { padding-top: 6px; } html.kbd .dialog-body { padding-top:
 
 /* Phone: talk to a pane */
 .composer { display: flex; flex-direction: column; gap: 8px; position: sticky; bottom: 0; background: var(--bg, #111); padding: 8px 0 calc(4px + env(safe-area-inset-bottom)); }
-.composer .keys { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; }
+.composer .keys { display: grid; grid-template-columns: repeat(8, 1fr) 1.5fr; gap: 4px; }
+.composer .paste-key { font-family: inherit; font-size: calc(12px * var(--ui-scale)); }
 .composer .key { min-width: 0; min-height: 44px; padding: 0; font: 500 calc(13px * var(--ui-scale)) ui-monospace, SFMono-Regular, Menlo, monospace; }
 .composer-row { display: flex; gap: 8px; align-items: flex-end; }
 .composer-box { flex: 1; min-height: 48px; max-height: 40dvh; font-size: max(16px, calc(15px * var(--chat-scale, var(--ui-scale)))); padding: 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); color: inherit; resize: vertical; }
