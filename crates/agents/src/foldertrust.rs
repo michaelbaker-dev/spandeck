@@ -76,6 +76,9 @@ pub struct Shape {
     hint: &'static str,
     /// The program draws a status row (its model) straight under the hint.
     status: bool,
+    /// What it says instead of `body` in one more case it is known to
+    /// have (Claude Code, of a home folder).
+    body_also: &'static [&'static str],
 }
 
 const CLAUDE: Shape = Shape {
@@ -91,6 +94,12 @@ const CLAUDE: Shape = Shape {
     trust_first: false,
     hint: "Enter to confirm · Esc to cancel",
     status: false,
+    // (Claude Code 2.1.346, 13 Dec 2026, of the owner's home folder.)
+    body_also: &[
+        "Quick safety check: Is this a project you created or one you trust? (Like your own code, a well-known open source project, or work from your team). If not, take a moment to review what's in this folder first.",
+        "Claude Code'll be able to read, edit, and execute files here. This is your home folder, so Yes lasts for this session only.",
+        "Security guide",
+    ],
 };
 
 const ANTIGRAVITY: Shape = Shape {
@@ -105,6 +114,7 @@ const ANTIGRAVITY: Shape = Shape {
     trust_first: true,
     hint: "↑/↓ Navigate · enter Confirm",
     status: true,
+    body_also: &[],
 };
 
 const CODEX: Shape = Shape {
@@ -118,6 +128,7 @@ const CODEX: Shape = Shape {
     trust_first: true,
     hint: "enter continue · esc back",
     status: false,
+    body_also: &[],
 };
 
 /// What the owner is told a program's folder trust allows, from the
@@ -255,7 +266,7 @@ fn under_hint(s: &Shape, lines: &[String]) -> bool {
     let Some(last) = lines.iter().rposition(|l| !l.trim().is_empty()) else {
         return false;
     };
-    last >= 1 && clean(&lines[last - 1]) == s.hint && status_row(&lines[last])
+    last >= 1 && clean(&lines[last - 1]).eq_ignore_ascii_case(s.hint) && status_row(&lines[last])
 }
 
 /// A status row as Antigravity 1.5.9 draws it: short, at the right edge
@@ -280,7 +291,10 @@ fn read_shape(s: &Shape, rows: &[String], folders: &[String]) -> Option<Seen> {
     // The screen ends with the two choices and the line under them, and
     // exactly one choice is marked.
     let n = rows.len();
-    if n < 4 || rows[n - 1] != s.hint {
+    // (The key names' capitals are the program's version: "Enter to
+    // confirm · Esc to cancel" in Claude Code 2.1.326, "enter to confirm ·
+    // esc to cancel" in 2.1.346.)
+    if n < 4 || !rows[n - 1].eq_ignore_ascii_case(s.hint) {
         return None;
     }
     let (upper, lower) = if s.trust_first {
@@ -301,9 +315,11 @@ fn read_shape(s: &Shape, rows: &[String], folders: &[String]) -> Option<Seen> {
     let said = squash(&rows[title + 1..n - 3].concat());
     let exact = title == 0
         && folders.iter().any(|folder| {
-            let mut want = squash(folder);
-            want.push_str(&squash(&s.body.concat()));
-            !folder.is_empty() && want == said
+            [s.body, s.body_also].iter().any(|body| {
+                let mut want = squash(folder);
+                want.push_str(&squash(&body.concat()));
+                !folder.is_empty() && !body.is_empty() && want == said
+            })
         });
     Some(Seen {
         level: if exact { Level::Exact } else { Level::Choices },
@@ -470,6 +486,52 @@ mod tests {
     /// The owner's rule (16 Nov 2026): only the program's own screen, word
     /// for word, is answered on a standing choice. The recording is the
     /// real Claude Code 2.1.323, replayed through spandeck's own terminal.
+    /// The owner, 13 Dec 2026, after the agent programs were updated: a
+    /// Claude Code pane asked about its folder and the deck offered no
+    /// button for it. The real screen of that pane (Claude Code 2.1.346,
+    /// a home folder): the key names are in small letters now, and a home
+    /// folder has a sentence of its own.
+    #[test]
+    fn the_december_claude_code_screen_of_a_home_folder_is_read_exactly() {
+        let rule = "─".repeat(73);
+        let screen = format!(
+            "\
+{rule}
+{rule}
+ Accessing workspace:
+
+ /Users/someone
+
+ Quick safety check: Is this a project you created or one you trust?
+ (Like your own code, a well-known open source project, or work from
+ your team). If not, take a moment to review what's in this folder
+ first.
+
+ Claude Code'll be able to read, edit, and execute files here. This is
+ your home folder, so Yes lasts for this session only.
+
+ Security guide
+
+ ❯ No, exit
+   Yes, I trust this folder
+
+ enter to confirm · esc to cancel"
+        );
+        let lines: Vec<String> = screen.lines().map(String::from).collect();
+        assert_eq!(
+            read(AgentKind::Claude, &lines, &["/Users/someone".to_string()]),
+            Some(Seen {
+                level: Level::Exact,
+                focus: Some(Focus::Exit)
+            })
+        );
+        // Another folder than the pane's own: its choices, and no more.
+        assert_eq!(
+            read(AgentKind::Claude, &lines, &["/Users/other".to_string()]).map(|s| s.level),
+            Some(Level::Choices)
+        );
+    }
+
     #[test]
     fn the_recorded_claude_code_screen_is_read_exactly_and_its_own_choice_is_to_leave() {
         let bytes = include_bytes!("../../terminal/recordings/claude-code-tui.110x36.bin");

@@ -592,6 +592,8 @@ const CLAUDE_QUIET: &[&str] = &[
     "api-request-shape",
     "api-request-blob",
     "api-request",
+    // Which service a request went to (2.1.346): bookkeeping.
+    "api-request-route",
     "last-prompt",
     "tools-used",
     "bridge-session",
@@ -992,6 +994,25 @@ fn claude_system(line: u64, v: &Value, out: &mut Parsed) {
                 out.items.push(item);
             }
         }
+        // The model refused a request and no other model took it (2.1.346):
+        // said as the program says it, with the service's own reason.
+        "model_refusal_no_fallback" => {
+            let why = v["apiRefusalExplanation"].as_str().unwrap_or("");
+            let text = if why.is_empty() {
+                "The model refused this request.".to_string()
+            } else {
+                format!("The model refused this request. {why}")
+            };
+            let mut item = Item::notice(line, 0, "error", ts).with_text(&text);
+            item.level = Some(one_line(v["level"].as_str().unwrap_or("warning"), 40));
+            out.items.push(item);
+        }
+        "agents_killed" => {
+            let mut item =
+                Item::notice(line, 0, "info", ts).with_text("Its sub-agents were stopped.");
+            item.level = Some("info".into());
+            out.items.push(item);
+        }
         quiet if CLAUDE_QUIET_SYSTEM.contains(&quiet) => {}
         other => out.unknown = Some(kind_name("system:", other)),
     }
@@ -1052,6 +1073,8 @@ const CODEX_QUIET: &[&str] = &[
 
 /// `event_msg` records that repeat a `response_item` or carry no words.
 const CODEX_QUIET_EVENTS: &[&str] = &[
+    // A model answer's bookkeeping, once per answer (Codex of Dec 2026).
+    "raw_response_completed",
     "task_started",
     "item_completed",
     "token_count",
@@ -2502,6 +2525,50 @@ fn build(slot: &Slot, parsed: &mut HashMap<u64, Parsed>) -> Option<Item> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The owner, 13 Dec 2026, after the agent programs were updated:
+    /// Chat said "53 records not shown" of a Claude Code conversation and
+    /// 101 of a Codex one, with nothing more in the terminal. The records
+    /// are these, from the real files (Claude Code 2.1.346 and the Codex
+    /// of that day): bookkeeping is nothing, and what the program told
+    /// the owner is a line of the conversation.
+    #[test]
+    fn records_of_the_december_programs_are_understood() {
+        let route = claude_line(
+            1,
+            r#"{"type":"api-request-route","provider":"unrecorded","credential":"unrecorded"}"#,
+        );
+        assert!(route.unknown.is_none() && route.items.is_empty());
+        let done = codex_line(
+            2,
+            r#"{"timestamp":"2026-12-13T14:01:00.000Z","type":"event_msg","payload":{"type":"raw_response_completed","response_id":"r1"}}"#,
+        );
+        assert!(
+            done.unknown.is_none() && done.items.is_empty(),
+            "{:?}",
+            done.unknown
+        );
+        let refused = claude_line(
+            3,
+            r#"{"type":"system","subtype":"model_refusal_no_fallback","content":"","level":"warning","apiRefusalExplanation":"This request was blocked.","timestamp":"2026-11-17T01:50:16.195Z"}"#,
+        );
+        assert!(refused.unknown.is_none());
+        assert_eq!(
+            (refused.items[0].what, refused.items[0].text.as_deref()),
+            (
+                Some("error"),
+                Some("The model refused this request. This request was blocked.")
+            )
+        );
+        let stopped = claude_line(
+            4,
+            r#"{"type":"system","subtype":"agents_killed","timestamp":"2026-12-12T16:04:16.768Z"}"#,
+        );
+        assert_eq!(
+            (stopped.unknown.clone(), stopped.items[0].text.as_deref()),
+            (None, Some("Its sub-agents were stopped."))
+        );
+    }
     use crate::Archive;
     use std::io::Write;
 

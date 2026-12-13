@@ -646,14 +646,22 @@ pub fn waiting(agent: crate::AgentKind, lines: &[String]) -> Option<bool> {
             .iter()
             .rposition(|l| l.starts_with("› ") || l.as_str() == "›")
             .is_some_and(|at| {
-                let under = &rows[at + 1..];
+                // (The real Codex of 13 Dec 2026 draws a rule over and
+                // under its box, and its row of model and folder goes on
+                // with the conversation's first words, onto a second
+                // row, over its row of keys: four rows under the box, and
+                // an idle pane read as showing something for good.)
+                let under: Vec<&&String> = rows[at + 1..]
+                    .iter()
+                    .filter(|l| !l.trim().chars().all(|c| c == '─'))
+                    .collect();
                 under.len() <= 3
                     || (under.len() <= 40
                         && under.iter().all(|l| l.starts_with("  "))
                         && under
                             .iter()
                             .rev()
-                            .take(2)
+                            .take(4)
                             .any(|l| l.contains(" · ~") || l.contains(" · /")))
             }),
         _ => return None,
@@ -1060,6 +1068,28 @@ mod tests {
         let mut other = lines.clone();
         other.insert(lines.len() - 2, "• Something it shows".into());
         assert_eq!(waiting(crate::AgentKind::Codex, &other), Some(false));
+    }
+
+    /// The owner, 13 Dec 2026: a Codex pane "always popping up a message
+    /// for me to do something … but there's nothing to do". The real
+    /// screen of that pane, idle, its answer replaced with made-up words.
+    #[test]
+    fn codex_waiting_between_two_rules_shows_nothing() {
+        let rule = "─".repeat(73);
+        let screen = format!(
+            "\
+  The two checks pass, and nothing else was changed.
+
+{rule}
+› Ask Codex to do anything
+{rule}
+  GPT-6.3-Astra high · ~/code/example · there is a tool called example
+  to make things faster,…
+  ← for agents · ? for shortcuts               ⚠ 2 warnings · f2 to view"
+        );
+        let lines: Vec<String> = screen.lines().map(String::from).collect();
+        assert_eq!(read(&lines), None);
+        assert_eq!(waiting(crate::AgentKind::Codex, &lines), Some(true));
     }
 
     #[test]
