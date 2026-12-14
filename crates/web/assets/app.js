@@ -2370,6 +2370,14 @@ async function fleetUsageDialog() {
     h('div', { class: 'row end' }, h('button', { onclick: close }, 'Close'))), { wide: true });
 }
 
+// Which edges of the bar have more beyond them: those edges fade (app.css).
+function barEdges(bar) {
+  const more = bar.scrollWidth - bar.clientWidth - bar.scrollLeft;
+  bar.classList.toggle('more-left', bar.scrollLeft > 2);
+  bar.classList.toggle('more-right', more > 2);
+}
+addEventListener('resize', () => { const bar = document.querySelector('#app > .topbar'); if (bar) barEdges(bar); });
+
 function topbar() {
   const r = S.route;
   const needs = S.fleet.stations.flatMap(s => liveAgents(s.station)).filter(p => p.state === 'needs_you').length;
@@ -5159,8 +5167,14 @@ function render() {
   // A view that is already on the page stays attached: replacing it would
   // take the keyboard away from whatever is being typed into.
   const kids = [linkBar, viaLinkBar, fo.viaBar(), fo.shellBar(), fo.secureBar(), signInBar(), versionBar(), vaultPromptBox, main].filter(Boolean);
-  if (root.children.length === kids.length + 1 && kids.every((k, i) => root.children[i + 1] === k)) root.replaceChild(topbar(), root.children[0]);
-  else root.replaceChildren(topbar(), ...kids);
+  // The bar slides sideways where it does not fit, and a redraw keeps the
+  // place it was slid to.
+  const bar = topbar(), barLeft = root.querySelector(':scope > .topbar')?.scrollLeft || 0;
+  bar.addEventListener('scroll', () => barEdges(bar), { passive: true });
+  if (root.children.length === kids.length + 1 && kids.every((k, i) => root.children[i + 1] === k)) root.replaceChild(bar, root.children[0]);
+  else root.replaceChildren(bar, ...kids);
+  if (barLeft) bar.scrollLeft = barLeft;
+  barEdges(bar);
   const side = document.querySelector('.sidebar');
   if (side && sideTop) side.scrollTop = sideTop;
   for (const [key, top] of scrolled) {
@@ -5321,6 +5335,18 @@ addEventListener('keydown', (e) => {
   }
 }, false);
 
+// What the screen keeps clear at its top, right and left edges, in px.
+let edgeProbe = null;
+function screenEdges() {
+  if (!edgeProbe) {
+    edgeProbe = h('div', { 'aria-hidden': 'true', style: 'position:fixed;visibility:hidden;pointer-events:none;width:0;height:0;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) 0 env(safe-area-inset-left,0px)' });
+    document.body.append(edgeProbe);
+  }
+  const cs = getComputedStyle(edgeProbe);
+  return [cs.paddingTop, cs.paddingRight, cs.paddingLeft].map(parseFloat);
+}
+const homeScreenApp = () => navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+
 // A phone's keyboard covers the bottom of the page without making the page
 // smaller, and the browser may slide what is in sight up the page to show
 // the box being typed in (iOS does). So the app is made to be exactly what
@@ -5343,15 +5369,32 @@ if (window.visualViewport) {
     // and no keyboard: the page stays as it is, to be looked over.)
     const zoomed = (vv.scale || 1) > 1.01;
     const top = zoomed ? 0 : Math.max(0, Math.round(vv.offsetTop || 0));
-    app.style.height = zoomed ? '' : vv.height + 'px';
+    // Opened from the home screen there is no browser around the page: it is
+    // the whole screen. iOS has told such a page, turned on its side, that
+    // it is shorter than the screen by the status bar it no longer has above
+    // it, and the bottom of the screen was left empty. So when the page is
+    // as wide as the screen and is told a little less than the screen's
+    // height, it takes the screen's: when what is missing is as much as the
+    // screen keeps clear at one of its edges (the status bar's room), or
+    // when nothing is being typed (so no keyboard, and no bar of a
+    // keyboard's own, is what took the room).
+    const side = screen.width > screen.height === innerWidth > innerHeight ? [screen.width, screen.height] : [screen.height, screen.width];
+    const typing = !!document.activeElement?.closest?.('input, textarea, select, [contenteditable], .xterm');
+    const short = side[1] - vv.height;
+    const whole = !zoomed && !top && homeScreenApp() && Math.abs(vv.width - side[0]) < 2 && short > 1 && short <= side[1] * 0.2
+      && (!typing || screenEdges().some(px => px > 0 && Math.abs(px - short) <= 2));
+    const tall = whole ? side[1] : vv.height;
+    app.style.height = zoomed ? '' : tall + 'px';
     app.style.top = top ? top + 'px' : '';
+    document.body.style.bottom = whole ? 'auto' : '';
+    document.body.style.height = whole ? tall + 'px' : '';
     const keyboard = !zoomed && vv.height < Math.max(window.innerHeight, tallest.get(wide) || 0) * 0.78;
     app.classList.toggle('kbd', keyboard);
     app.classList.toggle('kbd-term', keyboard && !!document.activeElement?.closest?.('.xterm'));
     // Dialogs, sheets and toasts are in what is in sight too (app.css, the
     // backdrop): where it begins, how tall it is, and what is under it.
     const page = document.documentElement;
-    for (const [name, px] of [['--vv-top', top], ['--vv-height', vv.height], ['--vv-bottom', Math.max(0, window.innerHeight - top - vv.height)]]) {
+    for (const [name, px] of [['--vv-top', top], ['--vv-height', tall], ['--vv-bottom', whole ? 0 : Math.max(0, window.innerHeight - top - vv.height)]]) {
       if (zoomed) page.style.removeProperty(name); else page.style.setProperty(name, px + 'px');
     }
     page.classList.toggle('kbd', keyboard);

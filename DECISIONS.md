@@ -2847,3 +2847,37 @@ The owner's folding phone, open, is wider than a phone's layout (760 px), so the
 - **A terminal has the row itself where a finger is all there is** (`term.js`: the primary pointer is coarse and no pointer is fine): Esc, Tab, the four arrows, Enter, Ctrl+C and Paste, under the terminal, each 44 px high. A key is sent as if typed, and the terminal keeps the keyboard. The phone's view keeps its own row above its message box; a device with a mouse or a trackpad has none, as before.
 - **Hidden while this window only watches the pane**, and back when it takes control.
 - Not known without the device: that an iPad with a keyboard and no trackpad is told apart (it is taken for a finger's, and has the row).
+
+## The bar at the top slides where it is wider than the screen (14 Dec 2026, the owner's report from a folding phone)
+
+On a folding phone held open the bar at the top was wider than the screen: its last buttons
+(Appearance, Stop all) were cut off and could not be reached, and the buttons were small for a
+finger at the screen's edge.
+
+- Above a phone's width the bar never wraps and never hides a button: it slides left and right
+  (a finger, a wheel or a trackpad), with no scrollbar drawn. The edge that has more beyond it
+  fades, so a cut-off button reads as "more this way" and not as a fault.
+- A redraw makes a new bar; it keeps the place the old one was slid to.
+- Where the pointer is a finger, the bar's buttons are 44px tall and the bar has more room
+  above and below.
+- A phone's width is unchanged: the bar wraps there and the rest is in its menu.
+
+Test: `the_bar_at_the_top_slides_under_a_finger_where_it_is_wider_than_the_screen`
+(`phonescroll.rs`), with a real browser's own touches. With `SPANDECK_SHOTS` set it writes
+pictures to look at.
+
+## Opened from the home screen, the deck is the whole screen (14 Dec 2026, the owner's report from a folding phone)
+
+Held open on its side, the deck opened from the home screen stopped short of the bottom of the
+screen by about the height of the status bar: iOS told the page it was shorter than the screen.
+
+- A page opened from the home screen has no browser around it. When it is as wide as the screen
+  and is told a height a little less than the screen's (no more than a fifth less), it takes the
+  screen's height: always when what is missing is what the screen keeps clear at an edge (the
+  safe area), and otherwise only while nothing is being typed, so that a keyboard, or a
+  keyboard's own bar, is never drawn under.
+- A page in a browser, a page zoomed with two fingers and a window narrower than the screen
+  (two apps side by side) keep the height they are told.
+
+Test: `a_home_screen_app_told_it_is_shorter_than_the_screen_fills_the_screen` (`phonescroll.rs`).
+This is made from the report and one picture; it has not been seen on the phone itself.

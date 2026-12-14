@@ -119,6 +119,15 @@ input, select, textarea { width: 100%; } textarea { resize: vertical; }
 @media (prefers-reduced-motion: reduce) { .dot.working { animation: none; } }
 
 .topbar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: var(--panel); border-bottom: 1px solid var(--line); flex: none; }
+/* A bar wider than the screen slides left and right under a finger (or a
+   wheel), and the edge with more beyond it fades. Under 760px it wraps. */
+.topbar { overflow-x: auto; overflow-y: hidden; scrollbar-width: none; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; touch-action: pan-x; }
+.topbar::-webkit-scrollbar { display: none; }
+.topbar > button, .topbar > .chip, .topbar > .brand { flex: none; white-space: nowrap; }
+.topbar.more-right { -webkit-mask-image: linear-gradient(to left, transparent, #000 44px); mask-image: linear-gradient(to left, transparent, #000 44px); }
+.topbar.more-left { -webkit-mask-image: linear-gradient(to right, transparent, #000 44px); mask-image: linear-gradient(to right, transparent, #000 44px); }
+.topbar.more-left.more-right { -webkit-mask-image: linear-gradient(to right, transparent, #000 44px, #000 calc(100% - 44px), transparent); mask-image: linear-gradient(to right, transparent, #000 44px, #000 calc(100% - 44px), transparent); }
+@media (pointer: coarse) { .topbar { padding-top: 8px; padding-bottom: 8px; } .topbar > button { min-height: 44px; padding-left: 14px; padding-right: 14px; } }
 .brand { font-weight: 700; letter-spacing: .02em; color: var(--blue); }
 .crumbs { display: flex; gap: 6px; align-items: center; color: var(--muted); min-width: 0; overflow: hidden; white-space: nowrap; }
 .crumbs a:hover { color: var(--text); text-decoration: underline; } .crumbs .here { color: var(--text); font-weight: 600; }

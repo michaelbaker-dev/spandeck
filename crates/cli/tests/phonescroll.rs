@@ -730,3 +730,98 @@ fn a_terminal_on_a_wide_screen_with_only_a_finger_has_the_keys_a_keyboard_lacks(
     mouse.wait("the pane", &format!("(t => !!t && t.chan !== null)({t})"));
     assert_eq!(mouse.js(&format!("{t}.keys === null")), json!(true));
 }
+
+/// The owner's report from a folding phone held open (14 Dec 2026): the bar
+/// at the top was wider than the screen, its last buttons were cut off and
+/// could not be reached. It slides under a finger, its buttons are a
+/// finger's size, and a redraw keeps the place it was slid to.
+#[test]
+#[ignore = "merge tier: starts a station and drives a real browser"]
+fn the_bar_at_the_top_slides_under_a_finger_where_it_is_wider_than_the_screen() {
+    let s = Station::start("alpha");
+    let page = Page::open(&s, 820, 669);
+    page.touches();
+    page.protocol(
+        "Emulation.setEmulatedMedia",
+        json!({"features": [{"name": "pointer", "value": "coarse"}, {"name": "any-pointer", "value": "coarse"}]}),
+    );
+    page.goto("#/fleet");
+    let bar = "document.querySelector('#app > .topbar')";
+    page.wait(
+        "the bar",
+        &format!("!!{bar} && {bar}.querySelectorAll('button').length > 5"),
+    );
+    // Wider than the screen, nothing wrapped, the far edge faded, and every
+    // button a finger's height.
+    let before = page.js(&format!(
+        "(b => [b.scrollWidth > b.clientWidth + 40, b.getBoundingClientRect().height < 80, b.classList.contains('more-right'), b.classList.contains('more-left'), [...b.querySelectorAll(':scope > button')].every(x => x.getBoundingClientRect().height >= 44), (r => r.right > innerWidth)([...b.querySelectorAll(':scope > button')].find(x => x.textContent === 'Stop all').getBoundingClientRect())])({bar})"
+    ));
+    assert_eq!(before, json!([true, true, true, false, true, true]));
+    shoot(&page, "bar-at-rest");
+    for _ in 0..4 {
+        page.touch_drag(bar, -400.0, 0.0, 8);
+    }
+    page.wait(
+        "the bar slid to its end",
+        &format!(
+            "(b => b.scrollLeft > 40 && b.scrollWidth - b.clientWidth - b.scrollLeft <= 2)({bar})"
+        ),
+    );
+    let after = page.js(&format!(
+        "(b => [(r => r.left >= 0 && r.right <= innerWidth)([...b.querySelectorAll(':scope > button')].find(x => x.textContent === 'Stop all').getBoundingClientRect()), b.classList.contains('more-left'), b.classList.contains('more-right')])({bar})"
+    ));
+    assert_eq!(after, json!([true, true, false]));
+    shoot(&page, "bar-slid");
+    // A redraw (a new bar is made each time) keeps the place.
+    let kept = page.js(&format!(
+        "(() => {{ const was = {bar}; const left = was.scrollLeft; dispatchEvent(new HashChangeEvent('hashchange')); return [{bar}.scrollLeft === left, left > 40]; }})()"
+    ));
+    page.wait("a redraw", &format!("{bar}.scrollLeft > 40"));
+    assert_eq!(kept[1], json!(true));
+}
+
+/// The owner's report from a folding phone held open on its side (14 Dec
+/// 2026): opened from the home screen, the deck stopped short of the bottom
+/// of the screen by the height of the status bar. A home-screen app that is
+/// told a little less than the screen's height takes the screen's; a page
+/// in a browser, and one being typed in, keep what they are told.
+#[test]
+#[ignore = "merge tier: starts a station and drives a real browser"]
+fn a_home_screen_app_told_it_is_shorter_than_the_screen_fills_the_screen() {
+    let s = Station::start("alpha");
+    let page = Page::open(&s, 951, 585);
+    page.protocol(
+        "Emulation.setDeviceMetricsOverride",
+        json!({"width": 951, "height": 585, "screenWidth": 951, "screenHeight": 669, "deviceScaleFactor": 1, "mobile": true}),
+    );
+    page.goto("#/fleet");
+    page.wait("the deck", "!!document.querySelector('#app > .topbar')");
+    let tall = "[Math.round(document.getElementById('app').getBoundingClientRect().height), Math.round(document.body.getBoundingClientRect().height)]";
+    page.wait(
+        "the window's size",
+        "innerHeight === 585 && screen.height === 669",
+    );
+    // In a browser: what it is told.
+    page.js("dispatchEvent(new Event('resize'))");
+    assert_eq!(page.js(tall), json!([585, 585]));
+    // From the home screen: the screen.
+    page.js("(() => { Object.defineProperty(navigator, 'standalone', { value: true, configurable: true }); dispatchEvent(new Event('resize')); })()");
+    assert_eq!(page.js(tall), json!([669, 669]));
+    // While something is typed in, what it is told again (a keyboard's own
+    // bar may be what made it shorter).
+    page.js("(i => { document.body.append(i); i.focus(); dispatchEvent(new Event('resize')); })(document.createElement('input'))");
+    assert_eq!(page.js(tall), json!([585, 585]));
+}
+
+/// For a human to look at: with `SPANDECK_SHOTS=<folder>` a picture is
+/// written there.
+fn shoot(page: &Page, name: &str) {
+    use headless_chrome::protocol::cdp::Page::CaptureScreenshotFormatOption::Png;
+    let Some(dir) = std::env::var_os("SPANDECK_SHOTS").map(std::path::PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let png = page.tab.capture_screenshot(Png, None, None, true).unwrap();
+    std::fs::write(dir.join(format!("{name}.png")), png).unwrap();
+}
