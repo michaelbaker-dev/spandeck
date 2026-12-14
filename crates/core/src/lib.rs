@@ -65,6 +65,7 @@ pub mod hooks;
 pub mod hookstrust;
 pub mod http;
 pub mod https;
+pub mod keychain;
 pub mod latest;
 pub mod link;
 pub mod links;

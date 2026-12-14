@@ -25,6 +25,21 @@ impl Secret {
     pub fn new(text: String) -> Secret {
         Secret(text.into_bytes())
     }
+
+    pub(crate) fn from_bytes(bytes: Vec<u8>) -> Secret {
+        Secret(bytes)
+    }
+
+    /// A second copy, for the one case there are two uses: the
+    /// connection, and the keychain once the connection has taken it.
+    pub(crate) fn copy(&self) -> Secret {
+        Secret(self.0.clone())
+    }
+
+    /// For the keychain alone (keychain.rs).
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.0
+    }
 }
 
 impl Drop for Secret {

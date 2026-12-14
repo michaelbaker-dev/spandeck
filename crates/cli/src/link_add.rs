@@ -128,7 +128,20 @@ struct Session {
 
 impl Session {
     fn start(cmd: &[String]) -> Result<Session, String> {
-        let argv = interactive_argv(cmd, REMOTE_SH);
+        let mut argv = interactive_argv(cmd, REMOTE_SH);
+        // Run by the station for its deck's Add a machine: through the
+        // connection it has just made, and with no question of ssh's.
+        if let Some(control) = std::env::var_os("SPANDECK_LINK_CONTROL") {
+            let through = [
+                "-S".to_string(),
+                control.to_string_lossy().into_owned(),
+                "-o".into(),
+                "ControlMaster=no".into(),
+                "-o".into(),
+                "BatchMode=yes".into(),
+            ];
+            argv.splice(1..1, through);
+        }
         let mut command = tokio::process::Command::new(&argv[0]);
         command.args(&argv[1..]);
         // ssh is not this station's program: it is told nothing of its
@@ -139,6 +152,7 @@ impl Session {
             "SPANDECK_TOKEN",
             "SPANDECK_PANE",
             "SPANDECK_SOCKET",
+            "SPANDECK_LINK_CONTROL",
         ] {
             command.env_remove(name);
         }
@@ -664,10 +678,13 @@ pub fn add(paths: &Paths, opts: Add) -> anyhow::Result<i32> {
     };
     let mut near = station(paths);
 
-    println!(
-        "Connecting with your own ssh: `{}`. If ssh asks for a password, a code, a touch or whether to trust the host's key, it is asking you; spandeck sees none of what you answer and keeps none of it.",
-        typed(&cmd)
-    );
+    // (From the deck the connection is made already, and nobody is asked.)
+    if std::env::var_os("SPANDECK_LINK_CONTROL").is_none() {
+        println!(
+            "Connecting with your own ssh: `{}`. If ssh asks for a password, a code, a touch or whether to trust the host's key, it is asking you; spandeck sees none of what you answer and keeps none of it.",
+            typed(&cmd)
+        );
+    }
     let far = match runtime()?.block_on(session(paths, &name, &cmd, opts.pane_env, &mut near)) {
         Ok(far) => far,
         Err(why) => {
@@ -695,6 +712,9 @@ pub fn add(paths: &Paths, opts: Add) -> anyhow::Result<i32> {
                 "The station on this machine is not running, so the link is not open yet. Start it (`spandeck daemon`, or `spandeck service --install` for every login), then `spandeck link open {name}` signs this machine's browser in and prints the address."
             );
         }
+        // For the deck's Add a machine: the station takes the link up
+        // itself, and the deck opens it; no sign-in address is printed.
+        Some(_) if std::env::var_os("SPANDECK_LINK_CONTROL").is_some() => {}
         Some(mut c) => match open(&mut c, &name) {
             Ok(words) => println!("{words}"),
             Err(words) => {
@@ -821,6 +841,14 @@ pub fn remove(paths: &Paths, name: &str, uninstall: bool, erase: bool) -> anyhow
         None => false,
     };
     let _ = std::fs::remove_file(&kept);
+    // And what an add from the deck made for it: its own key here, and a
+    // password kept in this machine's keychain.
+    let key = spandeck_core::link::deck::key_file(&paths.state_dir, name);
+    let _ = std::fs::remove_file(&key);
+    let _ = std::fs::remove_file(key.with_extension("pub"));
+    if let Ok(rt) = runtime() {
+        rt.block_on(spandeck_core::keychain::delete(name));
+    }
     println!(
         "Removed the link {name} from this machine: its `[[link]]` in {} and what was kept for it (its port, and which browser entry on {name} was this machine's).{}",
         file.display(),

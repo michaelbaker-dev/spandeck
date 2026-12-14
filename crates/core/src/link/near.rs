@@ -1033,6 +1033,11 @@ async fn once(d: &Daemon, link: &Arc<Near>) -> Ended {
                 needs_you && wants_signin(&format!("{}\n{why}", lines.join("\n")).to_lowercase());
             let ended = failed(link, said, needs_you);
             if signin && super::signin::possible(&link.cmd) {
+                // A password the owner had kept in this machine's
+                // keychain is tried, once (signin.rs).
+                if d.link_saved_signin(link).await {
+                    return ended;
+                }
                 link.set(|s| s.signin = true);
                 // Told once for each time it comes to need the owner,
                 // never once a try.

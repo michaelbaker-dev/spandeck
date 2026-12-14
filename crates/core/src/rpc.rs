@@ -162,6 +162,8 @@ const NOT_FORWARDED: &[&str] = &[
     // (link/signin.rs).
     "link.unlock",
     "link.view",
+    "link.add",
+    "link.add_status",
     // Asking the far station of a link into this fleet is done at the
     // station that has the link.
     "link.join",
@@ -2437,9 +2439,27 @@ impl Daemon {
                     }
                     _ => return Err(invalid("missing parameter: password")),
                 };
+                // Kept in this machine's keychain, when the owner asks:
+                // a second copy, which is wiped unless the first is taken.
+                let keep = match (params["save"].as_bool(), &password) {
+                    (Some(true), p) => Some(p.copy()),
+                    _ => None,
+                };
                 let link = self.link_named(&params)?;
-                self.link_unlock(link, password).await?
+                self.link_unlock(link, password, keep).await?
             }
+            // A machine reached with ssh, added from the deck
+            // (link/deck.rs). The password leaves the request here.
+            "link.add" => {
+                let password = match params.as_object_mut().and_then(|o| o.remove("password")) {
+                    Some(Value::String(text)) if !text.is_empty() => {
+                        Some(crate::askpass::Secret::new(text))
+                    }
+                    _ => None,
+                };
+                self.link_deck_add(&params, password, by).await?
+            }
+            "link.add_status" => self.link_deck_status().await,
             "fleet.view" => self.fleet_view(),
             "fleet.refresh" => {
                 self.discover_peers().await;
@@ -3644,6 +3664,18 @@ mod tests {
             assert!(!allowed(who, "link.unlock"), "{who:?}");
             assert!(!allowed(who, "link.view"), "{who:?}");
         }
+        // A machine added over ssh from the deck (14 Dec 2026) carries a
+        // password too: the same rules.
+        for who in [Authority::Agent, Authority::Peer, Authority::ReadOnly] {
+            assert!(!allowed(who, "link.add"), "{who:?}");
+            assert!(!allowed(who, "link.add_status"), "{who:?}");
+        }
+        assert!(allowed(Authority::Owner, "link.add") && not_forwarded("link.add"));
+        assert!(not_forwarded("link.add_status") && !reads("link.add"));
+        assert_eq!(
+            class("link.add", &json!({"host": "x", "user": "y"})),
+            Class::Never
+        );
         assert!(allowed(Authority::Owner, "link.unlock"));
         assert!(not_forwarded("link.unlock") && !reads("link.unlock"));
         assert!(not_forwarded("link.view"));

@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use common::browser::Page;
 use common::fake_releases::{Releases, TAG};
 use common::*;
 use serde_json::{json, Value};
@@ -651,4 +652,348 @@ fn a_spandeck_that_is_there_is_not_replaced_without_a_yes() {
     );
     assert_eq!(config_of(&near), with);
     std::thread::sleep(Duration::from_millis(10));
+}
+
+// ------------------------------------------------ from the deck, over ssh
+
+const PASSWORD: &str = "Zq9-correct-horse-7781";
+
+/// A stand-in for `ssh` to a server that asks for a password, for the
+/// deck's "Add a machine over SSH". A sign-in (`ControlMaster=yes`) asks
+/// through ssh's own askpass helper, takes `password` only, and leaves
+/// the control socket (a file here) that later runs go through; `-O
+/// check` and `-O exit` answer for it. Without that connection a run is
+/// let in only where the server takes keys (`keys`) and the link's own
+/// key is in `authorized_keys` there. Every sign-in tried is a line in
+/// `signins`. Beside it, a stand-in for the desktop's keychain program
+/// that keeps what it is given in a folder of files.
+fn deck_ssh(far: &Far, password: &str, keys: bool) -> PathBuf {
+    let dir = far.at("deck");
+    let script = format!(
+        r#"#!/bin/sh
+ctl=""; op=""; master=no; prev=""
+for a in "$@"; do
+  case "$prev" in -S) ctl="$a";; -O) op="$a";; esac
+  case "$a" in ControlMaster=yes) master=yes;; esac
+  prev="$a"
+done
+for last; do :; done
+case "$op" in
+  check) [ -n "$ctl" ] && [ -e "$ctl" ]; exit $?;;
+  exit) rm -f "$ctl"; exit 0;;
+esac
+if [ "$master" = yes ]; then
+  echo tried >> "{log}"
+  pw=$("$SSH_ASKPASS" "me@devbox's password: ")
+  if [ "$pw" = "{password}" ]; then : > "$ctl"; exit 0; fi
+  echo "me@devbox: Permission denied (publickey,password)." >&2
+  exit 255
+fi
+let_in=no
+if [ -n "$ctl" ] && [ "$ctl" != none ] && [ -e "$ctl" ]; then let_in=yes; fi
+if [ {keys} = yes ] && grep -q spandeck-link-devbox "{home}/.ssh/authorized_keys" 2>/dev/null; then let_in=yes; fi
+if [ $let_in = no ]; then
+  echo "me@devbox: Permission denied (publickey,password)." >&2
+  exit 255
+fi
+exec /usr/bin/env -i PATH={tools} HOME={home} TMPDIR={tmp} SHELL={shell} SPANDECK_STATE_DIR={state} SPANDECK_CONFIG_DIR={config} SPANDECK_FAKE_DIR={fake} SPANDECK_LOG=warn sh -c "$last"
+"#,
+        log = far.at("signins").display(),
+        keys = if keys { "yes" } else { "no" },
+        tools = far.at("remote-bin").display(),
+        home = far.station.root.join("home").display(),
+        tmp = far.at("tmp").display(),
+        shell = far.at("loginshell").display(),
+        state = far.station.root.join("state").display(),
+        config = far.station.root.join("config").display(),
+        fake = far.station.root.join("fake").display(),
+    );
+    executable(&dir.join("ssh"), &script);
+    let store = far.at("keychain");
+    std::fs::create_dir_all(&store).unwrap();
+    executable(
+        &dir.join("secret-tool"),
+        &format!(
+            "#!/bin/sh\nwhat=$1; for last; do :; done\ncase \"$what\" in\n  store) cat > \"{0}/$last\" ;;\n  lookup) [ -f \"{0}/$last\" ] && cat \"{0}/$last\" || exit 1 ;;\n  clear) rm -f \"{0}/$last\" ;;\nesac\n",
+            store.display()
+        ),
+    );
+    dir
+}
+
+fn signins(far: &Far) -> usize {
+    std::fs::read_to_string(far.at("signins"))
+        .map(|t| t.lines().count())
+        .unwrap_or(0)
+}
+
+/// A near station whose `ssh` (and keychain program) are the stand-ins.
+fn near_with(dir: &Path, releases: &Releases) -> Station {
+    let path = format!(
+        "{}:{}",
+        dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    Station::start_with(
+        "near",
+        &format!(
+            "add_machines = true\n[update]\nurl = \"{}\"\nin_place = false\n",
+            releases.url()
+        ),
+        &[("PATH", &path)],
+    )
+}
+
+/// `link.add` from the deck, waited for to its end.
+fn deck_add(near: &Station, password: Option<&str>) -> Value {
+    let mut params = json!({"host": "devbox", "user": "me"});
+    if let Some(password) = password {
+        params["password"] = json!(password);
+    }
+    near.call("link.add", params);
+    wait_for("the add to end", 120, || {
+        let job = near.call("link.add_status", json!({}))["job"].clone();
+        (job["running"] == json!(false)).then_some(job)
+    })
+}
+
+fn link_row(near: &Station) -> Value {
+    near.call("link.list", json!({}))
+        .as_array()
+        .and_then(|rows| rows.iter().find(|r| r["name"] == json!("devbox")).cloned())
+        .unwrap_or(Value::Null)
+}
+
+fn wait_state(near: &Station, state: &str) -> Value {
+    wait_for(&format!("the link to be {state}"), 60, || {
+        let row = link_row(near);
+        (row["state"] == json!(state)).then_some(row)
+    })
+}
+
+/// The owner (14 Dec 2026): "We should let add a machine also add a ssh
+/// machine, ask for user name, ask for password ... and then when spandeck
+/// needs to reconnect to ssh it should do it automatically", and of the
+/// two ways offered chose a key first. From the deck, with a host, a user
+/// name and a password: a wrong password is said and tried once; the
+/// right one makes one connection, a key of the link's own is added
+/// there, spandeck is installed and the link comes up. The password is
+/// in no file on either side, and when the connection is gone the link
+/// comes back with the key, with no sign-in.
+#[test]
+#[ignore = "merge tier: two stations, a stand-in for ssh and a release host; run with --ignored"]
+fn a_machine_is_added_over_ssh_from_the_deck_and_reconnects_with_its_own_key() {
+    let releases = Releases::start(true);
+    let far = Far::new(true);
+    let near = near_with(&deck_ssh(&far, PASSWORD, true), &releases);
+    let before = config_of(&near);
+    let status = near.call("link.add_status", json!({}));
+    assert_eq!(status["enabled"], json!(true), "{status}");
+    assert_eq!(status["possible"], json!(true), "{status}");
+
+    // A wrong password: said, tried once, and nothing is left behind.
+    let job = deck_add(&near, Some("not-the-password"));
+    assert_eq!(job["stage"], json!("failed"), "{job}");
+    has(
+        job["failed"].as_str().unwrap(),
+        "the password was not taken",
+    );
+    has(job["failed"].as_str().unwrap(), "not tried again");
+    assert_eq!(signins(&far), 1);
+    assert_eq!(config_of(&near), before);
+    assert!(!near.root.join("state/link-keys/devbox").exists());
+    assert!(!far.bin().exists());
+
+    // No password where one is wanted: asked for, and nothing was tried
+    // with one.
+    let job = deck_add(&near, None);
+    assert_eq!(job["wants_password"], json!(true), "{job}");
+    has(job["failed"].as_str().unwrap(), "it wants a password");
+
+    // The right one.
+    let job = deck_add(&near, Some(PASSWORD));
+    assert_eq!(job["stage"], json!("done"), "{job}");
+    assert_eq!(job["key"], json!(true), "{job}");
+    assert_eq!(job["kept"], json!(false), "{job}");
+    assert_eq!(signins(&far), 3, "one connection with the password");
+    let log = job["log"].to_string();
+    has(&log, "Installed spandeck");
+    has(&log, "no password is kept");
+    assert!(far.bin().exists());
+    let authorized =
+        std::fs::read_to_string(far.station.root.join("home/.ssh/authorized_keys")).unwrap();
+    assert_eq!(authorized.lines().count(), 1, "{authorized}");
+    has(&authorized, "spandeck-link-devbox");
+    let config = config_of(&near);
+    has(&config, "[[link]]");
+    has(&config, "link-keys/devbox");
+    has(&config, "me@devbox");
+    wait_state(&near, "up");
+
+    // The password is in no file of either station, and no keychain has it.
+    for root in [&near.root, &far.station.root] {
+        let mut found = vec![];
+        files_holding(root, PASSWORD, &mut found);
+        assert!(found.is_empty(), "{found:?}");
+    }
+    assert_eq!(std::fs::read_dir(far.at("keychain")).unwrap().count(), 0);
+
+    // The connection is gone (held closed ends it): opened again, the
+    // link comes up with its key, and nobody signed in.
+    near.call("link.down", json!({"name": "devbox"}));
+    wait_state(&near, "held");
+    near.call("link.up", json!({"name": "devbox"}));
+    let row = wait_state(&near, "up");
+    assert_eq!(row["signin"], json!(false), "{row}");
+    assert_eq!(signins(&far), 3);
+
+    // Removed: the key made for it goes too.
+    let (ok, said) = link(&near, &["remove", "devbox"], "");
+    assert!(ok, "{said}");
+    assert!(!near.root.join("state/link-keys/devbox").exists());
+    assert!(!near.root.join("state/link-keys/devbox.pub").exists());
+}
+
+/// The other half of what the owner chose: "Key first, else keychain",
+/// and of a refused password "Try once, then ask". A server that takes
+/// no key: the password is kept by the machine's keychain (as digits,
+/// through its own program), the link signs in with it by itself when its
+/// connection is gone, and a password the server then refuses is taken
+/// out and never tried a second time.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "merge tier: two stations, a stand-in for ssh and a release host; run with --ignored"]
+fn a_server_that_takes_no_key_has_its_password_kept_and_tried_once() {
+    let releases = Releases::start(true);
+    let far = Far::new(true);
+    let dir = deck_ssh(&far, PASSWORD, false);
+    let near = near_with(&dir, &releases);
+    assert_eq!(
+        near.call("link.add_status", json!({}))["keychain"],
+        json!(true)
+    );
+    let job = deck_add(&near, Some(PASSWORD));
+    assert_eq!(job["stage"], json!("done"), "{job}");
+    assert_eq!(job["key"], json!(false), "{job}");
+    assert_eq!(job["kept"], json!(true), "{job}");
+    assert_eq!(signins(&far), 1);
+    wait_state(&near, "up");
+    // Kept by the keychain, as digits, and in no file of spandeck's.
+    let kept = std::fs::read_to_string(far.at("keychain/devbox")).unwrap();
+    let digits: String = PASSWORD.bytes().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(kept.trim(), digits);
+    for root in [&near.root, &far.station.root] {
+        let mut found = vec![];
+        files_holding(root, PASSWORD, &mut found);
+        files_holding(root, &digits, &mut found);
+        assert!(found.is_empty(), "{found:?}");
+    }
+
+    // The connection is gone: signed in again by itself, once.
+    near.call("link.down", json!({"name": "devbox"}));
+    wait_state(&near, "held");
+    near.call("link.up", json!({"name": "devbox"}));
+    wait_state(&near, "up");
+    assert_eq!(signins(&far), 2);
+
+    // The password was changed on the server. The one kept is tried once,
+    // refused, forgotten, and the owner is asked.
+    deck_ssh(&far, "a-new-password", false);
+    near.call("link.down", json!({"name": "devbox"}));
+    wait_state(&near, "held");
+    near.call("link.up", json!({"name": "devbox"}));
+    let row = wait_for("the link to ask for the owner", 60, || {
+        let row = link_row(&near);
+        (row["signin"] == json!(true)).then_some(row)
+    });
+    assert_eq!(row["state"], json!("needs you"), "{row}");
+    assert_eq!(signins(&far), 3);
+    assert!(!far.at("keychain/devbox").exists());
+    // Tried again by hand it is the carrier that runs, never a sign-in.
+    near.call("link.up", json!({"name": "devbox"}));
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(signins(&far), 3, "a refused password is never tried again");
+
+    // Signed in by the owner with the new one, and kept because they say.
+    let v = near.call(
+        "link.unlock",
+        json!({"name": "devbox", "password": "a-new-password", "save": true}),
+    );
+    assert_eq!(v["kept"], json!(true), "{v}");
+    wait_state(&near, "up");
+    assert!(far.at("keychain/devbox").exists());
+}
+
+/// The owner (14 Dec 2026): "When I try in spandeck it just says I need
+/// Tailscale". On a machine with no Tailscale, Add a machine leads to the
+/// one that works there: the host, the user name and the password are
+/// typed into the deck, the steps are shown, and the link is under Links.
+#[test]
+#[ignore = "merge tier: two stations, a stand-in for ssh, a release host and a real browser; run with --ignored"]
+fn add_a_machine_in_the_deck_leads_to_a_machine_reached_over_ssh() {
+    let releases = Releases::start(true);
+    let far = Far::new(true);
+    let near = near_with(&deck_ssh(&far, PASSWORD, true), &releases);
+    let page = Page::open(&near, 1200, 800);
+    page.goto("#/fleet");
+    page.wait(
+        "the Add a machine tile",
+        "(t => t ? (t.click(), true) : false)(document.querySelector('.add-tile'))",
+    );
+    page.wait(
+        "the way to a machine without Tailscale",
+        "(b => b ? (b.click(), true) : false)(document.querySelector('.dialog .add-over-ssh button'))",
+    );
+    page.wait(
+        "the form",
+        "!!document.querySelector('.ssh-dialog .ssh-host') && document.querySelector('.dialog').innerText.includes('no Tailscale')",
+    );
+    shoot(&page, "ssh-form");
+    // A wrong password first: said in the dialog, with the boxes kept.
+    let fill = |password: &str| {
+        page.js(&format!(
+            "(d => {{ const set = (c, v) => {{ const i = d.querySelector(c); i.value = v; i.dispatchEvent(new Event('input', {{ bubbles: true }})); }}; set('.ssh-host', 'devbox'); set('.ssh-user', 'me'); set('.ssh-pass', '{password}'); d.querySelector('form').requestSubmit(); }})(document.querySelector('.ssh-dialog'))"
+        ));
+    };
+    fill("not-the-password");
+    let said = page.wait(
+        "what went wrong",
+        "document.querySelector('.ssh-dialog .ssh-problem')?.innerText",
+    );
+    has(said.as_str().unwrap(), "the password was not taken");
+    assert_eq!(
+        page.js("[document.querySelector('.ssh-host').value, document.querySelector('.ssh-pass').value]"),
+        json!(["devbox", ""]),
+        "the host is kept and the password is out of the page"
+    );
+    shoot(&page, "ssh-wrong");
+    fill(PASSWORD);
+    page.wait(
+        "the link to be made",
+        "!!document.querySelector('.ssh-dialog .ssh-links')",
+    );
+    let said = page.js("document.querySelector('.ssh-dialog').innerText");
+    let said = said.as_str().unwrap();
+    shoot(&page, "ssh-done");
+    has(said, "devbox is linked to near");
+    has(said, "No password is kept");
+    assert!(!said.contains(PASSWORD), "{said}");
+    page.js("document.querySelector('.ssh-dialog .ssh-links').click()");
+    page.wait(
+        "the link under Links",
+        "(r => !!r && r.innerText.includes('up'))(document.querySelector('.links-list [data-link=\"devbox\"]'))",
+    );
+}
+
+/// For a human to look at: with `SPANDECK_SHOTS=<folder>` a picture is
+/// written there.
+fn shoot(page: &Page, name: &str) {
+    use headless_chrome::protocol::cdp::Page::CaptureScreenshotFormatOption::Png;
+    let Some(dir) = std::env::var_os("SPANDECK_SHOTS").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    let png = page.tab.capture_screenshot(Png, None, None, true).unwrap();
+    std::fs::write(dir.join(format!("{name}.png")), png).unwrap();
 }

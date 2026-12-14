@@ -343,7 +343,8 @@ html.kbd .backdrop { padding-top: 6px; } html.kbd .dialog { max-height: calc(var
 .dialog.wide { width: min(900px, 96vw); }
 .dialog.wide:has(.consequences) { width: min(680px, 96vw); }
 .consequences ol, .consequences ul { margin: 6px 0; padding-left: 22px; } .consequences li { margin: 5px 0; overflow-wrap: anywhere; }
-.consequences .check { display: flex; gap: 8px; align-items: flex-start; margin-top: 12px; } .consequences .check input { width: auto; flex: none; margin: 3px 0 0; } .consequences .check small { display: block; color: var(--muted); overflow-wrap: anywhere; }
+.consequences .check, .ssh-dialog .check, .links-list .check { display: flex; gap: 8px; align-items: flex-start; margin-top: 12px; } .consequences .check input, .ssh-dialog .check input, .links-list .check input { width: auto; flex: none; margin: 3px 0 0; } .consequences .check small, .ssh-dialog .check small, .links-list .check small { display: block; color: var(--muted); overflow-wrap: anywhere; }
+.ssh-dialog .ssh-problem { margin: 12px 0 0; }
 .dialog-head { flex: none; display: flex; justify-content: space-between; align-items: center; padding: 12px 16px 0; } .dialog-head h2 { margin: 0; }
 .dialog-body { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 12px 16px 16px; }
 html.kbd .dialog-head { padding-top: 6px; } html.kbd .dialog-body { padding-top: 6px; }

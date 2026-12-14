@@ -70,6 +70,14 @@ pub(crate) fn control_path(d: &Daemon, name: &str) -> PathBuf {
 /// With `ControlPersist` the connection stays when that command has
 /// ended.
 pub fn signin_argv(cmd: &[String], control: &std::path::Path) -> Vec<String> {
+    signin_argv_with(cmd, control, false)
+}
+
+/// The same, for a machine being added from the deck (`first`): a host
+/// never seen before has its key written down (ssh's own `accept-new`),
+/// since nobody is at a terminal to be asked; a key that has changed is
+/// refused as ever.
+pub fn signin_argv_with(cmd: &[String], control: &std::path::Path, first: bool) -> Vec<String> {
     let Some(program) = cmd.first() else {
         return vec![];
     };
@@ -88,7 +96,11 @@ pub fn signin_argv(cmd: &[String], control: &std::path::Path) -> Vec<String> {
         .chain(SSH_OPTIONS.iter().filter(|o| **o != "BatchMode=yes"))
     {
         argv.push("-o".into());
-        argv.push((*option).to_string());
+        argv.push(if first && *option == "StrictHostKeyChecking=yes" {
+            "StrictHostKeyChecking=accept-new".to_string()
+        } else {
+            (*option).to_string()
+        });
     }
     argv.extend(cmd[1..].iter().cloned());
     argv.push("true".into());
@@ -109,7 +121,7 @@ fn control_argv(cmd: &[String], control: &std::path::Path, what: &str) -> Vec<St
     argv
 }
 
-async fn control(cmd: &[String], path: &std::path::Path, what: &str) -> bool {
+pub(crate) async fn control(cmd: &[String], path: &std::path::Path, what: &str) -> bool {
     let argv = control_argv(cmd, path, what);
     let mut c = std::process::Command::new(&argv[0]);
     c.args(&argv[1..]);
@@ -192,7 +204,14 @@ pub fn failure(name: &str, asked: bool, timed_out: bool, lines: &[String]) -> St
 impl Daemon {
     /// `link.unlock`: sign a link in with the password the owner typed.
     /// One connection is made; see the top of this file.
-    pub(crate) async fn link_unlock(&self, link: Arc<Near>, password: Secret) -> Result<Value> {
+    /// `keep`: a second copy of the password, when the owner asked for it
+    /// to be kept in this machine's keychain once it has been taken.
+    pub(crate) async fn link_unlock(
+        &self,
+        link: Arc<Near>,
+        password: Secret,
+        keep: Option<Secret>,
+    ) -> Result<Value> {
         let name = link.name.clone();
         if !link.cmd.first().is_some_and(|p| is_ssh(p)) {
             return Err(invalid(format!(
@@ -219,18 +238,24 @@ impl Daemon {
         link.signing.store(false, Ordering::SeqCst);
         match out {
             Ok(()) => {
+                let kept = match keep {
+                    Some(keep) => crate::keychain::set(&name, &keep).await,
+                    None => false,
+                };
                 self.record(
                     "link.signed_in",
                     None,
                     None,
                     None,
                     Some("you"),
-                    json!({"link": name}),
+                    json!({"link": name, "kept": kept}),
                 );
                 link.signed_in();
-                Ok(link.view())
+                let mut view = link.view();
+                view["kept"] = json!(kept);
+                Ok(view)
             }
-            Err(why) => {
+            Err((why, _)) => {
                 self.record(
                     "link.signin_failed",
                     None,
@@ -244,13 +269,50 @@ impl Daemon {
         }
     }
 
+    /// The link is tried once with the password kept for it in this
+    /// machine's keychain, when there is one (keychain.rs). True: its
+    /// connection is made and the link is being tried through it. A
+    /// password the server refused is taken out of the keychain at once
+    /// and never tried again: an account can lock after a few.
+    pub(crate) async fn link_saved_signin(&self, link: &Near) -> bool {
+        if !possible(&link.cmd) || !shared_connections() {
+            return false;
+        }
+        let Some(password) = crate::keychain::get(&link.name).await else {
+            return false;
+        };
+        if !link.try_now() || link.signing.swap(true, Ordering::SeqCst) {
+            return false;
+        }
+        let out = self.link_unlock_run(link, password).await;
+        link.signing.store(false, Ordering::SeqCst);
+        let (kind, data) = match &out {
+            Ok(()) => ("link.signed_in", json!({"link": link.name, "saved": true})),
+            Err((why, asked)) => {
+                if *asked {
+                    crate::keychain::delete(&link.name).await;
+                }
+                (
+                    "link.signin_failed",
+                    json!({"link": link.name, "saved": true, "forgotten": asked, "why": why}),
+                )
+            }
+        };
+        self.record(kind, None, None, None, Some("spandeck"), data);
+        if out.is_ok() {
+            link.signed_in();
+        }
+        out.is_ok()
+    }
+
+    /// What failed, and whether ssh was handed the password (so that it
+    /// was the password that was refused).
     async fn link_unlock_run(
         &self,
         link: &Near,
         password: Secret,
-    ) -> std::result::Result<(), String> {
-        let name = &link.name;
-        let path = control_path(self, name);
+    ) -> std::result::Result<(), (String, bool)> {
+        let path = control_path(self, &link.name);
         // A connection from an earlier sign-in that is still there needs
         // no second one.
         if path.exists() {
@@ -259,9 +321,31 @@ impl Daemon {
             }
             let _ = std::fs::remove_file(&path);
         }
-        let answering = Answering::start(&self.paths.socket(), Some(password))
-            .map_err(|e| format!("this station could not make the socket ssh asks at: {e}"))?;
         let argv = signin_argv(&link.cmd, &path);
+        self.signin_run(&link.name, argv, &path, Some(password))
+            .await
+            .map_err(|(asked, timed_out, lines)| {
+                (failure(&link.name, asked, timed_out, &lines), asked)
+            })
+    }
+
+    /// One run of ssh that is to become the control master at `path`,
+    /// answered by the askpass helper. Failing, it says whether the
+    /// password was handed over, whether it ran out of time, and what ssh
+    /// said.
+    pub(crate) async fn signin_run(
+        &self,
+        name: &str,
+        argv: Vec<String>,
+        path: &std::path::Path,
+        password: Option<Secret>,
+    ) -> std::result::Result<(), (bool, bool, Vec<String>)> {
+        let cannot = |why: String| (false, false, vec![why]);
+        let answering = Answering::start(&self.paths.socket(), password).map_err(|e| {
+            cannot(format!(
+                "this station could not make the socket ssh asks at: {e}"
+            ))
+        })?;
         let mut cmd = std::process::Command::new(&argv[0]);
         cmd.args(&argv[1..]);
         for var in [
@@ -279,9 +363,12 @@ impl Daemon {
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("`{}` could not be started on this machine: {e}", argv[0]))?;
+        let mut child = cmd.spawn().map_err(|e| {
+            cannot(format!(
+                "`{}` could not be started on this machine: {e}",
+                argv[0]
+            ))
+        })?;
         let stderr = child.stderr.take();
         let said = tokio::spawn(async move {
             let mut lines: Vec<String> = vec![];
@@ -312,8 +399,8 @@ impl Daemon {
         match ended {
             Ok(Ok(status)) if status.success() => Ok(()),
             _ => {
-                let _ = std::fs::remove_file(&path);
-                Err(failure(name, asked, timed_out, &lines))
+                let _ = std::fs::remove_file(path);
+                Err((asked, timed_out, lines))
             }
         }
     }

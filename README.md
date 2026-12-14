@@ -361,8 +361,18 @@ Where a machine cannot have Tailscale (a company laptop and a server you reach w
 your home folder on the server is used: no root, no system service, and the server
 needs no route to GitHub.
 
-Install spandeck on the machine you sit at (a Mac, Linux or Windows), start it, and in
-a terminal there:
+Install spandeck on the machine you sit at (a Mac, Linux or Windows) and start it.
+
+**From the Control Deck** (a Mac or Linux): **Add a machine**, then **Add a machine over
+SSH…**. Give the host, your user name there and, if the server wants one, your password.
+The station connects once with it, adds a key of its own for the link to
+`~/.ssh/authorized_keys` there, installs spandeck there and opens the link. From then on
+the link reconnects with that key and no password is kept. If the server takes no key,
+the password is kept in the machine's keychain (macOS Keychain, or a Linux desktop's
+Secret Service) and used to sign in again by itself, once: a password that is refused is
+forgotten and you are asked. Where there is no keychain you are asked each time.
+
+**Or in a terminal** there:
 
 ```
 spandeck link add me@devbox            # the destination, as you would say it to ssh

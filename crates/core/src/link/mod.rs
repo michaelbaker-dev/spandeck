@@ -17,6 +17,7 @@
 
 pub mod add;
 pub mod conn;
+pub mod deck;
 pub mod helper;
 pub mod mux;
 pub mod near;
@@ -70,6 +71,9 @@ pub struct LinkState {
     /// As a far side: for each near side's port, the socket its helper
     /// listens at for this station's calls towards that near side.
     backs: Mutex<HashMap<u16, std::path::PathBuf>>,
+    /// The machine being added over ssh from the deck, or the last one
+    /// (deck.rs): how it stands, for the dialog.
+    pub(crate) adding: Mutex<Option<serde_json::Value>>,
 }
 
 type Listen = Box<dyn Fn() -> Option<std::path::PathBuf> + Send + Sync>;

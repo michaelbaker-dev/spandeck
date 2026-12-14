@@ -1211,6 +1211,9 @@ const linkWaits = () => (S.links || []).filter(l => l.signin).length;
 function linksPanel() {
   dialog(`Links of ${api.station}`, (close) => {
     const list = h('div', { class: 'list links-list' });
+    // Is there a keychain on this machine to keep a link's password in?
+    let keychain = false;
+    api.call('link.add_status').then((r) => { keychain = !!r.keychain; if (keychain && !list.querySelector('input')) draw(); }).catch(() => {});
     const when = (l) => [[l.station, l.version].filter(Boolean).join(' '), l.since_ms ? `${ago(l.since_ms)} ago` : ''].filter(Boolean).join(' · ');
     // What a row is built from, the passing seconds aside.
     const facts = () => JSON.stringify((S.links || []).map(l => [l.name, l.state, l.station, l.version, l.said, l.port, l.signin, l.fleet, l.joined]));
@@ -1246,23 +1249,25 @@ function linksPanel() {
           const pass = h('input', { type: 'password', autocomplete: 'off', autocapitalize: 'none', autocorrect: 'off', spellcheck: false, placeholder: 'password', 'aria-label': `Password for the link ${l.name}` });
           const said = h('div', { class: 'warn-text small link-signin-said', role: 'status' });
           const btn = h('button', { class: 'primary' }, 'Sign in');
+          const keep = keychain ? h('input', { type: 'checkbox', class: 'link-keep' }) : null;
           const go = () => {
             const password = pass.value;
             if (!password) return;
             // Out of the page as soon as it is sent.
             pass.value = '';
             btn.disabled = true; said.textContent = 'Signing in…';
-            api.call('link.unlock', { name: l.name, password }).then(() => { said.textContent = ''; toast(`Signed in to ${l.name}`); loadLinks(); setTimeout(loadLinks, 2500); })
+            api.call('link.unlock', { name: l.name, password, save: !!(keep && keep.checked) }).then((v) => { said.textContent = ''; toast(v && v.kept ? `Signed in to ${l.name}. The password is kept in this machine's keychain.` : `Signed in to ${l.name}`); loadLinks(); setTimeout(loadLinks, 2500); })
               .catch((e) => { said.textContent = e.message; })
               .finally(() => { btn.disabled = false; });
           };
           btn.onclick = go;
           pass.onkeydown = (e) => { if (e.key === 'Enter') go(); };
           row.append(h('div', { class: 'row link-signin' }, pass, btn), said,
-            h('div', { class: 'muted small' }, 'Used for one connection, which then serves this link until it is really gone (sleep, a network change, a reboot). It is kept nowhere, and a wrong password is never tried again by itself.'));
+            keep ? h('label', { class: 'check' }, keep, h('span', {}, 'Keep it in this machine\'s keychain, and sign in by itself', h('small', {}, 'When the connection is gone the link signs in with it, once. A password that is refused is forgotten and never tried again.'))) : null,
+            h('div', { class: 'muted small' }, 'Used for one connection, which then serves this link until it is really gone (sleep, a network change, a reboot). Unless you tick the box it is kept nowhere, and a wrong password is never tried again by itself.'));
         }
         return row;
-      }) : [h('p', { class: 'muted' }, 'This station has no links. `spandeck link add me@host`, in a terminal at this machine, makes one over your own ssh.')]));
+      }) : [h('p', { class: 'muted' }, 'This station has no links. "Add a machine over SSH" below makes one, or `spandeck link add me@host` in a terminal at this machine.')]));
     };
     draw();
     // The rows are built again only when a link has changed: a box that is
@@ -1281,7 +1286,7 @@ function linksPanel() {
       }
     }, 1000);
     return h('div', {}, list,
-      h('p', { class: 'muted small' }, 'A link is added, removed, held and opened from this machine\'s own command line (`spandeck link`). Nothing here names a host.'));
+      h('p', { class: 'muted small' }, h('button', { type: 'button', class: 'mini links-add', onclick: () => { close(); sshMachineDialog(); } }, 'Add a machine over SSH…'), ' A link is removed, held and opened from this machine\'s own command line (`spandeck link`).'));
   });
 }
 
@@ -2778,6 +2783,104 @@ function addRow() {
 // { station, kind: 'uninstall' } takes spandeck off it. Both go over SSH from
 // the station this deck is open on, like adding a machine, and use the same
 // user name, password and progress. With no target it is the picker.
+// A machine that has no Tailscale, reached with ssh from the station this
+// page is open on (link/deck.rs). The host, the user name and, where the
+// server wants one, the password; the station makes the link, puts a key
+// of its own there so that it reconnects by itself, and keeps the password
+// (in the machine's keychain) only where the server takes no key. What
+// the far side prints is only ever put in as text.
+const SSH_STEPS = [['connecting', 'Connect over SSH'], ['key', 'Add a key for this link, so it reconnects by itself'], ['installing', 'Install and start spandeck there'], ['opening', 'Open the link']];
+let sshDlg = false;
+function sshMachineDialog() {
+  if (sshDlg) return;
+  sshDlg = true;
+  const plain = { autocapitalize: 'none', autocorrect: 'off', spellcheck: false, autocomplete: 'off' };
+  let lastUser = '';
+  try { lastUser = localStorage.getItem('spandeck.addUser') || ''; } catch (e) { /* no storage */ }
+  const host = h('input', { ...plain, class: 'ssh-host', placeholder: 'devbox.example.com or 10.0.0.7', 'aria-label': 'Host name or address' });
+  const user = h('input', { ...plain, class: 'ssh-user', placeholder: 'the short name of your account there', value: lastUser, 'aria-label': 'User name on that machine' });
+  const port = h('input', { ...plain, class: 'ssh-port', inputmode: 'numeric', placeholder: '22', 'aria-label': 'SSH port' });
+  const pass = h('input', { ...plain, class: 'ssh-pass', type: 'password', placeholder: 'password', 'aria-label': 'Password on that machine' });
+  const env = h('input', { type: 'checkbox', class: 'ssh-env' });
+  const log = h('pre', { class: 'add-log', 'aria-label': 'What was said' });
+  const box = h('div', { class: 'add-dialog ssh-dialog' });
+  let st = null, shown = null, editing = true, timer = null, problem = '';
+  const closeBtn = (label = 'Close') => h('button', { type: 'button', onclick: () => d.close() }, label);
+  const here = () => `${st.station} (the station this page is open on)`;
+  const ask = () => api.call('link.add_status').then((r) => { st = r; redraw(); })
+    .catch((e) => { st = { error: e.code === 'not_found' ? `${api.station} runs a spandeck from before this: update it first.` : e.message }; redraw(); });
+  const submit = () => {
+    if (!host.value.trim()) return host.focus();
+    if (!user.value.trim()) return user.focus();
+    try { localStorage.setItem('spandeck.addUser', user.value.trim()); } catch (e) { /* no storage */ }
+    const params = { host: host.value.trim(), user: user.value.trim(), pane_env: env.checked };
+    if (port.value.trim()) params.port = Number(port.value.trim());
+    // The password goes in this one request and is dropped from the page.
+    if (pass.value) params.password = pass.value;
+    pass.value = '';
+    problem = '';
+    api.call('link.add', params).then((r) => { st = r; editing = false; redraw(); })
+      .catch((e) => { problem = e.message; shown = null; redraw(); });
+  };
+  const form = (label) => h('form', { onsubmit: (e) => { e.preventDefault(); submit(); } },
+    field('Host', host, 'Its name or address, as you would give it to ssh.'),
+    field('Your user name there', user),
+    field('Password', pass, st.keychain
+      ? `Leave it empty if a key of yours already lets ${st.station} in. It is used for one connection. ${st.station} then adds a key of its own for this link there, and reconnects with that: the password is not kept. Only if the server takes no key is the password kept, in this machine's keychain, and used to sign in again, once each time.`
+      : `Leave it empty if a key of yours already lets ${st.station} in. It is used for one connection. ${st.station} then adds a key of its own for this link there, and reconnects with that: the password is not kept. If the server takes no key you are asked again when the connection is gone: ${st.station} has no keychain to keep a password in.`),
+    field('Port', port, 'Empty for 22.'),
+    h('label', { class: 'check' }, env, h('span', {}, 'Give agents there the proxy settings of your login there', h('small', {}, 'For a server behind a company proxy: HTTPS_PROXY, NO_PROXY, certificates. The values stay on that machine.'))),
+    problem ? h('p', { class: 'warn-text ssh-problem', role: 'alert' }, problem) : null,
+    h('div', { class: 'row end' }, closeBtn('Cancel'), h('button', { class: 'primary', type: 'submit' }, label)));
+  function view() {
+    if (!st) return [h('p', { class: 'muted' }, 'Checking…')];
+    if (st.error) return [h('p', { class: 'warn-text' }, st.error), h('div', { class: 'row end' }, closeBtn())];
+    if (!st.enabled) return [
+      h('p', {}, `Adding a machine is turned off on ${here()}.`),
+      h('p', { class: 'muted' }, `Turning it on lets ${st.station} connect to another of your machines over SSH and install spandeck there, when you ask it to from the Control Deck. Agents cannot do this, and other stations cannot ask ${st.station} to.`),
+      h('div', { class: 'row end' }, closeBtn('Not now'), h('button', { class: 'primary', onclick: () => api.call('fleet.add_enable', { on: true }).then(ask).catch((e) => toast(e.message, 'error')) }, `Turn it on for ${st.station}`))];
+    if (!st.possible) return [h('p', {}, `The ssh of ${here()} keeps no connection for later ones to use (Windows), so a machine cannot be added over SSH from the deck there. In a terminal on ${st.station}: `, h('code', {}, 'spandeck link add you@host')), h('div', { class: 'row end' }, closeBtn())];
+    const a = st.job;
+    if (editing || !a) return [
+      h('p', {}, `For a machine that has no Tailscale. ${here()} connects to it with its own ssh, installs spandeck in your home folder there (no administrator is needed, and the machine downloads nothing), and keeps a link to it open.`),
+      form('Connect and install')];
+    if (a.stage === 'failed') {
+      problem = String(a.failed || 'It was not added.');
+      if (!host.value) { host.value = String(a.host || ''); user.value = String(a.user || ''); if (a.port) port.value = String(a.port); }
+      return [h('p', {}, h('b', {}, String(a.name)), ' was not added.'), log, form('Try again')];
+    }
+    if (a.stage === 'done') return [
+      h('p', {}, h('b', {}, String(a.name)), ` is linked to ${st.station}.`),
+      h('p', {}, a.key ? 'It reconnects by itself with a key made for this link. No password is kept.'
+        : a.kept ? 'The server took no key, so the password is kept in this machine\'s keychain. The link signs in with it by itself when its connection is gone, once: if it is refused it is forgotten and you are asked.'
+          : 'The server took no key and no password is kept: when the link\'s connection is gone you are asked to sign in, under Links.'),
+      h('p', { class: 'muted' }, `Under Links, "Add to this fleet" puts its panes in this deck.`), log,
+      h('div', { class: 'row end' }, closeBtn('Done'), h('button', { class: 'primary ssh-links', onclick: () => { d.close(); loadLinks(); linksPanel(); } }, 'Open Links'))];
+    const at = SSH_STEPS.findIndex(x => x[0] === a.stage);
+    return [
+      h('p', {}, `Adding ${String(a.name)} as ${String(a.user)}.`),
+      h('ol', { class: 'add-steps' }, SSH_STEPS.map(([, label], i) => h('li', { class: i < at ? 'done' : i === at ? 'now' : '' }, h('span', { 'aria-hidden': 'true' }, i < at ? '✓' : i === at ? '›' : '·'), label + (i === at ? '…' : '')))),
+      log, h('div', { class: 'row end' }, closeBtn('Hide'))];
+  }
+  function redraw() {
+    const a = st && st.job;
+    if (a && !editing) { const end = log.scrollHeight - log.scrollTop - log.clientHeight < 30; log.textContent = (a.log || []).map(String).join('\n'); if (end) log.scrollTop = log.scrollHeight; }
+    // Only a change of step redraws: the boxes being typed in are left alone.
+    const key = JSON.stringify([!!st, st && st.error, st && st.enabled, st && st.possible, editing, a && !editing ? [a.name, a.stage] : null, problem]);
+    if (key === shown) return;
+    shown = key;
+    box.replaceChildren(...view().flat().filter(Boolean));
+    const first = (problem && user.value.trim() && host.value.trim() && box.querySelector('input[type=password]')) || box.querySelector('form input');
+    if (first) first.focus();
+    keepInView(document.activeElement);
+  }
+  const d = dialog('Add a machine over SSH', () => box, { onClose: () => { sshDlg = false; pass.value = ''; clearInterval(timer); } });
+  redraw();
+  // A job that is under way, or has just ended, is shown.
+  api.call('link.add_status').then((r) => { st = r; if (r.job && r.job.running) editing = false; redraw(); }).catch(() => ask());
+  timer = setInterval(() => { if (!editing && st && st.job && st.job.running) ask(); }, 700);
+}
+
 function addMachineDialog(target) {
   if (addDlg) return;
   // A job that is under way is shown, whatever was asked for.
@@ -2830,6 +2933,9 @@ function addMachineDialog(target) {
   // owner, 17 Nov 2026: "It sound like spark2 is some master machine").
   const here = () => `${info.station} (the station this page is open on)`;
   const userHint = (name, does) => `${here()} connects to ${name} over SSH as this user${does}. If ${name} asks for a password you will be asked for it next; it is used for that one connection and not kept. With Tailscale SSH or an SSH key that already lets ${info.station} in, none is asked.`;
+  // A machine with no Tailscale is not in the list, and never will be.
+  const overSsh = () => h('p', { class: 'muted add-quiet add-over-ssh' }, 'A machine that has no Tailscale (a server at work you reach with ssh) is added with its host name, your user name and password: ',
+    h('button', { type: 'button', class: 'mini', onclick: () => { d.close(); sshMachineDialog(); } }, 'Add a machine over SSH…'));
   const whoConnects = () => h('p', { class: 'muted add-quiet add-who' }, `Any station of your fleet can add a machine. ${info.station} does the connecting now because this page is open on it: if ${info.station} is down, open the deck on another station and add the machine from there.`);
   const form = (fields, okLabel, submit) => h('form', { onsubmit: (e) => { e.preventDefault(); submit(); } }, fields, h('div', { class: 'row end' }, closeBtn('Cancel'), h('button', { class: 'primary', type: 'submit' }, okLabel)));
 
@@ -2876,10 +2982,11 @@ function addMachineDialog(target) {
       h('p', { class: 'muted' }, `Turning it on lets ${info.station} connect to another of your machines over SSH, to install spandeck there, to have a station join this fleet, or to uninstall spandeck there, when you ask it to from the Control Deck. Agents cannot do this, and other stations cannot ask ${info.station} to. You can turn it off again from this dialog.`),
       h('div', { class: 'row end' }, closeBtn('Not now'), h('button', { class: 'primary', onclick: () => api.call('fleet.add_enable', { on: true }).then(() => { info = null; redraw(); load(); }).catch((e) => toast(e.message, 'error')) }, `Turn it on for ${info.station}`))];
     if (target && !info.error) return stationForm();
-    if (info.error || !info.tailscale) return [h('p', { class: 'warn-text' }, info.error || `Tailscale is not answering on ${here()}, so your machines cannot be listed.`), h('div', { class: 'row end' }, closeBtn())];
+    if (info.error || !info.tailscale) return [h('p', { class: 'warn-text' }, info.error || `Tailscale is not answering on ${here()}, so your machines cannot be listed.`), overSsh(), h('div', { class: 'row end' }, closeBtn())];
     if (!info.machines.length) return [
       h('p', {}, 'No Mac, Linux or Windows machine under your Tailscale login is online that is not already a station.'),
       h('p', { class: 'muted' }, 'Phones and tagged machines are not listed. A machine that is asleep is listed once it wakes. A Windows machine needs its OpenSSH server turned on first.'),
+      overSsh(),
       h('div', { class: 'row end' }, h('button', { onclick: () => { info = null; redraw(); load(); } }, 'Look again'), closeBtn())];
     const m = info.machines.find(x => x.id === picked);
     const about = (x) => [h('b', {}, x.name), h('span', { class: 'muted' }, `${x.os} · ${x.address}`), x.tailscale_ssh ? h('span', { class: 'chip ok', title: 'Tailscale SSH is on there, so no password is needed' }, 'Tailscale SSH') : null];
@@ -2893,6 +3000,7 @@ function addMachineDialog(target) {
           ? `The machine calls itself ${m.host || m.name}, which is the name its station would take. ${m.name_as === m.name ? `Tailscale calls it ${m.name}.` : `${m.name_as} is free.`} You give it this name as you approve it; empty keeps its own.`
           : `Empty keeps the name the machine gives itself (${m.host || m.name}).`)],
         'Connect and install', () => { if (user.value.trim()) start(m.id, m.name); else user.focus(); }) : h('div', { class: 'row end' }, closeBtn('Cancel')),
+      overSsh(),
       whoConnects(),
       // The switch for this feature, away from the buttons that act: beside
       // "Connect and install" it read as turning the station off.
