@@ -52,6 +52,16 @@ export function remeasureTerminal(term) {
   term.options.fontFamily = family;
 }
 
+// The keys a finger's keyboard lacks, as the bytes a terminal is sent for
+// them. A phone has them above its message box (app.js); a terminal anywhere
+// else has them as a row of its own where there is only a finger to type
+// with (the owner's folding phone, open: as wide as a computer, so the
+// phone's row was not there, and a menu of an agent's could not be moved in).
+export const TOUCH_KEYS = [['Esc', '\x1b'], ['Tab', '\t'], ['↑', '\x1b[A'], ['↓', '\x1b[B'], ['←', '\x1b[D'], ['→', '\x1b[C'], ['⏎', '\r'], ['^C', '\x03']];
+export const KEY_NAMES = { '↑': 'Up', '↓': 'Down', '←': 'Left', '→': 'Right', '⏎': 'Enter', '^C': 'Control C' };
+// A finger and nothing finer: no mouse or trackpad, so most likely no keys.
+export const touchOnly = () => matchMedia('(pointer: coarse)').matches && !matchMedia('(any-pointer: fine)').matches;
+
 export class PaneTerm {
   // opts: {mode: 'control'|'watch', onMenu(ev, pane), onFocus(),
   //   natural: watched, it is drawn at its text size and scrolled, not shrunk (a phone),
@@ -104,6 +114,13 @@ export class PaneTerm {
     }, this.strip, h('div', { class: 'pane-main' }, this.body, this.drawer), this.note, h('div', { class: 'term-notes' }, this.linkNote, this.typeNote));
     // The element leads back to its terminal (the pane menu and tests use it).
     this.el.paneTerm = this;
+    // The row of keys, where a finger is all there is and this is not a
+    // phone's view (which has the row above its message box). A key is sent
+    // as if typed, and the terminal keeps the keyboard.
+    this.keys = !opts.flow && this.mode === 'control' && touchOnly() ? h('div', { class: 'term-keys', role: 'group', 'aria-label': 'Keys', hidden: !this.control },
+      TOUCH_KEYS.map(([label, bytes]) => h('button', { type: 'button', class: 'key', 'aria-label': KEY_NAMES[label] || label, onmousedown: (e) => e.preventDefault(), onclick: () => this._send(bytes) }, label)),
+      opts.onPaste ? h('button', { type: 'button', class: 'key paste-key', 'aria-label': 'Paste', title: 'Paste what you copied into this pane, at its cursor', onmousedown: (e) => e.preventDefault(), onclick: () => opts.onPaste(this) }, 'Paste') : null) : null;
+    if (this.keys) this.el.append(this.keys);
 
     this.term = newTerminal({
       ...termOptions(BASE), scrollback: 5000,
@@ -1075,6 +1092,7 @@ export class PaneTerm {
       this._lostControl = true;
       if (this.opts.onLost) this.opts.onLost(this);
     }
+    if (this.keys) this.keys.hidden = !this.control;
     this.layout();
     this.renderStrip();
   }
@@ -1085,6 +1103,7 @@ export class PaneTerm {
     this._lostControl = false;
     this.term.options.disableStdin = false;
     this.size = { cols: 0, rows: 0 };
+    if (this.keys) this.keys.hidden = !this.control;
     this.layout();
     this.renderStrip();
     this.term.focus();

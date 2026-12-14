@@ -686,3 +686,47 @@ fn pictures_of_a_terminals_history_on_a_phone() {
     drag(&phone, 0.0, 200.0, 12);
     shot(&phone, "11-whole-width-earlier");
 }
+
+/// The owner's folding phone, open (14 Dec 2026): as wide as a computer, so
+/// the phone's row of keys was not there, and its keyboard has no arrows: a
+/// menu of an agent's could not be moved in. Where a finger is all there is,
+/// a terminal has the row itself; where there is a mouse it has none.
+#[test]
+#[ignore = "merge tier: a station and browsers"]
+fn a_terminal_on_a_wide_screen_with_only_a_finger_has_the_keys_a_keyboard_lacks() {
+    let s = Station::start("alpha");
+    let pane = shell(&s, "sh");
+    let wide = Page::open(&s, 951, 669);
+    wide.touches();
+    wide.protocol(
+        "Emulation.setEmulatedMedia",
+        json!({"features": [{"name": "pointer", "value": "coarse"}, {"name": "any-pointer", "value": "coarse"}]}),
+    );
+    wide.goto(&format!("#/s/alpha/p/{pane}"));
+    let t = "document.querySelector('.pane')?.paneTerm";
+    wide.wait("the pane", &format!("(t => !!t && t.chan !== null)({t})"));
+    let keys = wide.js(&format!(
+        "(t => [innerWidth > 760, !!t.keys && !t.keys.hidden, [...t.keys.querySelectorAll('.key')].map(b => b.getAttribute('aria-label')).join(' '), t.keys.getBoundingClientRect().height >= 44])({t})"
+    ));
+    assert_eq!(
+        keys,
+        json!([
+            true,
+            true,
+            "Esc Tab Up Down Left Right Enter Control C Paste",
+            true
+        ])
+    );
+    paste(&s, &pane, "cat -v");
+    s.wait_text(&pane, "cat -v");
+    std::thread::sleep(Duration::from_millis(300));
+    wide.js(&format!(
+        "(t => {{ for (const k of ['Down', 'Up', 'Enter']) t.keys.querySelector(`.key[aria-label=\"${{k}}\"]`).click(); }})({t})"
+    ));
+    s.wait_text(&pane, "^[[B^[[A");
+
+    let mouse = Page::open(&s, 951, 669);
+    mouse.goto(&format!("#/s/alpha/p/{pane}"));
+    mouse.wait("the pane", &format!("(t => !!t && t.chan !== null)({t})"));
+    assert_eq!(mouse.js(&format!("{t}.keys === null")), json!(true));
+}

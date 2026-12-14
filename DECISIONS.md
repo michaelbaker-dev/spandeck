@@ -2839,3 +2839,11 @@ The owner: "it should be seamless just like any other app". What was wrong: a fi
 - **On Android a held finger on the screen's or the history's text is left to the device** (it selects); the pane's menu is its button in the strip.
 - **Not changed, and why.** A plain drag with a mouse in a pane whose program listens for the mouse (Claude Code, Codex) still goes to the program; Option (Mac) or Shift makes it a selection. Giving the drag to the page would take the mouse from the program.
 - **Tests.** Merge tier, a phone-sized browser: the layer is where the terminal drew the text, is what a finger lands on, keeps a selection while the pane prints, and the Paste key types once and runs nothing (`crates/cli/tests/phonescroll.rs`). Every change: the keys (`crates/cli/tests/phase2.rs`). **Not run: a real phone.** Whether a held finger brings up iOS's Copy over the layer, and how its handles behave while the keyboard is up, is for the owner to try.
+
+## The keys a finger's keyboard lacks, on any screen with only a finger (14 Dec 2026, the owner's report from a folding phone)
+
+The owner's folding phone, open, is wider than a phone's layout (760 px), so the deck drew a computer's: a terminal and no row of keys. Its keyboard has no arrows, Esc, Tab or Ctrl, and the two arrows above it are the browser's (the field before, the field after). A menu an agent draws in its terminal (trust this folder, a choice of three) could not be moved in. An iPad with no keyboard attached is the same.
+
+- **A terminal has the row itself where a finger is all there is** (`term.js`: the primary pointer is coarse and no pointer is fine): Esc, Tab, the four arrows, Enter, Ctrl+C and Paste, under the terminal, each 44 px high. A key is sent as if typed, and the terminal keeps the keyboard. The phone's view keeps its own row above its message box; a device with a mouse or a trackpad has none, as before.
+- **Hidden while this window only watches the pane**, and back when it takes control.
+- Not known without the device: that an iPad with a keyboard and no trackpad is told apart (it is taken for a finger's, and has the row).
