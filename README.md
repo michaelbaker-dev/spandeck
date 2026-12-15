@@ -45,7 +45,7 @@ Read `DECISIONS.md` before changing anything. It wins over every other document.
 
 ## Status
 
-Version 0.4.33. It is built on one Linux arm64 machine and tested there and in CI on
+Version 0.4.34. It is built on one Linux arm64 machine and tested there and in CI on
 macOS, Linux and Windows, and is in daily use on a fleet of Linux machines, Macs and one
 Windows 11 PC, mostly from a phone. Windows is new since 0.3.0 and its programs are not
 code-signed yet: where Smart App Control is on, Windows blocks them. It is young: see
