@@ -2795,10 +2795,9 @@ function sshMachineDialog() {
   if (sshDlg) return;
   sshDlg = true;
   const plain = { autocapitalize: 'none', autocorrect: 'off', spellcheck: false, autocomplete: 'off' };
-  let lastUser = '';
-  try { lastUser = localStorage.getItem('spandeck.addUser') || ''; } catch (e) { /* no storage */ }
-  const host = h('input', { ...plain, class: 'ssh-host', placeholder: 'devbox.example.com or 10.0.0.7', 'aria-label': 'Host name or address' });
-  const user = h('input', { ...plain, class: 'ssh-user', placeholder: 'the short name of your account there', value: lastUser, 'aria-label': 'User name on that machine' });
+  const lastUser = '';
+  const host = h('input', { ...plain, class: 'ssh-host', placeholder: 'devbox.example.com, 10.0.0.7 or a Host of your ssh config', 'aria-label': 'Host name or address' });
+  const user = h('input', { ...plain, class: 'ssh-user', placeholder: 'empty: the one your ssh uses', value: lastUser, 'aria-label': 'User name on that machine (optional)' });
   const port = h('input', { ...plain, class: 'ssh-port', inputmode: 'numeric', placeholder: '22', 'aria-label': 'SSH port' });
   const pass = h('input', { ...plain, class: 'ssh-pass', type: 'password', placeholder: 'password', 'aria-label': 'Password on that machine' });
   const env = h('input', { type: 'checkbox', class: 'ssh-env' });
@@ -2811,8 +2810,6 @@ function sshMachineDialog() {
     .catch((e) => { st = { error: e.code === 'not_found' ? `${api.station} runs a spandeck from before this: update it first.` : e.message }; redraw(); });
   const submit = () => {
     if (!host.value.trim()) return host.focus();
-    if (!user.value.trim()) return user.focus();
-    try { localStorage.setItem('spandeck.addUser', user.value.trim()); } catch (e) { /* no storage */ }
     const params = { host: host.value.trim(), user: user.value.trim(), pane_env: env.checked };
     if (port.value.trim()) params.port = Number(port.value.trim());
     // The password goes in this one request and is dropped from the page.
@@ -2824,7 +2821,7 @@ function sshMachineDialog() {
   };
   const form = (label) => h('form', { onsubmit: (e) => { e.preventDefault(); submit(); } },
     field('Host', host, 'Its name or address, as you would give it to ssh.'),
-    field('Your user name there', user),
+    field('User name (optional)', user, 'Leave it empty to connect as `ssh host` does: with the user name of your ~/.ssh/config for that host, else your name on this machine.'),
     field('Password', pass, st.keychain
       ? `Leave it empty if a key of yours already lets ${st.station} in. It is used for one connection. ${st.station} then adds a key of its own for this link there, and reconnects with that: the password is not kept. Only if the server takes no key is the password kept, in this machine's keychain, and used to sign in again, once each time.`
       : `Leave it empty if a key of yours already lets ${st.station} in. It is used for one connection. ${st.station} then adds a key of its own for this link there, and reconnects with that: the password is not kept. If the server takes no key you are asked again when the connection is gone: ${st.station} has no keychain to keep a password in.`),
@@ -2858,7 +2855,7 @@ function sshMachineDialog() {
       h('div', { class: 'row end' }, closeBtn('Done'), h('button', { class: 'primary ssh-links', onclick: () => { d.close(); loadLinks(); linksPanel(); } }, 'Open Links'))];
     const at = SSH_STEPS.findIndex(x => x[0] === a.stage);
     return [
-      h('p', {}, `Adding ${String(a.name)} as ${String(a.user)}.`),
+      h('p', {}, a.user ? `Adding ${String(a.name)} as ${String(a.user)}.` : `Adding ${String(a.name)}.`),
       h('ol', { class: 'add-steps' }, SSH_STEPS.map(([, label], i) => h('li', { class: i < at ? 'done' : i === at ? 'now' : '' }, h('span', { 'aria-hidden': 'true' }, i < at ? '✓' : i === at ? '›' : '·'), label + (i === at ? '…' : '')))),
       log, h('div', { class: 'row end' }, closeBtn('Hide'))];
   }

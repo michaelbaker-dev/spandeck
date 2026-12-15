@@ -952,7 +952,7 @@ fn add_a_machine_in_the_deck_leads_to_a_machine_reached_over_ssh() {
     // A wrong password first: said in the dialog, with the boxes kept.
     let fill = |password: &str| {
         page.js(&format!(
-            "(d => {{ const set = (c, v) => {{ const i = d.querySelector(c); i.value = v; i.dispatchEvent(new Event('input', {{ bubbles: true }})); }}; set('.ssh-host', 'devbox'); set('.ssh-user', 'me'); set('.ssh-pass', '{password}'); d.querySelector('form').requestSubmit(); }})(document.querySelector('.ssh-dialog'))"
+            "(d => {{ const set = (c, v) => {{ const i = d.querySelector(c); i.value = v; i.dispatchEvent(new Event('input', {{ bubbles: true }})); }}; set('.ssh-host', 'devbox'); set('.ssh-pass', '{password}'); d.querySelector('form').requestSubmit(); }})(document.querySelector('.ssh-dialog'))"
         ));
     };
     fill("not-the-password");
@@ -977,6 +977,9 @@ fn add_a_machine_in_the_deck_leads_to_a_machine_reached_over_ssh() {
     shoot(&page, "ssh-done");
     has(said, "devbox is linked to near");
     has(said, "No password is kept");
+    // No user name was given: the link is `ssh devbox`, as the owner's own
+    // ssh would connect, and no name was made up for it.
+    assert!(!said.contains("@devbox"), "{said}");
     assert!(!said.contains(PASSWORD), "{said}");
     page.js("document.querySelector('.ssh-dialog .ssh-links').click()");
     page.wait(

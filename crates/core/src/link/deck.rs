@@ -195,9 +195,12 @@ impl Daemon {
                 "the host is a name or an address: letters, digits, `.`, `-`, `_` and `:`",
             ));
         }
-        if !plain_user(&user) {
+        // No user name is `ssh host`: the name ssh itself would use (the
+        // `User` of the owner's `~/.ssh/config` for that host, else their
+        // name on this machine).
+        if !user.is_empty() && !plain_user(&user) {
             return Err(invalid(
-                "the user name is letters, digits, `.`, `-` and `_`",
+                "the user name is letters, digits, `.`, `-` and `_`, or left empty for the one your ssh uses",
             ));
         }
         let port = match &params["port"] {
@@ -207,7 +210,11 @@ impl Daemon {
                 None => return Err(invalid("the port is a number from 1 to 65535")),
             },
         };
-        let destination = format!("{user}@{host}");
+        let destination = if user.is_empty() {
+            host.clone()
+        } else {
+            format!("{user}@{host}")
+        };
         let default = carrier_of(std::slice::from_ref(&destination))
             .map_err(invalid)?
             .1;

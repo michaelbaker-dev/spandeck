@@ -443,7 +443,10 @@ flowchart LR
 Install spandeck on the machine you sit at (a Mac, Linux or Windows) and start it.
 
 **From the Control Deck** (a Mac or Linux): **Add a machine**, then **Add a machine over
-SSH…**. Give the host, your user name there and, if the server wants one, your password.
+SSH…**. Give the host and, if the server wants one, your password. The user name is
+optional: left empty, the station connects as `ssh host` does, with the user name of your
+`~/.ssh/config` for that host (the host may be a `Host` of that file), else your name on
+this machine.
 The station connects once with it, adds a key of its own for the link to
 `~/.ssh/authorized_keys` there, installs spandeck there and opens the link. From then on
 the link reconnects with that key and no password is kept. If the server takes no key,
