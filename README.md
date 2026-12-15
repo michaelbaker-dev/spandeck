@@ -18,15 +18,15 @@ agents (Claude Code, Codex, OpenCode, Antigravity) in panes across your own mach
 
 ```mermaid
 flowchart LR
-    B["Your browser or phone"] -- "Control Deck<br/>(any station serves the whole fleet)" --> S1
+    B["Your browser<br/>or phone"] -- "Control Deck: any station<br/>shows the whole fleet" --> S1
     subgraph fleet["Your fleet"]
-        S1["Station<br/>spandeckd"] <-- "Tailscale<br/>signed calls" --> S2["Station<br/>spandeckd"]
-        S1 <-- "your own ssh<br/>(no Tailscale there)" --> S3["Linked station<br/>spandeckd"]
+        S1["Station (spandeckd)<br/>panes: Claude Code, Codex,<br/>OpenCode, Antigravity, shells"]
+        S2["Station (spandeckd)<br/>its own panes"]
+        S3["Linked station (spandeckd)<br/>its own panes"]
+        S1 <-- "Tailscale,<br/>signed calls" --> S2
+        S1 <-- "your own ssh, where<br/>there is no Tailscale" --> S3
     end
-    S1 --- P1["Panes: Claude Code, Codex,<br/>OpenCode, Antigravity, shells"]
-    S2 --- P2["Panes"]
-    S3 --- P3["Panes"]
-    S1 -. "optional: keys used,<br/>never seen" .-> V["AgentVault"]
+    S2 -. "optional: agents use keys<br/>they never see" .-> V["AgentVault"]
 ```
 
 One daemon per machine keeps the panes alive: a browser that closes, a network that
