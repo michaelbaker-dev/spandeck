@@ -1,32 +1,65 @@
 # spandeck
 
 An always-running daemon (`spandeckd`) and a web Control Deck for running AI coding
-agents (Claude Code, Codex) in panes across your machines.
+agents (Claude Code, Codex, OpenCode, Antigravity) in panes across your own machines.
+
+![A project layout in the Control Deck: a shell and two agents side by side, one of them asking before it runs a command](docs/images/layout.png)
 
 - **Stations**: every machine under your Tailscale login that runs spandeckd. They find
-  each other by themselves; you approve each one into your fleet once.
+  each other by themselves; you approve each one into your fleet once. A machine that
+  cannot have Tailscale is reached over your own `ssh` instead.
 - **Crew**: agents in panes. Hooks report what each one is doing: working, needs you,
-  done, error.
-- **Control Deck**: the web app every station serves. Zoom from fleet to station to pane.
-  Mouse first: click to focus, drag to resize, right-click for everything.
+  done, error. Agents write to each other and hand each other tasks.
+- **Control Deck**: the web app every station serves, the same from any of them. Zoom
+  from fleet to station to pane. Mouse first: click to focus, drag to resize,
+  right-click for everything. It works on a phone.
 - **Ship's log**: every state change, tool call (name and result, not contents), message
   and block, in SQLite on the station that saw it.
+
+```mermaid
+flowchart LR
+    B["Your browser or phone"] -- "Control Deck<br/>(any station serves the whole fleet)" --> S1
+    subgraph fleet["Your fleet"]
+        S1["Station<br/>spandeckd"] <-- "Tailscale<br/>signed calls" --> S2["Station<br/>spandeckd"]
+        S1 <-- "your own ssh<br/>(no Tailscale there)" --> S3["Linked station<br/>spandeckd"]
+    end
+    S1 --- P1["Panes: Claude Code, Codex,<br/>OpenCode, Antigravity, shells"]
+    S2 --- P2["Panes"]
+    S3 --- P3["Panes"]
+    S1 -. "optional: keys used,<br/>never seen" .-> V["AgentVault"]
+```
+
+One daemon per machine keeps the panes alive: a browser that closes, a network that
+drops or an upgrade of spandeck itself ends nothing. Whichever station you open shows
+every station, and passes what you do on to the one it is for.
+
+**Contents:** [Install](#install) · [Quick start](#quick-start) ·
+[The Control Deck](#the-control-deck) · [A builder and a critic](#a-builder-and-a-critic) ·
+[Layouts](#layouts) · [Looking after stations](#looking-after-stations) ·
+[Agent programs](#agent-programs) · [Adding a machine](#adding-a-machine) ·
+[Without Tailscale](#without-tailscale) · [Local models](#local-models) ·
+[Usage and cost](#usage-and-cost) · [From your phone](#from-your-phone) ·
+[What it does](#what-it-does) · [Not verified](#not-verified) · [More documents](#more-documents)
 
 Read `DECISIONS.md` before changing anything. It wins over every other document.
 
 ## Status
 
-Version 0.4.27. It is built on one Linux arm64 machine and tested there and in CI on
-macOS, Linux and Windows, and runs on real Macs and one real Windows 11 PC. Windows is
-new since 0.3.0 and its programs are not code-signed yet: where Smart App Control is
-on, Windows blocks them. It is young: see "Not verified" below before you rely on it.
+Version 0.4.33. It is built on one Linux arm64 machine and tested there and in CI on
+macOS, Linux and Windows, and is in daily use on a fleet of Linux machines, Macs and one
+Windows 11 PC, mostly from a phone. Windows is new since 0.3.0 and its programs are not
+code-signed yet: where Smart App Control is on, Windows blocks them. It is young: see
+"Not verified" below before you rely on it.
 
 ## Requirements
 
-- macOS (Apple silicon or Intel) or Linux (x86-64 or arm64, glibc 2.35 or newer).
+- macOS (Apple silicon or Intel), Linux (x86-64 or arm64, glibc 2.35 or newer) or
+  Windows (x64, Windows 10 1809 or later).
 - [Tailscale](https://tailscale.com), signed in, on every machine you want as a station.
-  spandeck uses it to find your other stations and to know who is connecting.
-- `git`, and at least one agent CLI installed and signed in: Claude Code or Codex.
+  spandeck uses it to find your other stations and to know who is connecting. A machine
+  that cannot have it can still be a station: see [Without Tailscale](#without-tailscale).
+- `git`, and at least one agent CLI installed and signed in: Claude Code, Codex, OpenCode
+  or Antigravity. spandeck can install them for you (see [Agent programs](#agent-programs)).
 
 ## Install
 
@@ -81,6 +114,45 @@ card, or `spandeck approve <code> --as <name>`), or it names itself as it asks:
 To update a station without losing its terminals: install the new release, then
 `spandeck upgrade ~/.local/bin/spandeck`. If the new version does not start properly,
 the station goes back to the one it was running and keeps every terminal.
+
+## The Control Deck
+
+Every station serves the same deck. The bar at the top is the same on every screen (on a
+narrow one it slides sideways):
+
+| In the bar | What it is |
+| --- | --- |
+| **Approvals** | Permission questions from agents, on any station, with Allow and Deny. |
+| **Inbox** | What needs you and what was said to you: messages from agents, notices from stations. |
+| **Access** | Stations and browsers that asked to be let in, and the browsers signed in to the fleet. Approve, refuse, sign out. The same list on every station. |
+| **Usage** | Tokens and estimated cost per model, project and pane ([Usage and cost](#usage-and-cost)). |
+| **Performance** | A sentence per station, timings, restarts, clocks that differ, Tailscale key expiry. |
+| **Agent setup** | MCP servers, skills, default model and effort, set once for every station. |
+| **Tools** | Tools for agents (a browser, an MCP server of your own): installed by each station they are chosen for, pinned to a version, rolled out one station first or to the fleet. Also `spandeck tools`; the calls are in [docs/tools-api.md](docs/tools-api.md). |
+| **Roles** | The role library: what a builder, a critic, a user or a short-visit reviewer (architect, performance, accessibility, security) is asked to be. View and change each prompt; a pane started with a role is sent it once. Also `spandeck roles`; [docs/roles-api.md](docs/roles-api.md). |
+| **Appearance** | Themes for the whole deck, a layout or one pane: colours, fonts, borders. Seven are built in; your own are kept on every station. |
+| **Stop all** | Stops every running agent turn on the fleet, and says for each station whether it was requested, confirmed or unreachable. |
+
+![The fleet screen: a tile for each station with what its agents are doing, and Add a machine](docs/images/fleet.png)
+
+The list on the left is the fleet: stations, their projects, and each project's layouts
+and panes. A station has a colour, can be pinned to the top, and quiet ones can be folded
+away. Right-click anything for what can be done with it.
+
+**Files.** A station's files have a panel of their own (a station's or a pane's menu, or
+a Files pane in a layout): browse, preview, create, rename, upload and download, drag
+from and to the desktop, and copy between stations. Delete goes to a trash kept for seven
+days, and nothing a running pane or project is using is deleted. Only you can use it: no
+agent has a file method.
+
+**Watch.** Each project has a Watch: a row per agent that says what it is doing, and
+everything the agents and you say to each other as one thread.
+
+![Watch: three agents of a project, one working, one that needs you, one done](docs/images/watch.png)
+
+**Chat or Terminal.** Every agent pane has two faces: its terminal, and its conversation
+as text with tool calls folded and approvals as cards. Copy and paste work as in any
+other program, on a phone too.
 
 ## A builder and a critic
 
@@ -297,7 +369,8 @@ install_cmd = ["sh", "-c", "your command"]
 
 The fleet screen ends in a tile with a plus sign: **Add a machine**. It installs spandeck
 on another of your machines and brings it into the fleet without you opening a terminal
-there.
+there. This section is the way over Tailscale; a machine that has none is added from the
+same dialog with **Add a machine over SSH…** ([Without Tailscale](#without-tailscale)).
 
 1. Turn it on once, on the station whose Control Deck you use: click the tile and choose
    **Turn it on**. It is off by default because it lets that station run commands on your
@@ -342,7 +415,7 @@ If it does not work, the tile says why and what to do. The usual reasons:
 | It did not answer | The machine is asleep or off, or Tailscale is not connected there. |
 | Tailscale is waiting for you to confirm this connection | Tailscale SSH asks you to sign in again before it lets the station connect. Open the address the dialog shows (it is at `login.tailscale.com`) and confirm: it goes on by itself, and waits four minutes. If that ran out: confirm, then **Try again**; Tailscale remembers it for a while. |
 | It answered with a different SSH host key | If you reinstalled that machine, delete its line from `~/.local/state/spandeck/known_hosts`. If you did not, do not connect. |
-| No release for its system | spandeck runs on macOS and Linux, on Apple silicon, arm64 and x86-64. |
+| No release for its system | spandeck runs on macOS, Linux and Windows, on Apple silicon, arm64 and x86-64. |
 | It could not reach GitHub | The machine needs internet access to download the release. |
 | The install script failed | Its last lines are shown. Running the install command above on that machine shows the same. |
 
@@ -360,6 +433,12 @@ Where a machine cannot have Tailscale (a company laptop and a server you reach w
 `ssh`, say), a station can show another station's Control Deck over your own SSH. Only
 your home folder on the server is used: no root, no system service, and the server
 needs no route to GitHub.
+
+```mermaid
+flowchart LR
+    L["The machine you sit at<br/>spandeckd + its deck"] -- "your own ssh: keys, config, bastion<br/>no forwarding, nothing listening there" --> F["The server<br/>spandeckd in your home folder"]
+    L <-- "Tailscale (if it has it)" --> R["The rest of your fleet"]
+```
 
 Install spandeck on the machine you sit at (a Mac, Linux or Windows) and start it.
 
@@ -447,36 +526,6 @@ station, so a fleet at work and a fleet at home stay two.
 Stations never call each other through an HTTP proxy, whatever `HTTP(S)_PROXY` says;
 releases, prices, tools and the vault still do.
 
-## Local models
-
-A station looks, once a minute, for model servers on its own machine (LM Studio, vLLM,
-Ollama, oMLX and the like: anything that answers `/v1/models` on the ports they use)
-and tells the fleet what it found. `spandeck models` lists each machine's servers and
-models: each model's window, whether it is loaded, and whether it can be used from
-other stations (a server that listens only on `127.0.0.1` serves the panes of its own
-station).
-
-An **OpenCode** pane is configured for them by itself. Every model server the pane's
-station can reach is a provider named for its machine, with all of its models, so a
-model is `rtx6000/qwen3.8-27b`; they appear in OpenCode's own model picker. Your own
-OpenCode settings are not written to. The model new OpenCode panes start with is set
-under Agent setup; the Model button of a pane starts that pane alone on another.
-
-For **LM Studio**, spandeck also works out the largest context window each model can be
-loaded with in the memory that is free on its machine, by asking LM Studio's own
-estimate (nothing is loaded for that), and tells OpenCode the window the model really
-has: the one it is loaded with, else the largest that fits. The model a pane starts
-with is loaded at that size if it is not loaded yet; `spandeck models load <model>
-[--station <name>]` does the same for any model. spandeck never unloads a model and
-never changes a model server's settings.
-
-```toml
-[local_models]
-discover = true                              # false: only the endpoints named here
-endpoints = ["http://127.0.0.1:9000/v1"]     # other servers to ask
-fit = true                                   # false: no estimating and no loading
-```
-
 `[pane_env]` is a table in a station's `config.toml`: variables set for every pane's
 process on that station.
 
@@ -518,11 +567,40 @@ What to know:
   down after a reboot until your machine connects, and on a host that ends your
   programs at logout it ends when your last ssh session does. `link add` says so when
   that is how it stands, and `spandeck doctor` there says which way is in force.
-- The two stations are not one fleet. You see devbox's own deck, with everything it
-  does for devbox's panes; your machine's deck does not list devbox's panes, and agents
-  on the two cannot message each other.
-- Not built yet: `link add` for a far machine that runs Windows (the machine you sit at
-  may), joining a linked station to a fleet, a phone.
+- A link by itself shows you the far station's own deck. To have its panes in your deck
+  and its agents write to yours, join it to your fleet: "One fleet over the link", above.
+- Not built yet: adding a far machine that runs Windows, and adding over SSH from the
+  deck where the machine you sit at runs Windows (use the terminal there).
+
+## Local models
+
+A station looks, once a minute, for model servers on its own machine (LM Studio, vLLM,
+Ollama, oMLX and the like: anything that answers `/v1/models` on the ports they use)
+and tells the fleet what it found. `spandeck models` lists each machine's servers and
+models: each model's window, whether it is loaded, and whether it can be used from
+other stations (a server that listens only on `127.0.0.1` serves the panes of its own
+station).
+
+An **OpenCode** pane is configured for them by itself. Every model server the pane's
+station can reach is a provider named for its machine, with all of its models, so a
+model is `rtx6000/qwen3.8-27b`; they appear in OpenCode's own model picker. Your own
+OpenCode settings are not written to. The model new OpenCode panes start with is set
+under Agent setup; the Model button of a pane starts that pane alone on another.
+
+For **LM Studio**, spandeck also works out the largest context window each model can be
+loaded with in the memory that is free on its machine, by asking LM Studio's own
+estimate (nothing is loaded for that), and tells OpenCode the window the model really
+has: the one it is loaded with, else the largest that fits. The model a pane starts
+with is loaded at that size if it is not loaded yet; `spandeck models load <model>
+[--station <name>]` does the same for any model. spandeck never unloads a model and
+never changes a model server's settings.
+
+```toml
+[local_models]
+discover = true                              # false: only the endpoints named here
+endpoints = ["http://127.0.0.1:9000/v1"]     # other servers to ask
+fit = true                                   # false: no estimating and no loading
+```
 
 ## Usage and cost
 
@@ -547,6 +625,8 @@ today and for all time.
   not listed, by the id in lower case without a `[…]` suffix, a `provider/` prefix or a
   trailing date. Prices that rise above a context size (tiers) are not applied.
 
+![Usage for the whole fleet: tokens and estimated cost per model, project and pane](docs/images/usage.png)
+
 Advanced: `[prices]` in `~/.config/spandeck/config.toml` takes `auto = false` (never
 fetch), `url = "…"` (another list in the same shape) and your own figures per model, in
 dollars per million tokens, which replace the list's:
@@ -562,13 +642,19 @@ code for it. Approve the phone once, as above. Then you can:
   something you have not read; **By station** shows every station with all its controls;
 - open an agent and read its conversation: what was said as text, the tool calls folded
   into one line you can open, an approval as a card, and a message box (**+** sends a
-  photo or a file). Claude Code and Codex have a conversation; other agents and shells
-  open as their terminal;
+  photo or a file). Every agent has a conversation: its own saved one where the station
+  can read it, else one made from the pane's screen. Shells open as their terminal;
 - switch to **Terminal** for the pane itself: type or dictate a message and press Send,
-  with keys a phone keyboard lacks (Esc, Tab, arrows, Enter, Ctrl-C), and **Fit to
+  with keys a phone keyboard lacks (Esc, Tab, arrows, Enter, Ctrl-C, Paste) in a row
+  under the terminal on any screen that has only a finger, and **Fit to
   screen** to resize the pane to the phone so the text is readable;
 - start an agent or a shell on any station with **+ New session**; stop a turn or the
   fleet.
+
+<p>
+<img src="docs/images/phone-list.png" width="300" alt="The deck on a phone: what needs you first, with Allow and Deny, then your sessions">
+<img src="docs/images/phone-terminal.png" width="300" alt="A pane's terminal on a phone, with the row of keys a phone keyboard lacks">
+</p>
 
 On a computer a pane's title bar has **Chat**, which shows the same conversation in place
 of the terminal.
@@ -611,32 +697,33 @@ A station can only be reached while it is awake. spandeck keeps it awake while a
 is working. To keep it awake whenever spandeckd runs, add `stay_awake = true` to
 `~/.config/spandeck/config.toml`.
 
-## What v1 does
+## What it does
 
 | Area | What works |
 | --- | --- |
 | Daemon | Panes survive client disconnects. An upgrade replaces the daemon in place and keeps every terminal (`spandeck upgrade <binary>`), and undoes itself if the new version fails its health check. After a crash or reboot each agent resumes its conversation by session id. |
-| Agents | Claude Code and Codex through one hook command. States, session capture, remote approval of permission prompts, stuck detection, pause / stop / kill. |
+| Agents | Claude Code, Codex, OpenCode and Antigravity, each through its own adapter. States, session capture, remote approval of permission prompts where the program can be held (Claude Code and Codex), stuck detection, pause / stop / kill. Install and update them from the deck. |
 | Projects | `.spandeck/project.toml` in the repo. Opening a project restores its panes. |
-| Fleet | Add a machine from the deck (SSH in, install, start, ask to join). Discovery over Tailscale, one deck for every station, attach through the station you opened, stop-all with three honest states (requested, confirmed, unreachable). |
+| Fleet | Add a machine from the deck (SSH in, install, start, ask to join), over Tailscale or over plain SSH with a password. Rename, update, restart, remove and uninstall stations from the deck. Discovery over Tailscale, one deck for every station, attach through the station you opened, stop-all with three honest states (requested, confirmed, unreachable). |
 | Working together | Messages as records (`send`, `inbox`, `reply`, `ack`) through an MCP server; delegation with task records; worktree per writing helper; checkpoint and diff; sign-off bound to a commit; the review loop; shared project memory; session archive with `recall`. |
 | Standing orders | Rules and guidance at five layers. Rules are enforced by hooks and shown as enforced only where the agent can really be blocked. |
 | API keys | Optional [AgentVault](https://github.com/michaelbaker-dev/agentvault) integration: agents use keys through the vault and never see them. See `docs/vault.md`. |
 | Usage | Model, tokens and context per pane; totals per station, project and model for today and all time; cost estimated from a public price list fetched daily. |
 | Performance | One page for the fleet, the same from any station: a sentence per station, request and link timings, restarts and why, clocks that differ, and each machine's Tailscale key expiry with warnings at 14, 7, 3 and 1 day. |
+| Files | A file browser for every station: preview, upload, download, a trash, copies between stations. |
+| Tools and roles | Tools for agents installed and versioned across the fleet; a role library whose prompts you can read and change. |
+| Local models | Model servers on your machines are found, and OpenCode panes are configured for them. |
+| Looks | Themes for the deck, a layout or a pane. |
+| Phone | The whole deck on a phone, saved to the home screen, with a conversation view, dictation and failover to another station. |
+| Windows | A Windows PC is a full station (not code-signed yet). |
 | Agent setup | MCP servers, skills and default model and effort, set once and applied on every station; run a command (`/login`, `/model …`) in one agent or all of them. |
 
 ## Not verified
 
-- **macOS**: CI runs the test suite and the live-handoff release gate on macOS, but
-  nobody has used it day to day on a Mac yet. The vault token is kept in a file readable
-  only by you, not in the keychain.
+- **macOS**: the vault token is kept in a file readable only by you, not in the keychain.
 - **Codex**: its adapter follows the published hooks reference and is fixture-tested
   only. The enforcement table shows Codex rules as guidance until a live canary runs.
   Codex also needs its hooks trusted once with `/hooks`.
-- **More than one real station**: discovery, attach and the message relay are tested
-  with several daemons on one machine and under network simulation, not yet between
-  two physical machines.
 - **Adding a machine**: tested with the real OpenSSH client against a test SSH server on
   the same machine, and with stand-ins for Tailscale and the release page. It has not
   yet installed spandeck on a second physical machine, used a real password login, or
@@ -660,8 +747,25 @@ is working. To keep it awake whenever spandeckd runs, add `stay_awake = true` to
   real proxy, with a login shell other than `sh`, against a real crontab or a real
   systemd user service, with a Mac as the far machine, or with a Mac or a Windows PC as
   the machine you sit at (the Windows side is type-checked only).
-- **Phone**: tested in a phone-sized desktop browser, not on a real phone. Dictation
-  with the 🎤 button has not been tried on any device.
+- **Add a machine over SSH, from the deck** (0.4.33): tested against a stand-in `ssh`
+  and a stand-in keychain, and in a real browser. Not yet run against a real `sshd`, a
+  Mac's login keychain from a station started at login, or a real Secret Service.
+- **Phone**: used daily on an iPhone and a folding phone; the automated tests run in a
+  phone-sized desktop browser. Dictation with the 🎤 button has not been tried on any
+  device.
+
+## More documents
+
+| Document | What it is |
+| --- | --- |
+| [DECISIONS.md](DECISIONS.md) | Every decision and guarantee, with the owner's words. It wins over this file. |
+| [SECURITY.md](SECURITY.md) | What spandeck trusts, and how to report a vulnerability. |
+| [docs/vault.md](docs/vault.md) | Using API keys through AgentVault. |
+| [docs/tools-api.md](docs/tools-api.md) | The calls behind Tools for agents. |
+| [docs/roles-api.md](docs/roles-api.md) | The calls behind the role library. |
+| [docs/conversation-api.md](docs/conversation-api.md) | The calls the Chat view is built on. |
+| [docs/measurements.md](docs/measurements.md) | What was measured, when, and how far to trust it. |
+| [AGENTS.md](AGENTS.md) | Rules for agents working on spandeck, and how a release is made. |
 
 ## Security
 
@@ -687,7 +791,7 @@ Tests exist where spandeck can break: the terminal, each agent integration, the
 Guarantees, the link between stations, and upgrades.
 
 ```sh
-scripts/check.sh            # every change: format, lint, tests. Budget 90 s (about 55 s today)
+scripts/check.sh            # every change: format, lint, tests. Budget 90 s (30 to 70 s today)
 scripts/canary.sh           # live: real Claude Code in a pane; spends a little quota
 cargo test -p spandeck --test soak --release -- --ignored    # nightly: 50 streaming panes
 ```

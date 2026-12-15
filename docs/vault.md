@@ -5,17 +5,36 @@ stores API keys and makes requests with them, so an agent can use a key without 
 seeing it. spandeck works without it. With it, each station holds one vault token and
 agents call provider APIs through spandeckd.
 
+```mermaid
+sequenceDiagram
+    participant A as Agent in a pane
+    participant S as spandeckd (the station)
+    participant V as AgentVault
+    participant P as Provider API
+    Note over S,V: Once, the station asks for a token,<br/>you approve it on the vault's own page
+    A->>S: vault_call(key name, path)
+    S->>V: the request, with the station's token
+    V->>P: the request, with the key attached
+    P-->>V: the reply
+    V-->>S: the reply, the key scrubbed from it
+    S-->>A: the reply
+    Note over A,S: The agent never holds the token or the key.<br/>The call is written to the ship's log.
+```
+
 ## Connect a station
 
-1. Run AgentVault on a machine in your tailnet, served over HTTPS on port 443.
+1. Run AgentVault on a machine in your tailnet, served over HTTPS. spandeck finds it by
+   itself on port 443, which is where a Linux vault listens. A vault on another port (on a
+   Mac it is 9443 or the next free one) is not found: name it, as in step 2.
 2. In the Control Deck, open **Vault**. spandeck looks for the vault among the machines
-   signed in to your own Tailscale login. A vault on a tagged machine is not searched
-   for; name it yourself in `~/.config/spandeck/config.toml`:
+   signed in to your own Tailscale login. A vault on a tagged machine, or on a port
+   other than 443, is not searched for; name it yourself in
+   `~/.config/spandeck/config.toml`:
    ```toml
    [vault]
-   url = "https://vault-machine.your-tailnet.ts.net"
+   url = "https://vault-machine.your-tailnet.ts.net"        # or …ts.net:9443
    ```
-3. Click **Connect** on a station. A small window opens on the vault's own page. Check
+3. Click **Connect** on a station, or **Connect all stations**. A small window opens on the vault's own page. Check
    the station name, approve, and the window closes. The vault passphrase is only ever
    typed there, never into the Control Deck.
 
@@ -37,14 +56,15 @@ answering, follows the one that accepts it, and tells you:
 follow_moves = true   # default false
 ```
 
-The station now holds a token named `spandeck:<machine name>`. It is saved in spandeck's
+The station now holds a token named `spandeck:<station name>` (the station's name in
+the fleet, which is the machine's name unless you gave it another). It is saved in spandeck's
 state folder, readable only by you. It can list keys and send requests through the vault,
 read-only (GET) unless you widen it at the vault, and only from that machine.
 
 ## What agents can use
 
 Nothing more to set up. Once a station is connected, every agent spandeck starts on it
-(Claude Code or Codex) has three tools from spandeck's MCP server: `vault_list`,
+(Claude Code, Codex, OpenCode or Antigravity) has three tools from spandeck's MCP server: `vault_list`,
 `vault_describe` and `vault_call`. By default an agent may use every key you allowed
 that station's token at the vault. Every call is written to the ship's log with the
 agent, key name, method, path and status, never the key.
@@ -105,11 +125,13 @@ Detection is by pattern, so it is best-effort.
 
 ## Disconnect
 
-**Disconnect** makes the station forget its token. Revoke `spandeck:<machine name>` on
+**Disconnect** makes the station forget its token. Revoke `spandeck:<station name>` on
 the vault's Tokens page to end it at the vault too.
 
 ## What this does not protect against
 
+- A station with no Tailscale (one reached over a link) cannot connect to a vault: the
+  vault listens on its tailnet only and knows a caller by its Tailscale identity.
 - An agent can still misuse a key it is allowed to call, within what the token permits.
 - Anyone with your user account on a station can read the token file.
 - A key an agent gets some other way (a `.env` file, your shell) is outside the vault.

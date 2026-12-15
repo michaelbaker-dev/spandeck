@@ -24,14 +24,22 @@ Every bug, update and feature goes through an issue on GitHub (issue #1 has the 
    `scripts/check.sh`, the merge tier for what changed, and the full workspace tests. Before
    calling it done, test end to end on real machines everything the change touches; Tailscale is
    always checked with `scripts/canary.sh` and `docs/beta-checklist.md`.
-3. **A release candidate.** Tag `vX.Y.Z-rcN`, on the owner's word, and comment on the issue with
+3. **The documents say what the release does, before it is tagged.** For everything new or
+   changed since the last release: `README.md` (the section it belongs to, the "What it does"
+   table, "Not verified" with what was and was not run for real, and the version under
+   Status), the document in `docs/` it touches, and `DECISIONS.md`. A picture in
+   `docs/images/` that no longer shows the deck as it is, is taken again
+   (`SPANDECK_SHOTS=<folder> cargo test --test phase2 -- --ignored screenshots`, with a shell
+   prompt that names nobody). The comment on the issue and the release's notes say the same
+   in short. No tag while a document describes the release before.
+4. **A release candidate.** Tag `vX.Y.Z-rcN`, on the owner's word, and comment on the issue with
    the tag, what changed and what to test. It is a prerelease: no station is offered it unless it
    is named (`spandeck update vX.Y.Z-rcN`). `spandeck update <earlier version>` rolls back.
-4. **The testing machine reports** on the issue: versions, steps, what was seen. A failure is a
+5. **The testing machine reports** on the issue: versions, steps, what was seen. A failure is a
    comment on the same issue; a new problem is a new issue.
-5. **Done.** When the acceptance test passes, tag the final `vX.Y.Z` and close the issue with it.
-6. **One machine pushes code.** Testing machines read, comment and file issues, and never push
+6. **Done.** When the acceptance test passes, tag the final `vX.Y.Z` and close the issue with it.
+7. **One machine pushes code.** Testing machines read, comment and file issues, and never push
    code or tags.
-7. **The repository is public.** Nothing private (networks, hosts, addresses, employers) goes into
+8. **The repository is public.** Nothing private (networks, hosts, addresses, employers) goes into
    an issue or a comment. Security problems go through Security → Report a vulnerability
    (`SECURITY.md`).
