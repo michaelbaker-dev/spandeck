@@ -408,6 +408,44 @@ pub fn own_session(cmd: &mut Command) {
     }
 }
 
+/// Start `cmd` with two pipes of its own, which it finds as descriptors 3
+/// (what is written to it) and 4 (what it writes): how a Chrome is driven
+/// with no port anything else on the machine could connect to
+/// (`--remote-debugging-pipe`; core/browser.rs). Returned: the child, the
+/// end to write to it, and the end to read from it.
+pub fn spawn_piped(cmd: &mut Command) -> io::Result<(std::process::Child, File, File)> {
+    let (to_r, to_w) = io::pipe()?;
+    let (from_r, from_w) = io::pipe()?;
+    let (a, b) = (to_r.as_raw_fd(), from_w.as_raw_fd());
+    // SAFETY: fcntl, dup2 and close are async-signal-safe. The two ends are
+    // first copied out of the way, so that neither is at 3 or 4 when the
+    // other is put there; what dup2 makes is kept across the exec.
+    unsafe {
+        cmd.pre_exec(move || {
+            let (a2, b2) = (
+                libc::fcntl(a, libc::F_DUPFD, 10),
+                libc::fcntl(b, libc::F_DUPFD, 10),
+            );
+            if a2 < 0 || b2 < 0 || libc::dup2(a2, 3) < 0 || libc::dup2(b2, 4) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            libc::close(a2);
+            libc::close(b2);
+            Ok(())
+        });
+    }
+    let child = cmd.spawn()?;
+    drop((to_r, from_w));
+    Ok((
+        child,
+        File::from(OwnedFd::from(to_w)),
+        File::from(OwnedFd::from(from_r)),
+    ))
+}
+
+/// Whether `spawn_piped` is built for this system.
+pub const PIPED_CHILD: bool = true;
+
 /// Start a program that goes on after this one ends, with no terminal.
 pub fn spawn_detached(cmd: &mut Command) -> io::Result<()> {
     cmd.stdin(Stdio::null())

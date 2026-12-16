@@ -21,6 +21,9 @@
 //!   a pane's use  `tree_usage`, `TreeUse`: processor time and memory of
 //!                 everything a pane's program started (Linux and macOS;
 //!                 nothing on Windows)
+//!   a driven      `spawn_piped`, `PIPED_CHILD`: a child with a pipe to it and
+//!   program       one from it, beside its own input and output (a browser
+//!                 pane's Chrome; not on Windows)
 //!   shells        `default_shell`, `shell_line`
 //!   a console     `stdin_raw`
 //!

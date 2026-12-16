@@ -1174,15 +1174,15 @@ export class PaneTerm {
       h('span', { class: 'ico-wrap', title: iconName(p.icon) }, paneIcon(p.icon)),
       h('span', { class: 'strip-name', title: p.address }, p.name),
       // What kind of pane this is, in a word: its terminal (its other face says Chat).
-      kindTag('term'),
+      kindTag(p.browser ? 'web' : 'term'),
       p.agent !== 'shell' ? h('span', { class: 'chip' }, p.agent_name) : null,
       p.role ? h('span', { class: 'chip' }, p.role) : null,
       this.guest ? h('span', { class: 'chip guest', title: `A guest in this layout: this pane is ${this.guest}` }, this.guest) : null,
       h('span', { class: 'strip-activity' }, activity),
       // The folder its program was started in; a long path loses its beginning.
       // With the file explorer (files.js) the folder opens it, and so does the button before it.
-      files ? h('button', { class: 'strip-files', title: `Files on ${this.station}, at this pane's folder`, 'aria-label': `Files of ${p.name}`, onclick: files }, fileIcon('folder')) : null,
-      p.cwd ? h('span', { class: 'strip-note strip-cwd mono' + (files ? ' opens' : ''), title: `The folder ${p.agent === 'shell' ? 'this shell' : 'this agent'} was started in: ${p.cwd}${files ? '. Click to see its files.' : ''}`, 'aria-label': `Folder: ${p.cwd}`, ...(files ? { role: 'button', tabIndex: 0, onclick: files, onkeydown: (e) => { if (e.key === 'Enter') files(); } } : {}) }, '\u200e' + p.cwd) : null,
+      files && !p.browser ? h('button', { class: 'strip-files', title: `Files on ${this.station}, at this pane's folder`, 'aria-label': `Files of ${p.name}`, onclick: files }, fileIcon('folder')) : null,
+      p.cwd && !p.browser ? h('span', { class: 'strip-note strip-cwd mono' + (files ? ' opens' : ''), title: `The folder ${p.agent === 'shell' ? 'this shell' : 'this agent'} was started in: ${p.cwd}${files ? '. Click to see its files.' : ''}`, 'aria-label': `Folder: ${p.cwd}`, ...(files ? { role: 'button', tabIndex: 0, onclick: files, onkeydown: (e) => { if (e.key === 'Enter') files(); } } : {}) }, '\u200e' + p.cwd) : null,
       // What is known at a glance (chips.js): the model, the context, the
       // branch and the cost; a warning only when there is one.
       ...glance.left,

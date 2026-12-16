@@ -383,6 +383,14 @@ pub struct Config {
     /// to `.bashrc` or `.zshrc` reaches the next agent. `false`: only the
     /// station's own, as before 0.4.35.
     pub shell_env: bool,
+    /// Which Chrome (or Chromium, Edge, Brave) a browser pane runs, when
+    /// it is not one spandeck finds by itself (browser.rs).
+    pub browser: Option<String>,
+    /// `false`: the browser is started without Chrome's own sandbox, which
+    /// keeps a page that breaks out of the browser from the rest of the
+    /// machine. Only for a Chrome that cannot use one on this system, and
+    /// the owner's choice: never changed by spandeck.
+    pub browser_sandbox: bool,
 }
 
 /// `[speech]`: a recording from the deck is turned into text by a program
@@ -509,6 +517,8 @@ impl Default for Config {
             link: vec![],
             pane_env: Default::default(),
             shell_env: true,
+            browser: None,
+            browser_sandbox: true,
         }
     }
 }

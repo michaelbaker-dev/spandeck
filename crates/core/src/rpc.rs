@@ -179,6 +179,9 @@ const OWNER_LOOKS: &[&str] = &[
     "pane.conversation.detail",
     "pane.read",
     "pane.titles",
+    // What a browser pane shows, asked again and again while it is on
+    // screen (browser.rs).
+    "browser.frame",
     // The deck opened on the machine asks this by itself, once a minute.
     "tailnet.signin",
     // What the page (or a download) does by itself while a copy, a zip, a
@@ -271,6 +274,9 @@ const OWNER_READS: &[&str] = &[
     "pane.conversation.detail",
     "pane.titles",
     "pane.last_session",
+    // What a browser pane shows (browser.rs). It waits for something new,
+    // and must not hold back what the owner does meanwhile.
+    "browser.frame",
     // This station's links, for its own deck (link/signin.rs).
     "link.view",
     // The tools for agents (tools.rs): the owner's alone, since a custom
@@ -804,6 +810,8 @@ fn wait_answer(mut view: Value, message: Option<(String, String)>, timed_out: bo
 /// id, to a station of any version. Not the read-only list: `msg.inbox`
 /// marks what it returns as read, so it is done once by its id instead.
 const REPEATABLE: &[&str] = &[
+    // A browser pane's picture: asked for again, it is the picture again.
+    "browser.frame",
     "link.view",
     "tools.catalogue",
     "tools.list",
@@ -1688,6 +1696,16 @@ impl Daemon {
                 })
                 .await
                 .map_err(|e| invalid(e.to_string()))??
+            }
+            // A browser pane (browser.rs): what it shows, and what the
+            // owner does in it. The owner's alone: on no other list.
+            "browser.frame" => self.browser_call(None, &params).await?,
+            "browser.do" => {
+                let act = s(&params, "do")?.to_string();
+                if act == "frame" {
+                    return Err(invalid("that is browser.frame"));
+                }
+                self.browser_call(Some(&act), &params).await?
             }
             // The session titles of this station's panes, for the list of
             // sessions on a phone. The owner's only, as the conversation is.
@@ -3644,6 +3662,15 @@ mod tests {
             assert!(!allowed(who, "station.rename"), "{who:?}");
         }
         assert!(allowed(Authority::Owner, "station.rename"));
+        // A browser pane (browser.rs) is looked at and used by the owner
+        // alone: it holds the owner's sign-ins to web sites.
+        for m in ["browser.frame", "browser.do"] {
+            assert!(allowed(Authority::Owner, m), "{m}");
+            assert!(
+                !allowed(Authority::Agent, m) && !allowed(Authority::Peer, m),
+                "{m}"
+            );
+        }
         assert!(!not_forwarded("station.rename") && !reads("station.rename"));
         assert_eq!(class("station.rename", &json!({"name": "x"})), Class::Never);
         assert!(allowed(Authority::Peer, "fleet.renamed"));

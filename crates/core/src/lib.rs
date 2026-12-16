@@ -46,6 +46,7 @@ pub mod approvals;
 pub mod askpass;
 pub mod attach;
 pub mod beat;
+pub mod browser;
 pub mod client;
 pub mod conversation;
 pub mod daemon;

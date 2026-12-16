@@ -52,6 +52,9 @@ const PANES = {
   shell: ['Shell', () => frame('shell', el('rect', { x: 1.5, y: 2.5, width: 13, height: 11, rx: 2.5, fill: '#10151b', stroke: '#57d38c', 'stroke-width': 1.2 }), line('M4.3 6l2.4 2-2.4 2', '#57d38c'), line('M8.5 10.5h3', '#57d38c'))],
 };
 
+// A web browser in a pane (browser.js): a globe.
+PANES.browser = ['Web browser', () => frame('browser', el('circle', { cx: 8, cy: 8, r: 5.8, fill: '#10151b', stroke: '#6cb6ff', 'stroke-width': 1.2 }), line('M2.4 8h11.2M8 2.2c-2.6 2.9-2.6 8.7 0 11.6M8 2.2c2.6 2.9 2.6 8.7 0 11.6', '#6cb6ff', 1.1))];
+
 export const iconName = (kind) => (PANES[kind] || PANES.shell)[0];
 export const paneIcon = (kind) => (PANES[kind] || PANES.shell)[1]();
 

@@ -1057,6 +1057,19 @@ pub fn end_leftover_child(_pid: i32) {}
 /// Unix only: a session of its own for a shell that is asked a question.
 pub fn own_session(_cmd: &mut Command) {}
 
+/// Unix only so far: a child with two pipes of its own (core/browser.rs).
+pub fn spawn_piped(
+    _cmd: &mut Command,
+) -> io::Result<(std::process::Child, std::fs::File, std::fs::File)> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "not built for Windows yet",
+    ))
+}
+
+/// Whether `spawn_piped` is built for this system.
+pub const PIPED_CHILD: bool = false;
+
 /// A process, as `processes` lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proc {

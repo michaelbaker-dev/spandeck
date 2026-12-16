@@ -312,6 +312,12 @@ enum Cmd {
     /// Used by upgrades to check a new binary before switching to it.
     #[command(hide = true)]
     HandoffCheck,
+    /// The program of a browser pane.
+    #[command(hide = true)]
+    BrowserHost,
+    /// The station's browser, started by a browser pane.
+    #[command(hide = true)]
+    BrowserService,
 }
 
 #[derive(Subcommand)]
@@ -831,6 +837,8 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
             mcp::run(&paths)?;
             return Ok(0);
         }
+        Cmd::BrowserHost => return Ok(spandeck_core::browser::host_main()),
+        Cmd::BrowserService => return Ok(spandeck_core::browser::service_main()),
         Cmd::HandoffCheck => {
             println!(
                 "{}",
@@ -1988,6 +1996,8 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
         | Cmd::FixCodexSandbox
         | Cmd::Hook { .. }
         | Cmd::Mcp
+        | Cmd::BrowserHost
+        | Cmd::BrowserService
         | Cmd::HandoffCheck
         | Cmd::Service { .. } => unreachable!(),
     }

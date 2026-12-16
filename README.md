@@ -45,7 +45,7 @@ Read `DECISIONS.md` before changing anything. It wins over every other document.
 
 ## Status
 
-Version 0.4.36. It is built on one Linux arm64 machine and tested there and in CI on
+Version 0.4.37. It is built on one Linux arm64 machine and tested there and in CI on
 macOS, Linux and Windows, and is in daily use on a fleet of Linux machines, Macs and one
 Windows 11 PC, mostly from a phone. Windows is new since 0.3.0 and its programs are not
 code-signed yet: where Smart App Control is on, Windows blocks them. It is young: see
@@ -156,6 +156,26 @@ other program, on a phone too. Where the browser does not let a page read the cl
 opened over plain http, say), **Paste** shows a box: paste into it with the device's own
 Paste or Ctrl-V and the text goes to the pane at once. That is also how a sign-in code
 gets into an agent's terminal.
+
+**A web browser in a pane.** **+ Pane → Web browser** opens a browser that runs on the
+station and is shown in the deck: a pane like any other, alone or in a layout, on a
+phone too. So a page only that station can reach (a dev server on `localhost`, a site on
+its network) is in front of you wherever you are. It has an address box (an address, or
+words to search for), Back, Forward and Reload; you click, scroll, type and paste in it;
+**Copy** takes what is selected in the page, and pastes into a terminal pane as from
+anywhere else. A page that asks for a file takes one from the device you are at; what a
+page saves is kept in the station's `Downloads`, with **Save to this device** beside it.
+Sign-ins are kept, and shared by the browser panes of one station.
+
+- It needs Chrome or Chromium on the station (spandeck installs none). Another browser
+  program is named with `browser = "/path/to/chrome"` in `config.toml`.
+- It is yours alone: no agent can look at a browser pane or use one, and the pane's
+  terminal text says nothing of the page.
+- It is pictures of the page: there is no sound, and a film plays at the rate pictures
+  arrive. Not on a Windows station yet.
+- If Chrome says it has no sandbox it can use (a Chromium that is not from a package, on
+  some Linux systems), the pane says so and does not start. `browser_sandbox = false`
+  runs it without one: your choice, for a station whose pages you trust.
 
 ## A builder and a critic
 
@@ -750,6 +770,7 @@ is working. To keep it awake whenever spandeckd runs, add `stay_awake = true` to
 | Files | A file browser for every station: preview, upload, download, a trash, copies between stations. |
 | Tools and roles | Tools for agents installed and versioned across the fleet; a role library whose prompts you can read and change. |
 | Local models | Model servers on your machines are found, and OpenCode panes are configured for them. |
+| Web browser | A browser on a station, shown and used in a pane of the deck: address box, mouse, keyboard, copy and paste, uploads from your device, downloads to the station and on to your device. For you alone; no agent has it. |
 | Looks | Themes for the deck, a layout or a pane. |
 | Phone | The whole deck on a phone, saved to the home screen, with a conversation view, dictation and failover to another station. |
 | Windows | A Windows PC is a full station (not code-signed yet). |
@@ -791,6 +812,17 @@ is working. To keep it awake whenever spandeckd runs, add `stay_awake = true` to
   throwaway home folder on Linux, and seen on one Linux station with the owner's own
   files. Not run with `zsh` or `fish`, on a Mac, or with a real agent program reading
   a variable it needs.
+- **A web browser in a pane** (0.4.37): run on one Linux station with the Chromium that
+  Playwright installs, without its sandbox, against pages served on that machine and
+  one public site, in a desktop browser and a phone-sized one: clicks, typing (accents
+  and Japanese), paste, scrolling, a finger's tap and drag, Back and Forward, a link
+  that opens a new tab, a page's question, a file sent to a page, a file saved and
+  fetched to the device, copy from a page into a shell pane and from a terminal into a
+  page, a film and a picture drawn, a layout beside a terminal, an upgrade in place and
+  a restart; and, with two daemons on one machine, a browser on one used through the
+  other. Not run: a packaged Chrome with its sandbox, a Mac station, a real phone or
+  iPad (their keyboard and pinch), two real machines, sites that need sign-in, long
+  films, and anything with sound. Not built on Windows.
 - **Phone**: used daily on an iPhone and a folding phone; the automated tests run in a
   phone-sized desktop browser. Dictation with the 🎤 button has not been tried on any
   device.

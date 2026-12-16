@@ -22,10 +22,11 @@ import { lookEditor } from './lookedit.js';
 import { phoneLook } from './phonelook.js';
 import { toolsPanel } from './tools.js';
 import { rolesPanel, rolePick } from './roles.js';
-import { initFiles, openFiles, filesSync, filesBusy } from './files.js';
+import { initFiles, openFiles, filesSync, filesBusy, downloadFile } from './files.js';
 import { initViews, isView, viewKind, cleanView, viewLabel, viewName, viewState, viewCell, viewIcon, viewsBeforeRender, viewsAfterRender, addPaneDialog, dotKeyDialog } from './viewpanes.js';
 import { perfPage, gather, anyTrouble, keyInfo, keySteps, signInWords, lanOf, TS_MACHINES, clockWords, refreshTook, refreshAsked, refreshCorrected } from './perf.js';
 import { qrSvg } from './qr.js';
+import { browserFace } from './browser.js';
 import { initFailover } from './failover.js';
 import { sendAct } from './typed.js';
 import { initMic, micFor } from './mic.js';
@@ -805,7 +806,7 @@ function paneMenu(e, st, p, where, term) {
     overTop && '-',
     term && { label: 'Copy', hint: 'Cmd+C · Ctrl+Shift+C', disabled: !term.hasSelection(), action: () => term.copySelection() },
     term && alive && { label: 'Paste', hint: 'Cmd+V · Ctrl+Shift+V', action: () => pasteInto(term) },
-    term && { label: 'Copy everything on screen', action: () => copyScreen(st, p) },
+    term && !p.browser && { label: 'Copy everything on screen', action: () => copyScreen(st, p) },
     term && term.tracksMouse() && { note: 'To select text here, hold Option (Mac) or Shift while dragging.' },
     term && '-',
     where !== 'zoom' && { label: 'Open full size', action: () => go(paneUrl(st, p.id)) },
@@ -835,11 +836,11 @@ function paneMenu(e, st, p, where, term) {
     // notes, and the numbers of the screen (chat.js).
     ...chatMenu(st, p),
     hasCap(st, 'files') && { label: 'Files…', hint: 'this station\'s files, at its folder', action: () => filesFor(st, p) },
-    { label: 'Show changes (diff)', action: () => diffPanel(st, p) },
+    !p.browser && { label: 'Show changes (diff)', action: () => diffPanel(st, p) },
     agent && { label: 'Standing orders for this pane', action: () => ordersPanel(st, p) },
     agent && p.project && alive && { label: 'Start a review loop on its work', action: () => rpc(st, 'recipe.review', { pane: p.id }).then(() => toast('Review loop started')) },
     agent && alive && { label: 'Run a command in it…', action: () => commandDialog(st, p) },
-    { label: 'Send it a message', action: () => messageDialog(st, p) },
+    !p.browser && { label: 'Send it a message', action: () => messageDialog(st, p) },
     // Its role's prompt, again (after a compaction, or after the owner
     // changed the role): only where the station sends roles.
     agent && alive && p.role && hasCap(st, 'roles') && { label: 'Send its role again', hint: p.role, action: () => rpc(st, 'roles.send', { pane: p.id })
@@ -853,7 +854,8 @@ function paneMenu(e, st, p, where, term) {
       ? confirmBox('Restart ' + p.name + '?', 'The agent is stopped and started again in this pane. It goes back to its conversation; a turn that is running now is lost.', 'Restart', act('pane.restart'))
       : act('pane.restart')() },
     agent && { label: 'Restart with a new conversation', action: () => confirmBox('Start ' + p.name + ' afresh?', 'The agent is started again in this pane with an empty conversation. The old one stays in the archive.', 'Start afresh', act('pane.restart', { fresh: true })) },
-    !agent && { label: alive ? 'Restart the shell' : 'Start the shell again', action: () => alive ? confirmBox('Restart ' + p.name + '?', 'What is running in this shell is stopped.', 'Restart', act('pane.restart')) : act('pane.restart')() },
+    !agent && !p.browser && { label: alive ? 'Restart the shell' : 'Start the shell again', action: () => alive ? confirmBox('Restart ' + p.name + '?', 'What is running in this shell is stopped.', 'Restart', act('pane.restart')) : act('pane.restart')() },
+    p.browser && { label: alive ? 'Restart this browser pane' : 'Start this browser pane again', hint: 'at the page it shows', action: act('pane.restart') },
     { label: alive ? 'Kill and remove' : 'Remove from the list', danger: true, action: () => confirmBox('Remove ' + p.name + '?', 'The pane is closed and removed from this station.', 'Remove', act('pane.close')) },
   ]);
 }
@@ -916,7 +918,11 @@ const AGENT_CHOICES = [['claude', 'Claude Code'], ['codex', 'Codex'], ['opencode
 // `preset.agent`: what Run starts at (a shell, when a shell was asked for).
 function newPaneDialog(st, project, then, preset = {}) {
   dialog('New pane on ' + st, (close) => {
-    const agent = h('select', {}, AGENT_CHOICES.map(([v, label]) => h('option', { value: v, selected: v === preset.agent }, label)));
+    // A web browser is offered where the station has one to show (browser.js).
+    const kinds = hasCap(st, 'browser') ? [...AGENT_CHOICES, ['browser', 'Web browser']] : AGENT_CHOICES;
+    const agent = h('select', {}, kinds.map(([v, label]) => h('option', { value: v, selected: v === preset.agent }, label)));
+    const isWeb = () => agent.value === 'browser';
+    const address = h('input', { type: 'text', inputmode: 'url', autocapitalize: 'off', autocomplete: 'off', placeholder: 'an address, localhost:3000, or words to search for', 'aria-label': 'Address' });
     const name = h('input', { 'aria-label': 'Name' });
     const proj = h('select', {}, h('option', { value: '' }, '(no project)'), (S.projects.get(st) || []).map(p => h('option', { value: p.name, selected: p.name === project }, p.name)));
     const cwd = h('input', { placeholder: 'default: the project folder, or your home folder' });
@@ -945,11 +951,13 @@ function newPaneDialog(st, project, then, preset = {}) {
     const hooks = hooksTick((q) => api.on(st, 'hookstrust.choice', q), () => ({ agent: agent.value }));
     // "Role": none unless chosen. The agent is sent the role's prompt once
     // it has started (roles.js).
-    const role = rolePick({ api, hasCap, station: () => st, isAgent: () => agent.value !== 'shell' });
+    const role = rolePick({ api, hasCap, station: () => st, isAgent: () => agent.value !== 'shell' && !isWeb() });
     let canContinue = true, asked = 0, askTimer = null;
     const ask = async () => {
       const n = ++asked;
-      const isAgent = agent.value !== 'shell';
+      const isAgent = agent.value !== 'shell' && !isWeb();
+      // A browser runs in no folder and is asked none of an agent's questions.
+      rest.hidden = isWeb(); webRow.hidden = !isWeb();
       trust.refresh();
       hooks.refresh();
       role.refresh();
@@ -966,14 +974,16 @@ function newPaneDialog(st, project, then, preset = {}) {
       if (n !== asked) return;
       lastNote.textContent = lastSessionNote(r, AGENT_CHOICES.find(([v]) => v === agent.value)[1]);
     };
+    const rest = h('div', {}, field('Folder', cwd), role.row, lastRow, trust.row, hooks.row);
+    const webRow = h('div', { hidden: true }, field('Address', address, `The page is opened by a browser on ${st}, so localhost is that machine.`));
     agent.addEventListener('change', ask);
     proj.addEventListener('change', ask);
     cwd.addEventListener('input', () => { clearTimeout(askTimer); askTimer = setTimeout(ask, 350); });
     ask();
     const submit = async () => {
       clearTimeout(askTimer);
-      const resumeLast = agent.value !== 'shell' && canContinue && last.checked;
-      const params = { agent: agent.value, name: name.value.trim() || undefined, project: proj.value || undefined, cwd: cwd.value || undefined, resume_last: resumeLast || undefined, trust_folder: trust.value(), trust_hooks: hooks.value(), role: role.value() };
+      const resumeLast = agent.value !== 'shell' && !isWeb() && canContinue && last.checked;
+      const params = isWeb() ? { browser: true, url: address.value.trim() || undefined, name: name.value.trim() || undefined, project: proj.value || undefined } : { agent: agent.value, name: name.value.trim() || undefined, project: proj.value || undefined, cwd: cwd.value || undefined, resume_last: resumeLast || undefined, trust_folder: trust.value(), trust_hooks: hooks.value(), role: role.value() };
       const pane = await rpc(st, 'pane.spawn', params);
       close();
       if (params.role) toast(`Started ${pane.name}. It is being sent its role: ${role.title() || params.role}`);
@@ -981,7 +991,7 @@ function newPaneDialog(st, project, then, preset = {}) {
       then ? then(pane.id) : go(paneUrl(st, pane.id));
     };
     return h('form', { onsubmit: (e) => { e.preventDefault(); submit(); } },
-      field('Run', agent), field('Name', name, 'A name is used once in a project.'), field('Project', proj), field('Folder', cwd), role.row, lastRow, trust.row, hooks.row,
+      field('Run', agent), webRow, field('Name', name, 'A name is used once in a project.'), field('Project', proj), rest,
       h('div', { class: 'row end' }, h('button', { type: 'button', onclick: close }, 'Cancel'), h('button', { class: 'primary', type: 'submit' }, 'Start')));
   });
 }
@@ -3379,7 +3389,7 @@ function sidebar() {
   dotKeyLink());
 }
 // What kind a pane is, by the face it opens in here: a word (ui.js, KINDS).
-const paneKind = (st, p) => (faceOf(st, p) === 'chat' ? 'chat' : 'term');
+const paneKind = (st, p) => (p.browser ? 'web' : faceOf(st, p) === 'chat' ? 'chat' : 'term');
 // The key to the dots, at the foot of the list.
 const dotKeyLink = () => h('button', { type: 'button', class: 'dot-key-link', dataset: { keep: 'dot-key' }, onclick: (e) => { e.currentTarget.blur(); dotKeyDialog(); } }, h('span', { class: 'dot', 'aria-hidden': 'true' }), 'What the dots mean');
 // One view of a layout as a row: its agents' state for a Watch, what it
@@ -3411,13 +3421,31 @@ function getTerm(st, p, where, mode) {
   let t = S.terms.get(key);
   if (!t) {
     const lost = where !== 'phone-fit' ? null : () => { const k = `${st}/${p.id}`; phoneFit.delete(k); phoneAuto.delete(k); phoneBefore.delete(k); phoneMine.delete(k); phoneTaken.add(k); update(); };
-    t = new PaneTerm(api, st, p, { mode, typeWhileWatching: where === 'phone', natural: where === 'phone', flow: where === 'phone' || where === 'phone-fit', onLost: lost, face: where === 'leaf' || where === 'zoom' ? (term) => chatToggle(st, term.pane) : null, agentsOf: (pane) => agentRows(st, pane), onMenu: (e, term) => paneMenu(e, st, term.pane, where, term), onUsage: (term) => usageDialog(st, term.pane), onFiles: (term) => (hasCap(st, 'files') ? () => filesFor(st, term.pane) : null), onFocus: (term) => { S.focused = `${st}/${term.pane.id}`; }, onAttached: (term) => keyboardBack(st, term), onPaste: (term) => pasteInto(term) });
+    t = new PaneTerm(api, st, p, { mode, typeWhileWatching: where === 'phone', natural: where === 'phone', flow: where === 'phone' || where === 'phone-fit', onLost: lost, face: !p.browser && (where === 'leaf' || where === 'zoom') ? (term) => chatToggle(st, term.pane) : null, agentsOf: (pane) => agentRows(st, pane), onMenu: (e, term) => paneMenu(e, st, term.pane, where, term), onUsage: (term) => usageDialog(st, term.pane), onFiles: (term) => (hasCap(st, 'files') ? () => filesFor(st, term.pane) : null), onFocus: (term) => { S.focused = `${st}/${term.pane.id}`; }, onAttached: (term) => keyboardBack(st, term), onPaste: (term) => pasteInto(term) });
     S.terms.set(key, t);
     t._fresh = true;
     t.setLink(linkPaneWords(api.link()));
-  } else t.update(p);
+    if (p.browser) webFace(t, st);
+  } else { t.update(p); if (t.web) t.web.update(p); }
   t._used = true;
   return t;
+}
+
+// A browser pane (browser.js): its face covers the terminal of its pane,
+// under the same bar and with the same menu. What the terminal would be
+// asked (the keyboard, copy, paste) the browser is asked.
+function webFace(t, st) {
+  const web = t.web = browserFace(t.pane, { call: (method, params) => api.on(st, method, params), toast, copy: (text) => copyText(text), download: hasCap(st, 'files') ? (path, name) => downloadFile(st, path, name) : null, onFocus: () => { S.focused = `${st}/${t.pane.id}`; } });
+  t.el.classList.add('web-pane');
+  t.body.after(web.el);
+  t.focus = () => web.focus();
+  t.hasSelection = () => true;
+  t.copySelection = () => web.copy();
+  t.pasteText = (text) => web.insert(text);
+  t.tracksMouse = () => false;
+  t._drop = (e) => { t.el.classList.remove('dropping'); web.drop(e); };
+  const dispose = t.dispose.bind(t);
+  t.dispose = () => { web.stop(); dispose(); };
 }
 
 // ---- who works for whom, and who is talking ----
@@ -4911,8 +4939,8 @@ function phoneLayoutView(lay) {
 
   // The pane itself, by the same code as a pane opened by itself.
   const conv = p ? conversation(st, p, 'phone') : null;
-  const chat = !!p && faceOf(st, p) === 'chat';
-  if (p && !chat) phoneTerm(v, st, p, cur.guest || '');
+  const chat = !!p && faceOf(st, p) === 'chat', web = !!p && !!p.browser;
+  if (p && !chat && !web) phoneTerm(v, st, p, cur.guest || '');
   if (p && chat) phoneChatFit(st, p, conv);
   // The panes stepped away from: their conversations are kept, not watched.
   for (const c of cells) if (c.p && c !== cur) chatPark(c.st, c.p);
@@ -4937,11 +4965,12 @@ function phoneLayoutView(lay) {
         : h('p', {}, 'This layout is empty. Put panes in it with Arrange, on a computer.')) };
     }
     body = v.gone.el;
-  } else body = chat ? conv.body : v.term;
+  } else body = chat ? conv.body : web ? getTerm(st, p, 'zoom', 'control').el : v.term;
+  v.main.classList.toggle('phone-web', web);
   v.main.classList.toggle('phone-chat', chat);
   v.main.classList.toggle('phone-pane', !!p && !chat);
   v.main.classList.toggle('phone-viewleaf', !!(cur && cur.view));
-  syncKids(v.main, [conv ? conv.bar : v.back, v.strip, v.appr, body]);
+  syncKids(v.main, [conv && !web ? conv.bar : v.back, v.strip, v.appr, body]);
   return v.main;
 }
 
@@ -4954,6 +4983,20 @@ function phonePaneView(st, id) {
   // has both: a shell's conversation, and that of an agent the station
   // cannot read, is made from its screen. A pane on a station from before
   // that is its terminal, and the bar says why.
+  // A web browser (browser.js) has the screen: none of a terminal's keys,
+  // its message box or its fitting are for it.
+  if (p.browser) {
+    const key = `web:${st}/${p.id}`;
+    let w = phonePanes.get(key);
+    if (!w) {
+      w = { main: h('main', { class: 'phone phone-pane phone-web' }, h('div', { class: 'row lay-back' }, h('a', { class: 'btn', href: '#/fleet' }, '\u2039 Back'))) };
+      phonePanes.clear();
+      phonePanes.set(key, w);
+    }
+    const t = getTerm(st, p, 'zoom', 'control');
+    if (t.el.parentNode !== w.main) w.main.append(t.el);
+    return w.main;
+  }
   const conv = conversation(st, p, 'phone');
   if (faceOf(st, p) === 'chat') { phoneChatFit(st, p, conv); return conv.phoneMain(); }
   const fitKey = `${st}/${p.id}`;

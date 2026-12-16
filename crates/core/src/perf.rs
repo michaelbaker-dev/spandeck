@@ -37,7 +37,7 @@ pub const CLOCK_LIMIT_MS: i64 = 120_000;
 const SLOW_FLOOR: Duration = Duration::from_millis(20);
 const SLOW_KEPT: usize = 16;
 /// Calls that wait on purpose: for an agent to finish, for a task.
-const WAITS: &[&str] = &["wait", "task.wait"];
+const WAITS: &[&str] = &["wait", "task.wait", "browser.frame"];
 /// A hook can be held for the owner's answer, so it is no "slow request".
 const HELD: &[&str] = &["hook.ingest", "trust.approve", "fleet.join"];
 

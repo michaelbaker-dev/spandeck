@@ -852,7 +852,7 @@ pub mod browser {
 
     // ------------------------------------------------------------ browser smoke
 
-    fn chrome() -> Option<std::path::PathBuf> {
+    pub fn chrome() -> Option<std::path::PathBuf> {
         if let Some(p) = std::env::var_os("SPANDECK_CHROME") {
             return Some(p.into());
         }

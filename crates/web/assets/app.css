@@ -1573,3 +1573,38 @@ button.side-row.st-quiet { width: 100%; margin-top: 2px; background: none; borde
 /* The Links panel: a link's state and its sign-in. */
 .links-list .link-signin input { flex: 1; min-width: 0; }
 .links-list .link-said { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* A web browser in a pane (browser.js): its face is where the terminal
+   would be, which stays under it, out of sight, and is not touched. */
+.pane.web-pane .pane-main { position: relative; }
+.pane.web-pane .term-body { position: absolute; inset: 0; visibility: hidden; pointer-events: none; }
+.pane.web-pane .term-keys, .pane.web-pane .term-note { display: none; }
+.web { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--bg); }
+.web-bar { flex: none; display: flex; align-items: center; gap: 4px; padding: 4px 6px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.web-btn { flex: none; min-width: 30px; height: 28px; padding: 0 6px; line-height: 1; }
+.web-go { flex: 1; min-width: 0; display: flex; margin: 0; }
+.web-url { flex: 1; min-width: 0; height: 28px; padding: 0 8px; font-size: calc(13px * var(--ui-scale)); }
+.web-bar.loading .web-url { border-color: var(--blue); }
+.web-screen { position: relative; flex: 1; min-height: 0; overflow: hidden; background: var(--well); touch-action: none; cursor: default; }
+.web-screen.focused { box-shadow: inset 0 0 0 var(--focus-w) var(--focus); }
+.web-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; object-position: left top; user-select: none; -webkit-user-drag: none; }
+.web-img:not([src]) { display: none; }
+/* Where typing goes: there, and never seen. 16px, so that a phone does not
+   zoom the page in to show it. */
+.web-keys { position: absolute; left: 0; top: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; resize: none; pointer-events: none; font-size: 16px; }
+.web-msg, .web-ask { position: absolute; inset: 0; display: grid; place-items: center; padding: 20px; background: var(--veil); overflow: auto; }
+.web-msg[hidden], .web-ask[hidden] { display: none; }
+.web-msg { background: var(--bg); text-align: center; }
+.web-msg p { max-width: 560px; margin: 0 0 12px; line-height: 1.45; overflow-wrap: anywhere; }
+.web-ask-box { width: min(440px, 100%); padding: 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+.web-ask-box p { margin: 6px 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.web-ask-box input { width: 100%; margin-bottom: 12px; }
+@media (pointer: coarse) { .web-btn { min-width: 40px; height: 36px; } .web-url { height: 36px; font-size: 16px; } }
+.web-saved { flex: none; display: flex; align-items: center; gap: 8px; padding: 4px 8px; background: var(--info-bg); color: var(--info-text); border-bottom: 1px solid var(--line); font-size: calc(12.5px * var(--ui-scale)); }
+.web-saved[hidden] { display: none; }
+.web-saved span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.web-ask-box input[type=file] { margin: 0 0 12px; }
+/* On a phone the browser has the screen under the bar that leads back. */
+.phone-web { gap: 8px; padding: 8px 8px calc(8px + env(safe-area-inset-bottom)); overflow: hidden; }
+.phone-web .pane { flex: 1 1 auto; min-height: 0; touch-action: none; }
+#app.kbd .phone-web > .row { display: none; }

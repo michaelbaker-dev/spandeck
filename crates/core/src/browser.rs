@@ -1,0 +1,1669 @@
+//! A web browser in a pane (DECISIONS.md, "A web browser in a pane").
+//!
+//! A Chrome runs on the station, with no window, and what it shows is sent
+//! to the Control Deck as pictures; what the owner does there (the mouse,
+//! the keys, an address) is sent back. So the page is fetched from the
+//! station: its own `localhost`, and whatever that machine can reach.
+//!
+//! Three programs, all this one:
+//!
+//!   the pane's      `spandeck browser-host`, the program of a browser pane.
+//!                   It has the pane's terminal, where it says what the
+//!                   pane is, and it holds the pane's page open: when it
+//!                   ends (the pane is closed), the page is closed.
+//!   the service     `spandeck browser-service`, one for the station,
+//!                   started by the first pane's program and ended when the
+//!                   last page has been closed for a while. It starts the
+//!                   Chrome and keeps one page of it for each pane.
+//!   the station     answers the owner's `browser.frame` and `browser.do`
+//!                   by asking the service (`Daemon::browser_call`).
+//!
+//! Rules kept here:
+//!   - Chrome is driven through two pipes of its own
+//!     (`--remote-debugging-pipe`): there is no port another program or
+//!     user of the machine could connect to.
+//!   - It has a profile of its own, in spandeck's state folder: never the
+//!     owner's own browser's, its sign-ins or its history.
+//!   - A page's address and title go to the owner's deck and nowhere else:
+//!     not to the pane's terminal, which an agent may read, and not to a
+//!     log.
+//!   - Nothing here is for an agent. `browser.*` is on no agent's list and
+//!     no station's.
+//!   - spandeck installs no browser. A station with none says so.
+
+use std::collections::HashMap;
+use std::io::{BufRead, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+use spandeck_terminal::sys;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::{mpsc, oneshot, watch};
+
+use crate::daemon::{invalid, Daemon, Result};
+use crate::paths::Paths;
+
+/// A station that has browser panes says so (`station.info`, `caps`).
+pub const CAP: &str = "browser";
+pub const HOST_ARG: &str = "browser-host";
+pub const SERVICE_ARG: &str = "browser-service";
+
+const ENV_SOCK: &str = "SPANDECK_BROWSER_SOCK";
+const ENV_DIR: &str = "SPANDECK_BROWSER_DIR";
+const ENV_URL: &str = "SPANDECK_BROWSER_URL";
+const ENV_DOWNLOADS: &str = "SPANDECK_BROWSER_DOWNLOADS";
+/// Which Chrome, when the owner names one (`browser = "…"` in config.toml).
+pub const ENV_CHROME: &str = "SPANDECK_CHROME";
+const ENV_NO_SANDBOX: &str = "SPANDECK_BROWSER_NO_SANDBOX";
+
+/// How long a call to Chrome is given.
+const CALL: Duration = Duration::from_secs(15);
+/// The service ends this long after its last page was closed.
+const IDLE: Duration = Duration::from_secs(20);
+/// The longest a `browser.frame` waits for something new.
+const MAX_WAIT_MS: u64 = 2_000;
+
+// ------------------------------------------------------------- the station
+
+/// Where a pane's page was (the pane's program keeps it): gone with the pane.
+pub fn forget(paths: &Paths, pane: &str) {
+    let _ = std::fs::remove_file(paths.state_dir.join("browser").join("pages").join(pane));
+}
+
+/// Where the service listens: the station's own socket's name with `-web`
+/// after it (as the pane host's has `-host`).
+pub fn socket(paths: &Paths) -> PathBuf {
+    let mut name = paths.socket().into_os_string();
+    name.push("-web");
+    PathBuf::from(name)
+}
+
+/// A pane's program: what is run, its arguments and what is added to its environment.
+type Program = (String, Vec<String>, Vec<(String, String)>);
+
+impl Daemon {
+    pub fn browser_can(&self) -> bool {
+        sys::PIPED_CHILD
+    }
+
+    /// The program of a browser pane, and what it is told.
+    pub(crate) fn browser_spawn(&self, url: Option<&str>) -> Result<Program> {
+        if !self.browser_can() {
+            return Err(invalid(format!(
+                "A browser pane is not built for this system yet, so {} cannot have one",
+                self.station
+            )));
+        }
+        let downloads = Some(self.home.join("Downloads"))
+            .filter(|d| d.is_dir())
+            .unwrap_or_else(|| self.home.clone());
+        let mut env = vec![
+            (
+                ENV_SOCK.to_string(),
+                socket(&self.paths).display().to_string(),
+            ),
+            (
+                ENV_DIR.to_string(),
+                self.paths.state_dir.join("browser").display().to_string(),
+            ),
+            (ENV_DOWNLOADS.to_string(), downloads.display().to_string()),
+        ];
+        if let Some(url) = url.map(str::trim).filter(|u| !u.is_empty()) {
+            env.push((ENV_URL.to_string(), url.to_string()));
+        }
+        if let Some(chrome) = &self.cfg.browser {
+            env.push((ENV_CHROME.to_string(), chrome.clone()));
+        }
+        if !self.cfg.browser_sandbox {
+            env.push((ENV_NO_SANDBOX.to_string(), "1".to_string()));
+        }
+        Ok((
+            self.exe.display().to_string(),
+            vec![HOST_ARG.to_string()],
+            env,
+        ))
+    }
+
+    /// The owner's `browser.frame` and `browser.do`, asked of the service.
+    /// What is wrong with the browser itself is an answer (`error`), which
+    /// the deck shows in the pane; only a request that makes no sense is
+    /// refused.
+    pub async fn browser_call(&self, act: Option<&str>, params: &Value) -> Result<Value> {
+        let id = params
+            .get("pane")
+            .and_then(Value::as_str)
+            .ok_or_else(|| invalid("missing parameter: pane"))?;
+        let pane = self.pane(id)?;
+        let meta = pane.meta();
+        if !meta.browser {
+            return Err(invalid(format!("{} is not a browser pane", meta.name)));
+        }
+        if meta.exit.is_some() {
+            return Ok(
+                json!({"error": "This browser pane has ended. Restart it to use it again.", "ended": true}),
+            );
+        }
+        // A file for the page, from the owner's device: written here, in the
+        // pane's own folder, and only a file written so is given to a page.
+        let drops = self.paths.drops_dir().join(&pane.id);
+        if act == Some("upload") {
+            use base64::Engine;
+            let name = params.get("name").and_then(Value::as_str).unwrap_or("file");
+            let data = base64::engine::general_purpose::STANDARD
+                .decode(
+                    params
+                        .get("data_b64")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default(),
+                )
+                .map_err(|_| invalid("data_b64 is not base64"))?;
+            if data.len() > 64 << 20 {
+                return Err(invalid("file is larger than 64 MB"));
+            }
+            // Under its own name, which the page is told, in a folder of
+            // its own; nothing of a path is kept of the name.
+            let name: String = name
+                .chars()
+                .map(|c| {
+                    if c.is_control() || matches!(c, '/' | '\\' | ':') {
+                        '_'
+                    } else {
+                        c
+                    }
+                })
+                .collect();
+            let name = name.trim_start_matches('.').trim();
+            let dir = drops.join(crate::paths::now_ms().to_string());
+            std::fs::create_dir_all(&dir)?;
+            let path = dir.join(if name.is_empty() { "file" } else { name });
+            std::fs::write(&path, &data)?;
+            return Ok(json!({"ok": true, "path": path}));
+        }
+        if act == Some("files") {
+            let all_ours = params["paths"].as_array().is_some_and(|ps| {
+                ps.iter().all(|p| {
+                    p.as_str().is_some_and(|p| {
+                        let p = Path::new(p);
+                        p.parent().and_then(Path::parent) == Some(drops.as_path())
+                            && !p
+                                .components()
+                                .any(|c| matches!(c, std::path::Component::ParentDir))
+                            && p.is_file()
+                    })
+                })
+            });
+            if !all_ours {
+                return Err(invalid("a page is given only files sent to this pane"));
+            }
+        }
+        let mut req = params.clone();
+        req["pane"] = json!(pane.id);
+        req["do"] = json!(act.unwrap_or("frame"));
+        let wait = params
+            .get("wait_ms")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            .min(MAX_WAIT_MS);
+        let starting = || json!({"error": "The browser is starting.", "starting": true});
+        let Ok(stream) = sys::local::connect_async(&socket(&self.paths)).await else {
+            return Ok(starting());
+        };
+        let (r, mut w) = tokio::io::split(stream);
+        let mut line = serde_json::to_vec(&req).unwrap_or_default();
+        line.push(b'\n');
+        let asked = async {
+            w.write_all(&line).await?;
+            let mut answer = String::new();
+            BufReader::new(r).read_line(&mut answer).await?;
+            Ok::<_, std::io::Error>(answer)
+        };
+        match tokio::time::timeout(CALL + Duration::from_millis(wait), asked).await {
+            Ok(Ok(answer)) if !answer.trim().is_empty() => serde_json::from_str(&answer)
+                .map_err(|_| invalid("the browser gave an answer that cannot be read")),
+            Ok(_) => Ok(starting()),
+            Err(_) => Ok(json!({"error": "The browser did not answer."})),
+        }
+    }
+}
+
+// ------------------------------------------------------- finding a Chrome
+
+/// A Chrome, a Chromium or a browser made from one, on this machine.
+pub fn find_chrome(home: &Path) -> Option<PathBuf> {
+    if let Some(named) = std::env::var_os(ENV_CHROME).filter(|p| !p.is_empty()) {
+        return Some(PathBuf::from(named)).filter(|p| p.is_file());
+    }
+    let names = [
+        "google-chrome",
+        "google-chrome-stable",
+        "chromium",
+        "chromium-browser",
+        "chrome",
+        "microsoft-edge",
+        "brave-browser",
+    ];
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    for dir in std::env::split_paths(&path) {
+        for name in names {
+            let p = dir.join(name);
+            if sys::is_executable(&p) {
+                return Some(p);
+            }
+        }
+    }
+    let apps = [
+        "Google Chrome.app/Contents/MacOS/Google Chrome",
+        "Chromium.app/Contents/MacOS/Chromium",
+        "Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+        "Brave Browser.app/Contents/MacOS/Brave Browser",
+    ];
+    for base in [PathBuf::from("/Applications"), home.join("Applications")] {
+        for app in apps {
+            let p = base.join(app);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    // One that Playwright downloaded: the newest, and a whole Chromium
+    // before one that is only its headless part.
+    let mut found = vec![];
+    for cache in [
+        home.join(".cache/ms-playwright"),
+        home.join("Library/Caches/ms-playwright"),
+    ] {
+        for entry in std::fs::read_dir(&cache).into_iter().flatten().flatten() {
+            for sub in std::fs::read_dir(entry.path())
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                for (rank, name) in [
+                    "chrome-headless-shell",
+                    "chrome",
+                    "Chromium.app/Contents/MacOS/Chromium",
+                ]
+                .iter()
+                .enumerate()
+                {
+                    let p = sub.path().join(name);
+                    if p.is_file() {
+                        found.push((rank.min(1), entry.file_name(), p));
+                    }
+                }
+            }
+        }
+    }
+    found.sort();
+    found.pop().map(|(_, _, p)| p)
+}
+
+const NO_CHROME: &str = "No Chrome or Chromium was found on this station. Install one there (Google Chrome, Chromium, Edge or Brave), or name one with `browser = \"/path/to/chrome\"` in spandeck's config.toml and restart the station. Then press Try again.";
+
+// --------------------------------------------------------------- Chrome
+
+/// One Chrome and the two pipes it is driven through.
+struct Cdp {
+    to: Mutex<std::fs::File>,
+    next: AtomicU64,
+    pending: Mutex<HashMap<u64, oneshot::Sender<std::result::Result<Value, String>>>>,
+    child: Mutex<std::process::Child>,
+    alive: AtomicBool,
+    /// The last of what it wrote to its error output: why it stopped.
+    said: Arc<Mutex<String>>,
+}
+
+impl Cdp {
+    /// Send, and do not wait for the answer.
+    fn send(&self, session: Option<&str>, method: &str, params: Value) -> u64 {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let mut msg = json!({"id": id, "method": method, "params": params});
+        if let Some(s) = session {
+            msg["sessionId"] = json!(s);
+        }
+        let mut bytes = serde_json::to_vec(&msg).unwrap_or_default();
+        bytes.push(0);
+        if self.to.lock().unwrap().write_all(&bytes).is_err() {
+            self.alive.store(false, Ordering::Relaxed);
+        }
+        id
+    }
+
+    async fn call(
+        &self,
+        session: Option<&str>,
+        method: &str,
+        params: Value,
+    ) -> std::result::Result<Value, String> {
+        let (tx, rx) = oneshot::channel();
+        // Registered before it is sent: the answer can come at once.
+        let id = {
+            let mut pending = self.pending.lock().unwrap();
+            let id = self.send(session, method, params);
+            pending.insert(id, tx);
+            id
+        };
+        match tokio::time::timeout(CALL, rx).await {
+            Ok(Ok(answer)) => answer,
+            Ok(Err(_)) => Err("the browser stopped".into()),
+            Err(_) => {
+                self.pending.lock().unwrap().remove(&id);
+                Err(format!("the browser did not answer ({method})"))
+            }
+        }
+    }
+}
+
+impl Drop for Cdp {
+    fn drop(&mut self) {
+        let mut child = self.child.lock().unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+fn start_chrome(
+    chrome: &Path,
+    profile: &Path,
+    events: mpsc::UnboundedSender<Value>,
+) -> std::io::Result<Arc<Cdp>> {
+    std::fs::create_dir_all(profile)?;
+    let mut cmd = std::process::Command::new(chrome);
+    cmd.arg("--headless=new")
+        .arg("--remote-debugging-pipe")
+        .arg(format!("--user-data-dir={}", profile.display()))
+        .args([
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-background-timer-throttling",
+            "--disable-backgrounding-occluded-windows",
+            "--disable-renderer-backgrounding",
+            "--disable-features=Translate",
+            // No question from the system's own key store, on a machine
+            // nobody may be sitting at.
+            "--password-store=basic",
+            "--use-mock-keychain",
+            "--window-size=1280,800",
+            "about:blank",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    // The owner's choice alone (`browser_sandbox = false`).
+    if std::env::var_os(ENV_NO_SANDBOX).is_some() {
+        cmd.arg("--no-sandbox");
+    }
+    // Nothing of the pane's own is the browser's to have.
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("SPANDECK_") {
+            cmd.env_remove(name);
+        }
+    }
+    let (mut child, to, mut from) = sys::spawn_piped(&mut cmd)?;
+    let said = Arc::new(Mutex::new(String::new()));
+    if let Some(mut err) = child.stderr.take() {
+        let said = said.clone();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 2048];
+            while let Ok(n) = err.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                // What it says first is why it did not start: kept, and
+                // nothing after it.
+                let mut s = said.lock().unwrap();
+                if s.len() < 4096 {
+                    s.push_str(&String::from_utf8_lossy(&buf[..n]));
+                }
+            }
+        });
+    }
+    let cdp = Arc::new(Cdp {
+        to: Mutex::new(to),
+        next: AtomicU64::new(1),
+        pending: Mutex::new(HashMap::new()),
+        child: Mutex::new(child),
+        alive: AtomicBool::new(true),
+        said,
+    });
+    let reader = Arc::downgrade(&cdp);
+    std::thread::spawn(move || {
+        let (mut buf, mut chunk) = (Vec::new(), vec![0u8; 1 << 16]);
+        loop {
+            let n = match from.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => n,
+            };
+            buf.extend_from_slice(&chunk[..n]);
+            while let Some(end) = buf.iter().position(|b| *b == 0) {
+                let msg: Vec<u8> = buf.drain(..=end).collect();
+                let Ok(msg) = serde_json::from_slice::<Value>(&msg[..msg.len() - 1]) else {
+                    continue;
+                };
+                let Some(cdp) = reader.upgrade() else { return };
+                match msg.get("id").and_then(Value::as_u64) {
+                    Some(id) => {
+                        if let Some(tx) = cdp.pending.lock().unwrap().remove(&id) {
+                            let _ = tx.send(match msg.get("error") {
+                                Some(e) => Err(e["message"].as_str().unwrap_or("refused").into()),
+                                None => Ok(msg["result"].clone()),
+                            });
+                        }
+                    }
+                    None => {
+                        let _ = events.send(msg);
+                    }
+                }
+            }
+        }
+        if let Some(cdp) = reader.upgrade() {
+            cdp.alive.store(false, Ordering::Relaxed);
+            cdp.pending.lock().unwrap().clear();
+        }
+        let _ = events.send(json!({"method": "spandeck.gone"}));
+    });
+    Ok(cdp)
+}
+
+// ------------------------------------------------------------ the service
+
+/// One pane's page.
+#[derive(Default)]
+struct Tab {
+    target: String,
+    session: String,
+    main_frame: String,
+    /// Raised by every change the deck would show.
+    rev: u64,
+    /// The picture last sent by Chrome, as it sent it (base64 JPEG).
+    frame: Option<Arc<str>>,
+    seq: u64,
+    /// The picture's own number, said back to Chrome when the deck has
+    /// taken it: Chrome sends the next one only then, so a page nobody is
+    /// looking at costs nothing.
+    unacked: Option<i64>,
+    width: u32,
+    height: u32,
+    scale: f64,
+    mobile: bool,
+    url: String,
+    title: String,
+    loading: bool,
+    can_back: bool,
+    can_forward: bool,
+    dialog: Option<Value>,
+    error: Option<String>,
+    note: Option<(u64, String)>,
+    /// The page asks for a file (it opened the chooser): which box, and
+    /// whether it takes several.
+    chooser: Option<(u64, i64, bool)>,
+    /// A file the page saved: its name, and where it is on this station.
+    saved: Option<(u64, String, String)>,
+    /// When its title and its history were last asked for.
+    looked: Option<Instant>,
+    /// A look that was put off is owed: a title can change with nothing drawn after it.
+    look_owed: bool,
+    /// How many of the pane's programs hold it (one, but for a moment two
+    /// when one takes another's place).
+    holds: u32,
+}
+
+impl Tab {
+    fn state(&self) -> Value {
+        json!({
+            "rev": self.rev, "seq": self.seq, "width": self.width, "height": self.height,
+            "url": self.url, "title": self.title, "loading": self.loading,
+            "can_back": self.can_back, "can_forward": self.can_forward,
+            "dialog": self.dialog, "error": self.error,
+            "note": self.note.as_ref().map(|(id, text)| json!({"id": id, "text": text})),
+            "chooser": self.chooser.map(|(id, _, multiple)| json!({"id": id, "multiple": multiple})),
+            "saved": self.saved.as_ref().map(|(id, name, path)| json!({"id": id, "name": name, "path": path})),
+        })
+    }
+}
+
+struct Service {
+    home: PathBuf,
+    dir: PathBuf,
+    downloads: PathBuf,
+    tabs: Mutex<HashMap<String, Tab>>,
+    cdp: Mutex<Option<Arc<Cdp>>>,
+    /// Why there is no Chrome, when there is none.
+    why: Mutex<Option<String>>,
+    agent: Mutex<String>,
+    events: mpsc::UnboundedSender<Value>,
+    changed: watch::Sender<u64>,
+    downloads_named: Mutex<HashMap<String, (String, Option<String>)>>,
+    /// A page a page opened (a link in a new tab), and the pane whose page
+    /// opened it: it is shown in that pane's page, which is the only one.
+    popups: Mutex<HashMap<String, String>>,
+    last_gone: Mutex<Instant>,
+    starting: tokio::sync::Mutex<()>,
+}
+
+type Svc = Arc<Service>;
+
+impl Service {
+    fn bump(&self) {
+        self.changed.send_modify(|n| *n += 1);
+    }
+
+    fn with<T>(&self, pane: &str, f: impl FnOnce(&mut Tab) -> T) -> Option<T> {
+        let out = self.tabs.lock().unwrap().get_mut(pane).map(|t| {
+            let out = f(t);
+            t.rev += 1;
+            out
+        });
+        self.bump();
+        out
+    }
+
+    fn pane_of(&self, session: &str) -> Option<String> {
+        self.tabs
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(_, t)| t.session == session)
+            .map(|(p, _)| p.clone())
+    }
+
+    fn pane_of_target(&self, target: &str) -> Option<String> {
+        self.tabs
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(_, t)| t.target == target)
+            .map(|(p, _)| p.clone())
+    }
+
+    fn session(&self, pane: &str) -> Option<String> {
+        self.tabs
+            .lock()
+            .unwrap()
+            .get(pane)
+            .map(|t| t.session.clone())
+            .filter(|s| !s.is_empty())
+    }
+
+    fn chrome(&self) -> Option<Arc<Cdp>> {
+        self.cdp
+            .lock()
+            .unwrap()
+            .clone()
+            .filter(|c| c.alive.load(Ordering::Relaxed))
+    }
+
+    /// The Chrome, started if it is not running.
+    async fn ensure(self: &Svc) -> std::result::Result<Arc<Cdp>, String> {
+        let _one = self.starting.lock().await;
+        if let Some(cdp) = self.chrome() {
+            return Ok(cdp);
+        }
+        let fail = |why: String| {
+            *self.why.lock().unwrap() = Some(why.clone());
+            why
+        };
+        let chrome = find_chrome(&self.home).ok_or_else(|| fail(NO_CHROME.to_string()))?;
+        let cdp = start_chrome(&chrome, &self.dir.join("profile"), self.events.clone())
+            .map_err(|e| fail(format!("{} could not be started: {e}", chrome.display())))?;
+        let version = match cdp.call(None, "Browser.getVersion", json!({})).await {
+            Ok(v) => v,
+            Err(e) => {
+                let said = cdp.said.lock().unwrap().trim().to_string();
+                if said.contains("No usable sandbox") {
+                    return Err(fail(format!("{} cannot use its sandbox on this system, and spandeck does not start a browser without one unless you say so. A Chrome or Chromium installed from the system's own packages usually can: install one, or name it with `browser = \"/path\"` in spandeck's config.toml. To run this one without its sandbox, which leaves the machine open to a page that breaks out of the browser, set `browser_sandbox = false` there. Restart the station after either, then press Try again.", chrome.display())));
+                }
+                let last: Vec<&str> = said
+                    .lines()
+                    .filter(|l| !l.starts_with('#'))
+                    .take(3)
+                    .collect();
+                return Err(fail(format!(
+                    "{} did not start as a browser spandeck can show ({e}).{}",
+                    chrome.display(),
+                    if last.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" It said: {}", last.join(" "))
+                    }
+                )));
+            }
+        };
+        // A site is told it is a Chrome, which it is; "HeadlessChrome" is
+        // turned away by some.
+        *self.agent.lock().unwrap() = version["userAgent"]
+            .as_str()
+            .unwrap_or_default()
+            .replace("HeadlessChrome", "Chrome");
+        let _ = cdp
+            .call(None, "Target.setDiscoverTargets", json!({"discover": true}))
+            .await;
+        let _ = cdp
+            .call(
+                None,
+                "Browser.setDownloadBehavior",
+                json!({"behavior": "allowAndName", "downloadPath": self.downloads, "eventsEnabled": true}),
+            )
+            .await;
+        // The page Chrome opens by itself is nobody's.
+        if let Ok(all) = cdp.call(None, "Target.getTargets", json!({})).await {
+            for t in all["targetInfos"].as_array().into_iter().flatten() {
+                if t["type"] == "page" {
+                    cdp.send(
+                        None,
+                        "Target.closeTarget",
+                        json!({"targetId": t["targetId"]}),
+                    );
+                }
+            }
+        }
+        *self.why.lock().unwrap() = None;
+        *self.cdp.lock().unwrap() = Some(cdp.clone());
+        Ok(cdp)
+    }
+
+    /// A page for `pane`, at `url`. What goes wrong is said in the pane.
+    async fn open(self: &Svc, pane: &str, url: Option<String>) {
+        let made = async {
+            let cdp = self.ensure().await?;
+            let target = cdp
+                .call(
+                    None,
+                    "Target.createTarget",
+                    json!({"url": "about:blank", "newWindow": true}),
+                )
+                .await?["targetId"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let session = cdp
+                .call(
+                    None,
+                    "Target.attachToTarget",
+                    json!({"targetId": target, "flatten": true}),
+                )
+                .await?["sessionId"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            Ok::<_, String>((cdp, target, session))
+        };
+        let (cdp, target, session) = match made.await {
+            Ok(made) => made,
+            Err(why) => {
+                self.with(pane, |t| t.error = Some(why));
+                return;
+            }
+        };
+        let size = self.with(pane, |t| {
+            t.target = target;
+            t.session = session.clone();
+            t.error = None;
+            t.frame = None;
+            t.unacked = None;
+            t.dialog = None;
+            t.loading = false;
+            (t.width, t.height, t.scale, t.mobile)
+        });
+        let Some((width, height, scale, mobile)) = size else {
+            // The pane was closed meanwhile.
+            return;
+        };
+        let s = Some(session.as_str());
+        let _ = cdp.call(s, "Page.enable", json!({})).await;
+        // A page that asks for a file asks the owner, in the deck.
+        let _ = cdp
+            .call(
+                s,
+                "Page.setInterceptFileChooserDialog",
+                json!({"enabled": true}),
+            )
+            .await;
+        let agent = self.agent.lock().unwrap().clone();
+        if !agent.is_empty() {
+            let _ = cdp
+                .call(
+                    s,
+                    "Emulation.setUserAgentOverride",
+                    json!({"userAgent": agent}),
+                )
+                .await;
+        }
+        let _ = cdp
+            .call(
+                s,
+                "Emulation.setDeviceMetricsOverride",
+                json!({"width": width, "height": height, "deviceScaleFactor": scale, "mobile": mobile}),
+            )
+            .await;
+        let _ = cdp
+            .call(
+                s,
+                "Page.startScreencast",
+                json!({"format": "jpeg", "quality": 72, "everyNthFrame": 1}),
+            )
+            .await;
+        if let Some(url) = url.filter(|u| !u.is_empty()) {
+            self.navigate(pane, &url).await;
+        }
+    }
+
+    async fn navigate(self: &Svc, pane: &str, typed: &str) {
+        let (Some(cdp), Some(session)) = (self.chrome(), self.session(pane)) else {
+            return;
+        };
+        let url = address(typed);
+        self.with(pane, |t| t.loading = true);
+        let went = cdp
+            .call(Some(&session), "Page.navigate", json!({"url": url}))
+            .await;
+        if let Err(e) = went {
+            self.with(pane, |t| {
+                t.loading = false;
+                t.note = Some((t.rev, format!("That address could not be opened: {e}")));
+            });
+        }
+    }
+
+    async fn history(self: &Svc, pane: &str, step: i64) {
+        let (Some(cdp), Some(session)) = (self.chrome(), self.session(pane)) else {
+            return;
+        };
+        let s = Some(session.as_str());
+        let Ok(h) = cdp.call(s, "Page.getNavigationHistory", json!({})).await else {
+            return;
+        };
+        let at = h["currentIndex"].as_i64().unwrap_or(0);
+        let entries = h["entries"].as_array().cloned().unwrap_or_default();
+        if step != 0 {
+            if let Some(e) = usize::try_from(at + step).ok().and_then(|i| entries.get(i)) {
+                let _ = cdp
+                    .call(
+                        s,
+                        "Page.navigateToHistoryEntry",
+                        json!({"entryId": e["id"]}),
+                    )
+                    .await;
+            }
+            return;
+        }
+        // (The empty page a pane's browser starts at is not one to go back to.)
+        let first = usize::from(entries.first().is_some_and(|e| e["url"] == "about:blank"));
+        let now = (at as usize > first, (at as usize) + 1 < entries.len());
+        let same = self
+            .tabs
+            .lock()
+            .unwrap()
+            .get(pane)
+            .is_none_or(|t| (t.can_back, t.can_forward) == now);
+        if !same {
+            self.with(pane, |t| (t.can_back, t.can_forward) = now);
+        }
+    }
+
+    /// The page's title, and whether there is a page before it and after
+    /// it: asked for when the page has changed to look at (Chrome says a
+    /// new title by itself only when the page is a new one), and not more
+    /// than a few times a second.
+    fn look(self: &Svc, pane: &str, now: bool) {
+        let due = {
+            let mut tabs = self.tabs.lock().unwrap();
+            let Some(t) = tabs.get_mut(pane) else { return };
+            let due = now
+                || t.looked
+                    .is_none_or(|at| at.elapsed() > Duration::from_millis(400));
+            if due {
+                t.looked = Some(Instant::now());
+            } else if !t.look_owed {
+                t.look_owed = true;
+                let (svc, pane) = (self.clone(), pane.to_string());
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(450)).await;
+                    if let Some(t) = svc.tabs.lock().unwrap().get_mut(&pane) {
+                        t.look_owed = false;
+                    }
+                    svc.look(&pane, true);
+                });
+            }
+            due.then(|| t.target.clone())
+        };
+        let (Some(_), Some(cdp), Some(session)) = (
+            due.filter(|t| !t.is_empty()),
+            self.chrome(),
+            self.session(pane),
+        ) else {
+            return;
+        };
+        let (svc, pane) = (self.clone(), pane.to_string());
+        tokio::spawn(async move {
+            // (What Chrome calls the page's title is made from its address.)
+            if let Ok(got) = cdp.call(Some(&session), "Runtime.evaluate", json!({"expression": "String(document.title).slice(0, 300)", "returnByValue": true})).await {
+                let title = got["result"]["value"].as_str().unwrap_or_default().to_string();
+                let same = svc.tabs.lock().unwrap().get(&pane).is_none_or(|t| t.title == title);
+                if !same {
+                    svc.with(&pane, |t| t.title = title);
+                }
+            }
+            svc.history(&pane, 0).await;
+        });
+    }
+
+    async fn on_event(self: &Svc, ev: Value) {
+        let method = ev["method"].as_str().unwrap_or_default();
+        let p = &ev["params"];
+        let pane = ev["sessionId"].as_str().and_then(|s| self.pane_of(s));
+        match (method, pane) {
+            ("Page.screencastFrame", Some(pane)) => {
+                let data: Option<Arc<str>> = p["data"].as_str().map(Arc::from);
+                self.with(&pane, |t| {
+                    t.frame = data;
+                    t.seq += 1;
+                    t.unacked = p["sessionId"].as_i64();
+                });
+                self.look(&pane, false);
+            }
+            ("Page.frameNavigated", Some(pane)) if p["frame"].get("parentId").is_none() => {
+                let url = format!(
+                    "{}{}",
+                    p["frame"]["url"].as_str().unwrap_or_default(),
+                    p["frame"]["urlFragment"].as_str().unwrap_or_default()
+                );
+                let frame = p["frame"]["id"].as_str().unwrap_or_default().to_string();
+                self.with(&pane, |t| {
+                    t.url = url;
+                    t.main_frame = frame;
+                    // A new page did not ask the last one's question.
+                    t.chooser = None;
+                });
+                self.look(&pane, true);
+            }
+            ("Page.navigatedWithinDocument", Some(pane)) => {
+                let main = self.with(&pane, |t| {
+                    let main = t.main_frame == p["frameId"].as_str().unwrap_or_default();
+                    if main {
+                        t.url = p["url"].as_str().unwrap_or_default().to_string();
+                    }
+                    main
+                });
+                if main == Some(true) {
+                    self.look(&pane, true);
+                }
+            }
+            ("Page.frameStartedLoading" | "Page.frameStoppedLoading", Some(pane)) => {
+                let on = method == "Page.frameStartedLoading";
+                self.with(&pane, |t| {
+                    if t.main_frame.is_empty()
+                        || t.main_frame == p["frameId"].as_str().unwrap_or_default()
+                    {
+                        t.loading = on;
+                    }
+                });
+                if !on {
+                    self.look(&pane, true);
+                }
+            }
+            ("Page.javascriptDialogOpening", Some(pane)) => {
+                // "Leave this page?" is the owner's own Back or address: yes.
+                if p["type"] == "beforeunload" {
+                    if let (Some(cdp), Some(s)) = (self.chrome(), self.session(&pane)) {
+                        cdp.send(
+                            Some(&s),
+                            "Page.handleJavaScriptDialog",
+                            json!({"accept": true}),
+                        );
+                    }
+                    return;
+                }
+                let dialog = json!({"kind": p["type"], "message": p["message"], "default": p["defaultPrompt"]});
+                self.with(&pane, |t| t.dialog = Some(dialog));
+            }
+            ("Page.fileChooserOpened", Some(pane)) => {
+                let (node, multiple) = (
+                    p["backendNodeId"].as_i64().unwrap_or(0),
+                    p["mode"] == "selectMultiple",
+                );
+                self.with(&pane, |t| t.chooser = Some((t.rev + 1, node, multiple)));
+            }
+            ("Page.javascriptDialogClosed", Some(pane)) => {
+                self.with(&pane, |t| t.dialog = None);
+            }
+            ("Inspector.targetCrashed", Some(pane)) => {
+                self.with(&pane, |t| {
+                    t.error =
+                        Some("This page stopped working. Press Try again to open it again.".into());
+                    t.session.clear();
+                });
+            }
+            ("Target.targetCreated" | "Target.targetInfoChanged", _) => {
+                let info = &p["targetInfo"];
+                let id = info["targetId"].as_str().unwrap_or_default().to_string();
+                if info["type"] != "page" {
+                    return;
+                }
+                if let Some(pane) = self.pane_of_target(&id) {
+                    self.look(&pane, false);
+                    return;
+                }
+                // A page that one of ours opened: shown in the pane that
+                // opened it, since a pane has one page.
+                let opener = info["openerId"]
+                    .as_str()
+                    .and_then(|o| self.pane_of_target(o))
+                    .or_else(|| self.popups.lock().unwrap().get(&id).cloned());
+                let Some(opener) = opener else { return };
+                let url = info["url"].as_str().unwrap_or_default();
+                if url.is_empty() || url == "about:blank" {
+                    self.popups.lock().unwrap().insert(id, opener);
+                    return;
+                }
+                self.popups.lock().unwrap().remove(&id);
+                if let Some(cdp) = self.chrome() {
+                    cdp.send(None, "Target.closeTarget", json!({"targetId": id}));
+                }
+                self.navigate(&opener, url).await;
+            }
+            ("Target.targetDestroyed", _) => {
+                let id = p["targetId"].as_str().unwrap_or_default();
+                self.popups.lock().unwrap().remove(id);
+            }
+            ("Browser.downloadWillBegin", _) => {
+                // Remembered with the pane whose page asked, when Chrome says.
+                let frame = p["frameId"].as_str().unwrap_or_default();
+                let pane = self
+                    .tabs
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|(_, t)| !frame.is_empty() && t.main_frame == frame)
+                    .map(|(p, _)| p.clone());
+                self.downloads_named.lock().unwrap().insert(
+                    p["guid"].as_str().unwrap_or_default().to_string(),
+                    (
+                        p["suggestedFilename"]
+                            .as_str()
+                            .unwrap_or("download")
+                            .to_string(),
+                        pane,
+                    ),
+                );
+            }
+            ("Browser.downloadProgress", _)
+                if p["state"] == "completed" || p["state"] == "canceled" =>
+            {
+                let name = self
+                    .downloads_named
+                    .lock()
+                    .unwrap()
+                    .remove(p["guid"].as_str().unwrap_or_default());
+                let guid = p["guid"].as_str().unwrap_or_default();
+                let (Some((name, asked)), true) = (name, p["state"] == "completed") else {
+                    let _ = std::fs::remove_file(self.downloads.join(guid));
+                    return;
+                };
+                // Chrome wrote it under its own number for it: it is given
+                // its name, with a number after it when the name is taken.
+                let name: String = Path::new(&name)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .filter(|n| !n.is_empty() && n != "." && n != "..")
+                    .unwrap_or_else(|| "download".into());
+                let (stem, ext) = match name.rsplit_once('.') {
+                    Some((s, e)) if !s.is_empty() => (s.to_string(), format!(".{e}")),
+                    _ => (name.clone(), String::new()),
+                };
+                let to = (0..1000)
+                    .map(|n| {
+                        self.downloads.join(if n == 0 {
+                            name.clone()
+                        } else {
+                            format!("{stem} ({n}){ext}")
+                        })
+                    })
+                    .find(|p| !p.exists());
+                let Some(to) =
+                    to.filter(|to| std::fs::rename(self.downloads.join(guid), to).is_ok())
+                else {
+                    return;
+                };
+                let shown = to
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or(name);
+                // The pane whose page asked; when Chrome did not say, every pane.
+                let panes: Vec<String> =
+                    match asked.filter(|p| self.tabs.lock().unwrap().contains_key(p)) {
+                        Some(pane) => vec![pane],
+                        None => self.tabs.lock().unwrap().keys().cloned().collect(),
+                    };
+                for pane in panes {
+                    self.with(&pane, |t| {
+                        t.saved = Some((t.rev + 1, shown.clone(), to.display().to_string()))
+                    });
+                }
+            }
+            ("spandeck.gone", _) => {
+                *self.cdp.lock().unwrap() = None;
+                *self.last_gone.lock().unwrap() = Instant::now();
+                let panes: Vec<String> = self.tabs.lock().unwrap().keys().cloned().collect();
+                for pane in panes {
+                    self.with(&pane, |t| {
+                        t.session.clear();
+                        t.target.clear();
+                        t.frame = None;
+                        t.unacked = None;
+                        t.error = Some("The browser on this station stopped. Press Try again to start it again.".into());
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// One request of the station's, and its answer.
+    async fn answer(self: &Svc, req: &Value) -> Value {
+        let Some(pane) = req["pane"].as_str() else {
+            return json!({"error": "no pane"});
+        };
+        if !self.tabs.lock().unwrap().contains_key(pane) {
+            return json!({"error": "The browser is starting.", "starting": true});
+        }
+        let act = req["do"].as_str().unwrap_or("frame");
+        let live = (self.chrome(), self.session(pane));
+        match act {
+            "frame" => return self.frame(pane, req).await,
+            "retry" => {
+                let url = self.with(pane, |t| {
+                    t.error = None;
+                    t.url.clone()
+                });
+                if live.0.is_none() || live.1.is_none() {
+                    self.open(pane, url).await;
+                } else if let (Some(cdp), Some(s)) = &live {
+                    cdp.send(Some(s), "Page.reload", json!({}));
+                }
+            }
+            "size" => {
+                let n = |k: &str, lo: f64, hi: f64, or: f64| {
+                    req[k].as_f64().unwrap_or(or).clamp(lo, hi)
+                };
+                let (mut scale, mobile) = (n("scale", 1.0, 3.0, 1.0), req["mobile"] == true);
+                let (width, height) = (
+                    n("width", 200.0, 3840.0, 1280.0) as u32,
+                    n("height", 150.0, 2400.0, 800.0) as u32,
+                );
+                // No picture is larger than about four million dots.
+                while scale > 1.0 && f64::from(width) * f64::from(height) * scale * scale > 4.2e6 {
+                    scale = (scale - 0.5).max(1.0);
+                }
+                let same = self.with(pane, |t| {
+                    let same =
+                        (t.width, t.height, t.scale, t.mobile) == (width, height, scale, mobile);
+                    (t.width, t.height, t.scale, t.mobile) = (width, height, scale, mobile);
+                    same
+                });
+                if let ((Some(cdp), Some(s)), Some(false)) = (&live, same) {
+                    let _ = cdp
+                        .call(
+                            Some(s),
+                            "Emulation.setDeviceMetricsOverride",
+                            json!({"width": width, "height": height, "deviceScaleFactor": scale, "mobile": mobile}),
+                        )
+                        .await;
+                }
+            }
+            _ => {
+                let (Some(cdp), Some(session)) = live else {
+                    return json!({"ok": false, "error": "The browser is not running."});
+                };
+                let s = Some(session.as_str());
+                match act {
+                    "navigate" => {
+                        self.navigate(pane, req["url"].as_str().unwrap_or_default())
+                            .await
+                    }
+                    "back" => self.history(pane, -1).await,
+                    "forward" => self.history(pane, 1).await,
+                    "reload" => {
+                        cdp.send(s, "Page.reload", json!({}));
+                    }
+                    "stop" => {
+                        cdp.send(s, "Page.stopLoading", json!({}));
+                    }
+                    "input" => {
+                        for e in req["events"].as_array().into_iter().flatten().take(256) {
+                            match e["t"].as_str() {
+                                Some("mouse") => cdp.send(s, "Input.dispatchMouseEvent", mouse(e)),
+                                Some("key") => cdp.send(s, "Input.dispatchKeyEvent", key(e)),
+                                Some("text") => {
+                                    cdp.send(s, "Input.insertText", json!({"text": e["text"]}))
+                                }
+                                _ => 0,
+                            };
+                        }
+                        // What was done may change the page's title or where
+                        // it is, with nothing drawn to say so.
+                        let (svc, pane) = (self.clone(), pane.to_string());
+                        tokio::spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(150)).await;
+                            svc.look(&pane, false);
+                        });
+                    }
+                    "files" => {
+                        let node = self
+                            .with(pane, |t| t.chooser.take().map(|(_, node, _)| node))
+                            .flatten();
+                        let Some(node) = node else {
+                            return json!({"ok": false, "error": "The page is not asking for a file any more."});
+                        };
+                        if let Err(e) = cdp
+                            .call(
+                                s,
+                                "DOM.setFileInputFiles",
+                                json!({"files": req["paths"], "backendNodeId": node}),
+                            )
+                            .await
+                        {
+                            return json!({"ok": false, "error": format!("The page did not take the file: {e}")});
+                        }
+                    }
+                    "nofiles" => {
+                        self.with(pane, |t| t.chooser = None);
+                    }
+                    "seen" => {
+                        self.with(pane, |t| t.saved = None);
+                    }
+                    "dialog" => {
+                        let mut how = json!({"accept": req["accept"] == true});
+                        if let Some(text) = req["text"].as_str() {
+                            how["promptText"] = json!(text);
+                        }
+                        let _ = cdp.call(s, "Page.handleJavaScriptDialog", how).await;
+                        self.with(pane, |t| t.dialog = None);
+                    }
+                    "copy" => {
+                        let got = cdp
+                            .call(
+                                s,
+                                "Runtime.evaluate",
+                                json!({"expression": SELECTED, "returnByValue": true}),
+                            )
+                            .await;
+                        let text = got
+                            .ok()
+                            .and_then(|v| v["result"]["value"].as_str().map(str::to_string))
+                            .unwrap_or_default();
+                        let text: String = text.chars().take(1 << 20).collect();
+                        return json!({"ok": true, "text": text});
+                    }
+                    other => return json!({"ok": false, "error": format!("unknown: {other}")}),
+                }
+            }
+        }
+        json!({"ok": true})
+    }
+
+    /// What the pane shows, waiting a moment for something new.
+    async fn frame(self: &Svc, pane: &str, req: &Value) -> Value {
+        let after = req["after"].as_u64().unwrap_or(0);
+        let have = req["have"].as_u64().unwrap_or(0);
+        let wait = Duration::from_millis(req["wait_ms"].as_u64().unwrap_or(0).min(MAX_WAIT_MS));
+        let until = tokio::time::Instant::now() + wait;
+        let mut changed = self.changed.subscribe();
+        loop {
+            let new = self
+                .tabs
+                .lock()
+                .unwrap()
+                .get(pane)
+                .is_none_or(|t| t.rev != after);
+            if new
+                || tokio::time::timeout_at(until, changed.changed())
+                    .await
+                    .is_err()
+            {
+                break;
+            }
+        }
+        let mut ack = None;
+        let out = {
+            let mut tabs = self.tabs.lock().unwrap();
+            let Some(t) = tabs.get_mut(pane) else {
+                return json!({"error": "The browser is starting.", "starting": true});
+            };
+            let mut out = t.state();
+            if t.seq != have {
+                if let Some(frame) = &t.frame {
+                    out["jpeg"] = json!(&**frame);
+                }
+            }
+            if let Some(n) = t.unacked.take() {
+                ack = Some((t.session.clone(), n));
+            }
+            out
+        };
+        if let (Some((session, n)), Some(cdp)) = (ack, self.chrome()) {
+            cdp.send(
+                Some(&session),
+                "Page.screencastFrameAck",
+                json!({"sessionId": n}),
+            );
+        }
+        out
+    }
+}
+
+/// What is selected in the page, as text: in a box being typed in, or on
+/// the page. Only when the owner asks to copy.
+const SELECTED: &str = "(() => { const a = document.activeElement; if (a && (a.tagName === 'TEXTAREA' || a.tagName === 'INPUT') && typeof a.selectionStart === 'number' && a.selectionEnd > a.selectionStart) return String(a.value).slice(a.selectionStart, a.selectionEnd); return String(window.getSelection() || ''); })()";
+
+fn mouse(e: &Value) -> Value {
+    let kind = match e["type"].as_str() {
+        Some("down") => "mousePressed",
+        Some("up") => "mouseReleased",
+        Some("wheel") => "mouseWheel",
+        _ => "mouseMoved",
+    };
+    let button = match e["button"].as_i64() {
+        Some(0) => "left",
+        Some(1) => "middle",
+        Some(2) => "right",
+        Some(3) => "back",
+        Some(4) => "forward",
+        _ => "none",
+    };
+    json!({
+        "type": kind, "x": e["x"].as_f64().unwrap_or(0.0), "y": e["y"].as_f64().unwrap_or(0.0),
+        "button": button, "buttons": e["buttons"].as_i64().unwrap_or(0),
+        "clickCount": e["clicks"].as_i64().unwrap_or(0), "modifiers": e["mods"].as_i64().unwrap_or(0),
+        "deltaX": e["dx"].as_f64().unwrap_or(0.0), "deltaY": e["dy"].as_f64().unwrap_or(0.0),
+    })
+}
+
+fn key(e: &Value) -> Value {
+    let text = e["text"].as_str().unwrap_or_default();
+    let kind = match (e["type"].as_str(), text.is_empty()) {
+        (Some("up"), _) => "keyUp",
+        (_, true) => "rawKeyDown",
+        (_, false) => "keyDown",
+    };
+    let mut out = json!({
+        "type": kind, "key": e["key"], "code": e["code"],
+        "windowsVirtualKeyCode": e["vk"].as_i64().unwrap_or(0),
+        "nativeVirtualKeyCode": e["vk"].as_i64().unwrap_or(0),
+        "modifiers": e["mods"].as_i64().unwrap_or(0),
+        "autoRepeat": e["repeat"] == true,
+        "location": e["location"].as_i64().unwrap_or(0),
+    });
+    if kind == "keyDown" {
+        out["text"] = json!(text);
+        out["unmodifiedText"] = json!(text);
+    }
+    if let Some(commands) = e["commands"].as_array().filter(|c| !c.is_empty()) {
+        out["commands"] = json!(commands);
+    }
+    out
+}
+
+/// What was typed in the address box, as an address: an address as it is,
+/// a host with `https://` (or `http://` for this machine and bare numbers),
+/// and anything else as a search.
+pub fn address(typed: &str) -> String {
+    let t = typed.trim();
+    if t.is_empty() {
+        return "about:blank".into();
+    }
+    let scheme = t
+        .split_once(':')
+        .map(|(s, rest)| (s.to_ascii_lowercase(), rest));
+    if let Some((s, rest)) = &scheme {
+        let known = [
+            "http",
+            "https",
+            "file",
+            "about",
+            "chrome",
+            "data",
+            "view-source",
+            "blob",
+        ];
+        if known.contains(&s.as_str())
+            && (rest.starts_with("//") || !matches!(s.as_str(), "http" | "https" | "file"))
+        {
+            return t.to_string();
+        }
+    }
+    let host = t.split(['/', '?', '#']).next().unwrap_or_default();
+    let name = host.rsplit_once(':').map_or(host, |(n, port)| {
+        if port.chars().all(|c| c.is_ascii_digit()) {
+            n
+        } else {
+            host
+        }
+    });
+    let spaces = t.contains(char::is_whitespace);
+    let local = name == "localhost"
+        || name.ends_with(".localhost")
+        || name.parse::<std::net::IpAddr>().is_ok()
+        || name.starts_with('[');
+    if !spaces && local {
+        return format!("http://{t}");
+    }
+    // A name with a dot, or a bare name with a port (a machine of the
+    // owner's network): a host.
+    if !spaces
+        && !name.is_empty()
+        && (name.contains('.') || host != name)
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    {
+        // A machine of the owner's own network, or a port named on one:
+        // what answers there is seldom `https`.
+        let plain = !name.contains('.')
+            || name.ends_with(".local")
+            || (host != name && name.ends_with(".ts.net"));
+        return format!("{}://{t}", if plain { "http" } else { "https" });
+    }
+    let mut q = String::new();
+    for b in t.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                q.push(b as char)
+            }
+            b' ' => q.push('+'),
+            _ => q.push_str(&format!("%{b:02X}")),
+        }
+    }
+    format!("https://www.google.com/search?q={q}")
+}
+
+/// `spandeck browser-service`: the station's browser, for as long as a
+/// pane has a page of it.
+pub fn service_main() -> i32 {
+    let (Some(sock), Some(dir)) = (std::env::var_os(ENV_SOCK), std::env::var_os(ENV_DIR)) else {
+        eprintln!("spandeck: this is started by a browser pane, not by hand");
+        return 2;
+    };
+    let (sock, dir) = (PathBuf::from(sock), PathBuf::from(dir));
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = sys::private_dir(&dir);
+    // One service for a station: whoever holds this file's lock.
+    let Ok(lock) = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("lock"))
+    else {
+        return 1;
+    };
+    if lock.try_lock().is_err() {
+        return 0;
+    }
+    let home = crate::paths::home_dir();
+    let downloads = std::env::var_os(ENV_DOWNLOADS)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.clone());
+    let Ok(rt) = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+    else {
+        return 1;
+    };
+    rt.block_on(async move {
+        let Ok(mut listener) = sys::local::Listener::bind(&sock) else {
+            return 1;
+        };
+        let (events, mut rx) = mpsc::unbounded_channel();
+        let svc: Svc = Arc::new(Service {
+            home,
+            dir,
+            downloads,
+            tabs: Mutex::new(HashMap::new()),
+            cdp: Mutex::new(None),
+            why: Mutex::new(None),
+            agent: Mutex::new(String::new()),
+            events,
+            changed: watch::channel(0).0,
+            downloads_named: Mutex::new(HashMap::new()),
+            popups: Mutex::new(HashMap::new()),
+            last_gone: Mutex::new(Instant::now()),
+            starting: tokio::sync::Mutex::new(()),
+        });
+        let s = svc.clone();
+        tokio::spawn(async move {
+            while let Some(ev) = rx.recv().await {
+                s.on_event(ev).await;
+            }
+        });
+        // Ended when no pane has had a page for a while.
+        let s = svc.clone();
+        tokio::spawn(async move {
+            let mut empty_since = Instant::now();
+            loop {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                if !s.tabs.lock().unwrap().is_empty() {
+                    empty_since = Instant::now();
+                } else if empty_since.elapsed() > IDLE {
+                    *s.cdp.lock().unwrap() = None;
+                    std::process::exit(0);
+                }
+            }
+        });
+        loop {
+            let Ok(stream) = listener.accept().await else {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                continue;
+            };
+            let svc = svc.clone();
+            tokio::spawn(async move {
+                let (r, mut w) = tokio::io::split(stream);
+                let mut lines = BufReader::new(r).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let Ok(req) = serde_json::from_str::<Value>(&line) else {
+                        break;
+                    };
+                    if let Some(pane) = req["hold"].as_str() {
+                        hold(&svc, pane, req["url"].as_str(), &mut lines, &mut w).await;
+                        break;
+                    }
+                    let mut out = serde_json::to_vec(&svc.answer(&req).await).unwrap_or_default();
+                    out.push(b'\n');
+                    if w.write_all(&out).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    })
+}
+
+/// A pane's program holds its page: the page is there for as long as this
+/// connection is, and the program is told where the page is, so that it
+/// can ask for the same page again from a service that was started again.
+async fn hold<R, W>(
+    svc: &Svc,
+    pane: &str,
+    url: Option<&str>,
+    lines: &mut tokio::io::Lines<BufReader<R>>,
+    w: &mut W,
+) where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let first = {
+        let mut tabs = svc.tabs.lock().unwrap();
+        let t = tabs.entry(pane.to_string()).or_insert_with(|| Tab {
+            width: 1280,
+            height: 800,
+            scale: 1.0,
+            rev: 1,
+            ..Tab::default()
+        });
+        t.holds += 1;
+        t.holds == 1 && t.session.is_empty()
+    };
+    if first {
+        let (svc, pane, url) = (svc.clone(), pane.to_string(), url.map(str::to_string));
+        tokio::spawn(async move { svc.open(&pane, url).await });
+    }
+    let mut changed = svc.changed.subscribe();
+    let mut told = String::new();
+    loop {
+        tokio::select! {
+            line = lines.next_line() => if !matches!(line, Ok(Some(_))) { break },
+            _ = changed.changed() => {
+                let now = svc.tabs.lock().unwrap().get(pane).map(|t| t.url.clone()).unwrap_or_default();
+                if now != told {
+                    told = now;
+                    let mut out = serde_json::to_vec(&json!({"url": told})).unwrap_or_default();
+                    out.push(b'\n');
+                    if w.write_all(&out).await.is_err() { break }
+                }
+            }
+        }
+    }
+    let closed = {
+        let mut tabs = svc.tabs.lock().unwrap();
+        match tabs.get_mut(pane) {
+            Some(t) if t.holds > 1 => {
+                t.holds -= 1;
+                None
+            }
+            Some(_) => tabs.remove(pane).map(|t| t.target),
+            None => None,
+        }
+    };
+    if let (Some(target), Some(cdp)) = (closed.filter(|t| !t.is_empty()), svc.chrome()) {
+        cdp.send(None, "Target.closeTarget", json!({"targetId": target}));
+    }
+    svc.bump();
+}
+
+// ------------------------------------------------------ the pane's program
+
+/// `spandeck browser-host`: what runs in a browser pane.
+pub fn host_main() -> i32 {
+    let (Some(sock), Some(pane)) = (
+        std::env::var_os(ENV_SOCK),
+        std::env::var("SPANDECK_PANE").ok(),
+    ) else {
+        eprintln!("spandeck: this is the program of a browser pane; start one from the Control Deck (New pane, Web browser)");
+        return 2;
+    };
+    let sock = PathBuf::from(sock);
+    let station = std::env::var("SPANDECK_STATION").unwrap_or_default();
+    // Where the pane's page was, kept beside the browser's own profile (which
+    // holds its history anyway): a pane started again opens there.
+    let kept = std::env::var_os(ENV_DIR).map(|d| PathBuf::from(d).join("pages").join(&pane));
+    let mut url = std::env::var(ENV_URL).ok().or_else(|| {
+        kept.as_ref()
+            .and_then(|f| std::fs::read_to_string(f).ok())
+            .map(|u| u.trim().to_string())
+            .filter(|u| !u.is_empty())
+    });
+    // The pane's terminal says what the pane is, and nothing of where the
+    // owner has been: an agent may read it.
+    print!("\x1b[2J\x1b[H\x1b[?25lThis pane is a web browser{}.\r\nIt is shown, and used, in the Control Deck.\r\n", if station.is_empty() { String::new() } else { format!(" on {station}") });
+    let _ = std::io::stdout().flush();
+    let mut tries = 0u32;
+    loop {
+        let conn = sys::local::connect(&sock).or_else(|_| {
+            // By the name the station gave, which is still the program
+            // after an upgrade put a new file there; this one's own file
+            // may be gone by then.
+            let exe = std::env::var_os("SPANDECK_BIN")
+                .map(PathBuf::from)
+                .filter(|p| p.is_file())
+                .map(Ok)
+                .unwrap_or_else(std::env::current_exe);
+            if let Ok(exe) = exe {
+                let mut cmd = std::process::Command::new(exe);
+                cmd.arg(SERVICE_ARG);
+                for gone in [
+                    "SPANDECK_PANE",
+                    "SPANDECK_TOKEN",
+                    "SPANDECK_PROJECT",
+                    ENV_URL,
+                ] {
+                    cmd.env_remove(gone);
+                }
+                let _ = sys::spawn_detached(&mut cmd);
+            }
+            (0..50)
+                .find_map(|_| {
+                    std::thread::sleep(Duration::from_millis(100));
+                    sys::local::connect(&sock).ok()
+                })
+                .ok_or(())
+        });
+        let Ok(mut conn) = conn else {
+            tries += 1;
+            if tries == 3 {
+                print!("\r\nThe browser's service could not be started on this station.\r\n");
+                let _ = std::io::stdout().flush();
+            }
+            std::thread::sleep(Duration::from_secs(2));
+            continue;
+        };
+        tries = 0;
+        let mut line = serde_json::to_vec(&json!({"hold": pane, "url": url})).unwrap_or_default();
+        line.push(b'\n');
+        if conn.write_all(&line).is_ok() {
+            // Told where the page is, until the service is gone.
+            for told in std::io::BufReader::new(&mut conn).lines() {
+                let Ok(told) = told else { break };
+                if let Some(at) = serde_json::from_str::<Value>(&told)
+                    .ok()
+                    .and_then(|v| v["url"].as_str().map(str::to_string))
+                {
+                    if !at.is_empty() && at != "about:blank" {
+                        if let Some(f) = &kept {
+                            let _ = f.parent().map(std::fs::create_dir_all);
+                            let _ = sys::write_private(f, at.as_bytes());
+                        }
+                        url = Some(at);
+                    }
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::address;
+
+    /// The address box takes what a browser's takes: an address, a host,
+    /// this machine's own ports, and words to search for. A dev server on
+    /// the station is `http`, and is never sent to a search.
+    #[test]
+    fn what_is_typed_in_the_address_box_is_an_address_a_host_or_a_search() {
+        for (typed, url) in [
+            ("https://example.com/a?b#c", "https://example.com/a?b#c"),
+            ("example.com/docs", "https://example.com/docs"),
+            ("localhost:3000", "http://localhost:3000"),
+            ("127.0.0.1:8000/admin", "http://127.0.0.1:8000/admin"),
+            ("spark2:8080", "http://spark2:8080"),
+            ("box.local", "http://box.local"),
+            ("about:blank", "about:blank"),
+            ("file:///tmp/a.html", "file:///tmp/a.html"),
+            (
+                "rust borrow checker",
+                "https://www.google.com/search?q=rust+borrow+checker",
+            ),
+            (
+                "what is 2+2?",
+                "https://www.google.com/search?q=what+is+2%2B2%3F",
+            ),
+            ("note: this", "https://www.google.com/search?q=note%3A+this"),
+            ("", "about:blank"),
+        ] {
+            assert_eq!(address(typed), url, "{typed}");
+        }
+    }
+}

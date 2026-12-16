@@ -112,6 +112,9 @@ pub struct TurnStats {
 pub struct PaneMeta {
     pub id: String,
     pub name: String,
+    /// A web browser, not a terminal's program (browser.rs).
+    #[serde(default)]
+    pub browser: bool,
     #[serde(default)]
     pub project: Option<String>,
     #[serde(default)]
@@ -400,6 +403,12 @@ impl PaneEntry {
             "program": m.spec.program,
             "icon": spandeck_agents::icon(m.agent, &m.spec.program),
         });
+        // A web browser, shown by the deck as one (browser.rs).
+        view["browser"] = json!(m.browser);
+        if m.browser {
+            view["icon"] = json!("browser");
+            view["agent_name"] = json!("Web browser");
+        }
         // Said to be stuck, and by what: a deck shows a notice the owner
         // can dismiss, not a prompt in the terminal (stuck.rs).
         view["stuck"] = crate::stuck::view(&m);
@@ -415,6 +424,10 @@ pub struct SpawnOpts {
     pub name: Option<String>,
     pub program: Option<String>,
     pub args: Vec<String>,
+    /// A web browser on this station (browser.rs): its own program, and
+    /// `url` is where it opens.
+    pub browser: bool,
+    pub url: Option<String>,
     pub agent: Option<AgentKind>,
     pub cwd: Option<PathBuf>,
     pub env: Vec<(String, String)>,
@@ -1299,7 +1312,18 @@ impl Daemon {
         })
     }
 
-    pub fn spawn_pane(&self, opts: SpawnOpts) -> Result<Arc<PaneEntry>> {
+    pub fn spawn_pane(&self, mut opts: SpawnOpts) -> Result<Arc<PaneEntry>> {
+        // A browser pane's program is spandeck's own, whatever was asked.
+        let browser_env = match opts.browser {
+            true => {
+                let (program, args, env) = self.browser_spawn(opts.url.as_deref())?;
+                opts.agent = Some(AgentKind::Shell);
+                opts.program = Some(program);
+                opts.args = args;
+                env
+            }
+            false => vec![],
+        };
         let id = opts.id.clone().unwrap_or_else(|| new_id("p"));
         let token = opts.token.clone().unwrap_or_else(random_token);
         let cols = opts.cols.unwrap_or(120).clamp(2, 500);
@@ -1455,6 +1479,7 @@ impl Daemon {
         }
         let mut env = opts.env.clone();
         env.extend(agent_env);
+        env.extend(browser_env);
         let exe_dir = self.exe.parent().map(PathBuf::from).unwrap_or_default();
         let path = std::env::var("PATH").unwrap_or_default();
         env.extend([
@@ -1526,6 +1551,8 @@ impl Daemon {
                 let base = chosen.clone().unwrap_or_else(|| {
                     if agent.is_agent() {
                         agent.as_str().to_string()
+                    } else if opts.browser {
+                        "browser".to_string()
                     } else {
                         "shell".to_string()
                     }
@@ -1580,6 +1607,7 @@ impl Daemon {
         let meta = PaneMeta {
             id: id.clone(),
             name,
+            browser: opts.browser,
             project: opts.project.clone(),
             role: opts.role.clone(),
             role_sent_ms: opts.role_sent_ms,
@@ -1617,7 +1645,7 @@ impl Daemon {
             prompt: None,
             model_args: opts.model_args.clone(),
             own_review,
-            launcher: opts.program.clone(),
+            launcher: opts.program.clone().filter(|_| !opts.browser),
             launcher_recorded: true,
             resumed: resume.is_some(),
             proc_started_ms: Some(starting),
@@ -2334,6 +2362,7 @@ impl Daemon {
                 id: Some(old.id.clone()),
                 name: Some(meta.name.clone()),
                 agent: Some(meta.agent),
+                browser: meta.browser,
                 program: self.launcher_program(&meta),
                 cwd: Some(moved.clone().unwrap_or_else(|| PathBuf::from(&meta.cwd))),
                 cols: Some(meta.spec.cols),
@@ -2665,6 +2694,9 @@ impl Daemon {
         self.conversation_forget(&p.id);
         self.look_forget_pane(&p.id, by);
         let m = p.meta();
+        if m.browser {
+            crate::browser::forget(&self.paths, &p.id);
+        }
         self.forget_ended(&m);
         self.return_mail(&m);
         self.record(
@@ -2681,6 +2713,24 @@ impl Daemon {
     /// Image and file drop: write the bytes on this station, type the path.
     pub fn drop_file(&self, id: &str, name: &str, bytes: &[u8]) -> Result<String> {
         let p = self.pane(id)?;
+        let path = self.drop_save(&p.id, name, bytes)?;
+        let shown = path.display().to_string();
+        p.term
+            .write(format!("{} ", shell_quote(&shown)).as_bytes())?;
+        self.record(
+            "pane.file_dropped",
+            Some(&p.id),
+            None,
+            None,
+            None,
+            json!({"name": path.file_name().map(|n| n.to_string_lossy().to_string()), "bytes": bytes.len()}),
+        );
+        Ok(shown)
+    }
+
+    /// A file from the owner's device, written in the pane's own folder of
+    /// this station under a name that is safe to type.
+    pub(crate) fn drop_save(&self, pane: &str, name: &str, bytes: &[u8]) -> Result<PathBuf> {
         let clean: String = name
             .chars()
             .map(|c| {
@@ -2700,22 +2750,11 @@ impl Daemon {
         if bytes.len() > 64 << 20 {
             return Err(invalid("file is larger than 64 MB"));
         }
-        let dir = self.paths.drops_dir().join(&p.id);
+        let dir = self.paths.drops_dir().join(pane);
         std::fs::create_dir_all(&dir)?;
         let path = dir.join(format!("{}-{clean}", now_ms()));
         std::fs::write(&path, bytes)?;
-        let shown = path.display().to_string();
-        p.term
-            .write(format!("{} ", shell_quote(&shown)).as_bytes())?;
-        self.record(
-            "pane.file_dropped",
-            Some(&p.id),
-            None,
-            None,
-            None,
-            json!({"name": clean, "bytes": bytes.len()}),
-        );
-        Ok(shown)
+        Ok(path)
     }
 
     // ------------------------------------------------------------ who was here
@@ -3060,6 +3099,7 @@ impl Daemon {
                 token: Some(token.clone()),
                 name: Some(meta.name.clone()),
                 agent: Some(meta.agent),
+                browser: meta.browser,
                 program: self.launcher_program(&meta),
                 cwd: Some(PathBuf::from(&meta.cwd)),
                 cols: Some(meta.spec.cols),
@@ -3370,6 +3410,10 @@ impl Daemon {
         let mut caps = vec!["task_continue", "station_flags"];
         // A layout's Files and Watch leaves are kept whole (project.rs).
         caps.push(crate::project::VIEW_CAP);
+        // A web browser in a pane (browser.rs), where it is built.
+        if self.browser_can() {
+            caps.push(crate::browser::CAP);
+        }
         // A tool step that sent files to the owner carries them (`sent`).
         caps.push(crate::conversation::SENT_CAP);
         // `pane.pick` chooses a row of a screen that grants (picker.rs),

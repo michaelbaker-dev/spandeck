@@ -176,6 +176,7 @@ export const DOT_KEY = [
 export const KINDS = {
   chat: ['Chat', 'Shown as its conversation'],
   term: ['Term', 'Shown as its terminal'],
+  web: ['Web', 'A web browser on its station'],
   files: ['Files', 'The file browser: it runs nothing'],
   watch: ['Watch', 'The agents of a project: it runs nothing'],
 };

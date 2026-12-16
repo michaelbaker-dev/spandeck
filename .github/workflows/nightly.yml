@@ -129,6 +129,12 @@ jobs:
       - name: The microphone never holds the page; a recording is the owner's alone and is deleted
         if: ${{ !cancelled() }}
         run: cargo test -p spandeck --test mic -- --ignored
+      # A web browser in a pane, with a real Chrome: the page as a picture,
+      # mouse, typing, copy, a file up and a file saved, an agent refused,
+      # and a browser of one station used through another. Ten seconds.
+      - name: A browser pane shows a page of its station, for the owner alone
+        if: ${{ !cancelled() }}
+        run: cargo test -p spandeck --test webpane -- --ignored
       # A terminal's history on a phone is the browser's to scroll: the rest
       # of it, with the browser's own touches. A pane another window holds
       # (sideways and up), the whole width, a program that prints more than

@@ -1,0 +1,308 @@
+// A web browser in a pane (DECISIONS.md, "A web browser in a pane"; the
+// station's part is core/browser.rs).
+//
+// The browser itself is a Chrome on the pane's station. This is its face
+// in the deck: the pictures that Chrome sends, drawn in the pane, and what
+// the owner does over them (the mouse, the keys, a finger, an address)
+// sent back. The pane is a pane like any other, with the same bar and the
+// same menu; this covers its terminal, which only says what the pane is.
+//
+// Rules kept here:
+//   - What a page says of itself (its address, its title, the words of a
+//     question it asks, an error) is data: put on this page as text, never
+//     as HTML. A page is only ever drawn as a picture, so nothing a page
+//     holds runs here or can act as the owner in the deck.
+//   - Nothing is read from the owner's clipboard, and nothing is put on
+//     it, but when the owner pastes or copies.
+//   - The station is asked for a picture only while the pane is on screen.
+
+import { h } from './ui.js';
+
+const MOD = (e) => (e.altKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.metaKey ? 4 : 0) | (e.shiftKey ? 8 : 0);
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+const coarse = () => matchMedia('(pointer: coarse)').matches;
+// What Ctrl or Cmd with a letter does to what is being typed, said to the
+// page's browser by name: its own keys for these differ from one system to
+// the next, and the deck's keyboard may not be the station's.
+const EDITS = { a: 'selectAll', z: 'undo', y: 'redo' };
+
+// `env`: { call(method, params) → the station's answer, toast(text, kind),
+//   copy(text), onFocus() }. Returns the view; `el` covers the pane's body.
+export function browserFace(pane, env) {
+  const v = { pane, rev: 0, seq: 0, state: null, mine: null, stopped: false, running: false, noted: null, queue: [], sending: false };
+
+  const back = h('button', { type: 'button', class: 'web-btn', 'aria-label': 'Back', title: 'Back', disabled: true, onclick: () => act('back') }, '←');
+  const fwd = h('button', { type: 'button', class: 'web-btn', 'aria-label': 'Forward', title: 'Forward', disabled: true, onclick: () => act('forward') }, '→');
+  const again = h('button', { type: 'button', class: 'web-btn', 'aria-label': 'Load this page again', title: 'Load this page again', onclick: () => act(v.state?.loading ? 'stop' : 'reload') }, '↻');
+  const url = h('input', { class: 'web-url', type: 'text', inputmode: 'url', autocapitalize: 'off', autocomplete: 'off', spellcheck: false, 'aria-label': 'Address', placeholder: 'An address, or words to search for' });
+  const form = h('form', { class: 'web-go', onsubmit: (e) => { e.preventDefault(); const to = url.value.trim(); if (!to) return; act('navigate', { url: to }); keys.focus({ preventScroll: true }); } }, url);
+  url.setAttribute('spellcheck', 'false');
+  url.addEventListener('focus', () => url.select());
+  // Where typing goes: a box nobody sees, so that a phone's keyboard, a
+  // keyboard that composes letters and dictation all arrive as text.
+  const keys = h('textarea', { class: 'web-keys', 'aria-label': 'Type into the page', autocapitalize: 'off', autocomplete: 'off', autocorrect: 'off', spellcheck: false, rows: 1 });
+  const kbd = coarse() ? h('button', { type: 'button', class: 'web-btn web-kbd', 'aria-label': 'Keyboard', title: 'Type into the page', onclick: () => keys.focus({ preventScroll: true }) }, '⌨') : null;
+  const bar = h('div', { class: 'web-bar' }, back, fwd, again, form, kbd);
+
+  const img = h('img', { class: 'web-img', alt: '', draggable: false });
+  const savedBar = h('div', { class: 'web-saved', role: 'status', hidden: true });
+  const msg = h('div', { class: 'web-msg', hidden: true });
+  const ask = h('div', { class: 'web-ask', hidden: true });
+  const screen = h('div', { class: 'web-screen' }, img, keys, msg, ask);
+  v.el = h('div', { class: 'web' }, bar, savedBar, screen);
+
+  const call = (method, params) => env.call(method, { pane: v.pane.id, ...params });
+  const act = (what, more) => call('browser.do', { do: what, ...more }).catch((e) => env.toast(e.message, 'error'));
+
+  // ---- what is sent: in order, one request at a time, moves of the mouse
+  // that were not sent yet replaced by the newest.
+  const send = (ev) => {
+    const last = v.queue[v.queue.length - 1];
+    if (ev.t === 'mouse' && ev.type === 'move' && last && last.t === 'mouse' && last.type === 'move') v.queue[v.queue.length - 1] = ev;
+    else v.queue.push(ev);
+    flush();
+  };
+  const flush = async () => {
+    if (v.sending) return;
+    v.sending = true;
+    try {
+      while (v.queue.length) {
+        const events = v.queue.splice(0, 64);
+        try { await call('browser.do', { do: 'input', events }); } catch (e) { v.queue.length = 0; }
+      }
+    } finally { v.sending = false; }
+  };
+
+  // ---- where a point of this page is, in the page that is shown
+  const at = (e) => {
+    const r = img.getBoundingClientRect(), s = v.state;
+    if (!s || !r.width || !r.height) return null;
+    // The picture is drawn whole, from the top left, as large as fits.
+    const k = Math.min(r.width / s.width, r.height / s.height);
+    return { x: Math.round((e.clientX - r.left) / k), y: Math.round((e.clientY - r.top) / k) };
+  };
+  const mouse = (type, e, more) => { const p = at(e); if (p) send({ t: 'mouse', type, ...p, mods: MOD(e), ...more }); };
+
+  screen.addEventListener('mousedown', (e) => {
+    if (e.target.closest('.web-msg, .web-ask') || e.button > 1) return;
+    e.preventDefault();
+    keys.focus({ preventScroll: true });
+    fitToMe();
+    mouse('down', e, { button: e.button, buttons: e.buttons, clicks: e.detail || 1 });
+    const up = (ev) => { removeEventListener('mouseup', up, true); mouse('up', ev, { button: e.button, buttons: ev.buttons, clicks: e.detail || 1 }); };
+    addEventListener('mouseup', up, true);
+  });
+  screen.addEventListener('mousemove', (e) => { if (!e.target.closest('.web-msg, .web-ask')) mouse('move', e, { buttons: e.buttons, button: e.buttons & 1 ? 0 : undefined }); });
+  screen.addEventListener('wheel', (e) => {
+    if (e.target.closest('.web-msg, .web-ask')) return;
+    e.preventDefault();
+    const unit = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? screen.clientHeight : 1;
+    mouse('wheel', e, { dx: e.deltaX * unit, dy: e.deltaY * unit });
+  }, { passive: false });
+
+  // A finger: a tap is a click where it was, and a drag scrolls the page.
+  let touch = null;
+  screen.addEventListener('touchstart', (e) => {
+    if (e.target.closest('.web-msg, .web-ask') || e.touches.length !== 1) { touch = null; return; }
+    const t = e.touches[0];
+    touch = { x: t.clientX, y: t.clientY, x0: t.clientX, y0: t.clientY, at: Date.now(), moved: false };
+    fitToMe();
+  }, { passive: true });
+  screen.addEventListener('touchmove', (e) => {
+    if (!touch || e.touches.length !== 1) return;
+    e.preventDefault();
+    const t = e.touches[0];
+    if (Math.hypot(t.clientX - touch.x0, t.clientY - touch.y0) > 8) touch.moved = true;
+    if (touch.moved) mouse('wheel', { clientX: touch.x0, clientY: touch.y0 }, { dx: touch.x - t.clientX, dy: touch.y - t.clientY });
+    touch.x = t.clientX; touch.y = t.clientY;
+  }, { passive: false });
+  screen.addEventListener('touchend', (e) => {
+    const was = touch;
+    touch = null;
+    if (!was || was.moved || Date.now() - was.at > 600) return;
+    e.preventDefault();
+    const p = { clientX: was.x0, clientY: was.y0 };
+    mouse('move', p, {});
+    mouse('down', p, { button: 0, buttons: 1, clicks: 1 });
+    mouse('up', p, { button: 0, buttons: 0, clicks: 1 });
+  });
+
+  // ---- the keys
+  const keyOf = (type, e, more) => ({ t: 'key', type, key: e.key, code: e.code, vk: e.keyCode || 0, mods: MOD(e), repeat: !!e.repeat, location: e.location || 0, ...more });
+  keys.addEventListener('keydown', (e) => {
+    // Being composed (a dead key, a keyboard that suggests, dictation):
+    // the letters arrive in the box, and go to the page as text.
+    if (e.isComposing || e.key === 'Dead' || e.key === 'Unidentified' || e.keyCode === 229) return;
+    const cmd = (e.ctrlKey || e.metaKey) && !e.altKey, k = e.key.length === 1 ? e.key.toLowerCase() : '';
+    // Paste is the browser's own event (below); copy and cut ask the page
+    // what is selected and put it on this device's clipboard.
+    if (cmd && k === 'v') return;
+    if (cmd && (k === 'c' || k === 'x')) {
+      e.preventDefault();
+      v.copy().then(() => { if (k === 'x') send(keyOf('down', e, { commands: ['cut'] })); });
+      return;
+    }
+    // The deck's own keys for moving between panes are left to it.
+    if (e.ctrlKey && e.shiftKey && k && 'eow'.includes(k)) return;
+    e.preventDefault();
+    const edit = cmd && (k === 'z' && e.shiftKey ? 'redo' : EDITS[k]);
+    const text = cmd || e.altKey && e.key.length !== 1 ? '' : e.key === 'Enter' ? '\r' : e.key.length === 1 ? e.key : '';
+    send(keyOf('down', e, { text, ...(edit ? { commands: [edit] } : {}) }));
+  });
+  keys.addEventListener('keyup', (e) => { if (!e.isComposing && e.keyCode !== 229) { e.preventDefault(); send(keyOf('up', e)); } });
+  keys.addEventListener('input', () => {
+    if (keys.dataset.composing) return;
+    const text = keys.value;
+    keys.value = '';
+    if (text) send({ t: 'text', text });
+  });
+  keys.addEventListener('compositionstart', () => { keys.dataset.composing = '1'; });
+  keys.addEventListener('compositionend', () => { delete keys.dataset.composing; const text = keys.value; keys.value = ''; if (text) send({ t: 'text', text }); });
+  keys.addEventListener('paste', (e) => {
+    e.preventDefault();
+    const text = e.clipboardData?.getData('text/plain') || '';
+    if (text) send({ t: 'text', text });
+  });
+  keys.addEventListener('focus', () => { screen.classList.add('focused'); env.onFocus?.(); });
+  keys.addEventListener('blur', () => screen.classList.remove('focused'));
+
+  // ---- what the menu and the pane's own code ask of it
+  v.focus = () => { if (!coarse()) keys.focus({ preventScroll: true }); };
+  v.insert = (text) => { if (text) send({ t: 'text', text }); };
+  v.copy = async () => {
+    let r;
+    try { r = await call('browser.do', { do: 'copy' }); } catch (e) { env.toast(e.message, 'error'); return false; }
+    if (!r?.text) { env.toast('Nothing is selected in the page.'); return false; }
+    env.copy(r.text);
+    return true;
+  };
+
+  // ---- the page's size is this pane's, for whoever used it last
+  const wanted = () => {
+    const w = Math.round(screen.clientWidth), ht = Math.round(screen.clientHeight);
+    if (w < 40 || ht < 40) return null;
+    return { width: w, height: ht, scale: Math.min(2, Math.max(1, Math.round((window.devicePixelRatio || 1) * 2) / 2)), mobile: coarse() && w < 700 };
+  };
+  let sizeTimer = null;
+  const fitToMe = () => {
+    const w = wanted();
+    if (!w) return;
+    const key = JSON.stringify(w);
+    if (key === v.mine && v.state && v.state.width === w.width && v.state.height === w.height) return;
+    v.mine = key;
+    call('browser.do', { do: 'size', ...w }).catch(() => {});
+  };
+  new ResizeObserver(() => { clearTimeout(sizeTimer); sizeTimer = setTimeout(fitToMe, 160); }).observe(screen);
+
+  // ---- what the station says the pane shows
+  const words = (text, button, onclick) => {
+    msg.replaceChildren(h('p', {}, text), button ? h('button', { type: 'button', onclick }, button) : null);
+    msg.hidden = false;
+  };
+  const apply = (s) => {
+    if (s.rev === undefined) {
+      // Not a page: it is starting, it has ended, or the station said why.
+      words(s.error || 'The browser is not there.', s.starting || s.ended ? null : 'Try again', () => { msg.hidden = true; act('retry'); });
+      return;
+    }
+    v.state = s; v.rev = s.rev;
+    if (s.jpeg) { img.src = 'data:image/jpeg;base64,' + s.jpeg; v.seq = s.seq; img.hidden = false; }
+    back.disabled = !s.can_back; fwd.disabled = !s.can_forward;
+    again.textContent = s.loading ? '✕' : '↻';
+    again.title = s.loading ? 'Stop loading' : 'Load this page again';
+    again.setAttribute('aria-label', again.title);
+    bar.classList.toggle('loading', !!s.loading);
+    if (document.activeElement !== url && url.value !== s.url) url.value = s.url === 'about:blank' ? '' : s.url;
+    url.title = s.title || '';
+    if (s.error) words(s.error, 'Try again', () => { msg.hidden = true; act('retry'); }); else msg.hidden = true;
+    if (s.note && s.note.id !== v.noted) { v.noted = s.note.id; env.toast(s.note.text); }
+    saved(s.saved);
+    question(s.dialog || (s.chooser ? { kind: 'file', ...s.chooser } : null));
+  };
+  // A question the page asks (alert, confirm, prompt): its words as text.
+  let asked = null;
+  const question = (d) => {
+    const key = d ? JSON.stringify(d) : null;
+    if (key === asked) return;
+    asked = key;
+    if (!d) { ask.hidden = true; ask.replaceChildren(); return; }
+    if (d.kind === 'file') return chooser(d);
+    const box = d.kind === 'prompt' ? h('input', { type: 'text', value: d.default || '', 'aria-label': 'Your answer' }) : null;
+    const done = (accept) => { ask.hidden = true; asked = null; act('dialog', { accept, ...(box && accept ? { text: box.value } : {}) }); keys.focus({ preventScroll: true }); };
+    ask.replaceChildren(h('form', { class: 'web-ask-box', onsubmit: (e) => { e.preventDefault(); done(true); } },
+      h('small', { class: 'muted' }, 'The page says:'), h('p', {}, String(d.message || '')), box,
+      h('div', { class: 'row end' }, d.kind === 'alert' ? null : h('button', { type: 'button', onclick: () => done(false) }, 'Cancel'), h('button', { class: 'primary', type: 'submit' }, 'OK'))));
+    ask.hidden = false;
+    (box || ask.querySelector('button.primary')).focus();
+  };
+
+  // The page asks for a file: one of this device's is sent to the pane's
+  // station, and the page is given that.
+  const give = async (files) => {
+    if (!files.length) return;
+    ask.replaceChildren(h('div', { class: 'web-ask-box' }, h('p', {}, files.length === 1 ? `Sending ${files[0].name}…` : `Sending ${files.length} files…`)));
+    try {
+      const paths = [];
+      for (const f of files) {
+        if (f.size > 64 * 1024 * 1024) throw new Error(`${f.name} is larger than 64 MB`);
+        const bytes = new Uint8Array(await f.arrayBuffer());
+        let bin = '';
+        for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+        paths.push((await call('browser.do', { do: 'upload', name: f.name || 'file', data_b64: btoa(bin) })).path);
+      }
+      const r = await call('browser.do', { do: 'files', paths });
+      if (r && r.ok === false) throw new Error(r.error);
+    } catch (e) { env.toast(e.message, 'error'); act('nofiles'); }
+    ask.hidden = true; asked = null;
+  };
+  const chooser = (d) => {
+    const pick = h('input', { type: 'file', multiple: !!d.multiple, 'aria-label': d.multiple ? 'Files for the page' : 'A file for the page' });
+    pick.addEventListener('change', () => give([...pick.files]));
+    ask.replaceChildren(h('div', { class: 'web-ask-box' },
+      h('p', {}, d.multiple ? 'The page asks for files. Choose them from this device, or drop them here.' : 'The page asks for a file. Choose one from this device, or drop it here.'), pick,
+      h('div', { class: 'row end' }, h('button', { type: 'button', onclick: () => { ask.hidden = true; asked = null; act('nofiles'); } }, 'Cancel'))));
+    ask.hidden = false;
+  };
+  // A file dropped on the pane is for the page, when the page asked for one.
+  v.drop = (e) => {
+    const files = [...(e.dataTransfer?.files || [])];
+    if (!files.length) return;
+    e.preventDefault();
+    if (!v.state?.chooser) return env.toast('To give the page a file, press the page\'s own button for choosing one first.');
+    give(v.state.chooser.multiple ? files : files.slice(0, 1));
+  };
+  // A file the page saved is on the station: said, with a way to this device.
+  let savedId = null;
+  const saved = (d) => {
+    if ((d ? d.id : null) === savedId) return;
+    savedId = d ? d.id : null;
+    if (!d) { savedBar.hidden = true; savedBar.replaceChildren(); return; }
+    savedBar.replaceChildren(h('span', {}, 'Saved on this station: ', h('b', {}, d.path)),
+      env.download ? h('button', { type: 'button', class: 'mini', onclick: () => env.download(d.path, d.name) }, 'Save to this device') : null,
+      h('button', { type: 'button', class: 'mini', 'aria-label': 'Dismiss', onclick: () => { savedBar.hidden = true; act('seen'); } }, '\u00d7'));
+    savedBar.hidden = false;
+  };
+
+  const onScreen = () => !v.stopped && v.el.isConnected && !document.hidden;
+  const loop = async () => {
+    if (v.running) return;
+    v.running = true;
+    let first = true;
+    try {
+      while (onScreen()) {
+        let s;
+        try { s = await call('browser.frame', { after: first ? 0 : v.rev, have: first && !img.src ? 0 : v.seq, wait_ms: first ? 0 : 900 }); }
+        catch (e) { words(e.message || 'The station did not answer.'); await sleep(1500); continue; }
+        if (!onScreen()) break;
+        apply(s);
+        if (first && s.rev !== undefined) { first = false; fitToMe(); }
+        if (s.rev === undefined || s.error) { first = true; await sleep(700); }
+      }
+    } finally { v.running = false; }
+  };
+  // Asked again when the pane is back on screen, or the page is.
+  const wake = setInterval(() => { if (v.stopped) clearInterval(wake); else if (onScreen()) loop(); }, 500);
+  v.update = (p) => { v.pane = p; };
+  v.stop = () => { v.stopped = true; clearInterval(wake); };
+  return v;
+}

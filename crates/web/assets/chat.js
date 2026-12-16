@@ -157,7 +157,8 @@ try { faces = JSON.parse(localStorage.getItem(FACES) || '{}') || {}; } catch (e)
 // shell as its terminal, on a phone and on a computer ("Chat default for
 // agents terminal for terminals", the owner, 16 Nov 2026).
 export function faceOf(st, p) {
-  if (!p) return 'terminal';
+  // A web browser has one face (browser.js), in the terminal's place.
+  if (!p || p.browser) return 'terminal';
   const key = keyOf(st, p), c = convs.get(key);
   if (c && c.available === false) return 'terminal';
   return faces[key] === 'chat' || faces[key] === 'terminal' ? faces[key] : p.agent !== 'shell' ? 'chat' : 'terminal';
