@@ -1728,7 +1728,13 @@ impl Daemon {
                     return Err(Error::Denied("pasting into a pane is for the user".into()));
                 }
                 let text = s(&params, "text")?;
-                self.not_into_a_prompt(&id)?;
+                // A message (it ends with Enter) is not typed into a
+                // question the program is asking. A paste with no Enter
+                // is the owner's own hand in the terminal, as their keys
+                // are: a sign-in code is pasted at exactly such a prompt.
+                if flag(&params, "enter") {
+                    self.not_into_a_prompt(&id)?;
+                }
                 // Files that go with the message (attach.rs): one message,
                 // the owner's words and a line for each file. Nothing of
                 // it is typed when a file is not there to send.

@@ -4779,3 +4779,37 @@ mod in_a_browser {
 /// A pane's look in both of its faces (`look/mod.rs`).
 #[cfg(unix)]
 mod look;
+
+/// The owner's report of 16 Dec 2026, with a picture: Claude Code's
+/// `/login` showed "Paste code here if prompted", and Paste in the
+/// terminal answered "Not sent: Claude Code is asking you to choose from
+/// what it shows in this pane". A paste in the terminal is the owner's own
+/// hand at the program's prompt, as their keys are, and is never refused
+/// for what the program asks. A message from the message box still is.
+#[test]
+fn a_paste_in_the_terminal_reaches_a_program_that_is_asking_something() {
+    let s = Station::start("alpha");
+    let pane = s.fake(
+        json!({"steps": [
+            {"say": " Select login method:\n ❯ 1. Claude account with subscription\n   2. Anthropic Console account\n\n Enter to confirm · Esc to cancel"},
+            {"sleep": 60000},
+        ]}),
+        json!({}),
+    );
+    s.wait_text(&pane, "Esc to cancel");
+    let refused = wait_for("the question to be seen", 10, || {
+        s.try_call(
+            "pane.paste",
+            json!({"pane": pane, "text": "a message", "enter": true}),
+        )
+        .err()
+    });
+    assert!(
+        format!("{refused:?}").contains("would be taken as its answer"),
+        "{refused:?}"
+    );
+    s.call(
+        "pane.paste",
+        json!({"pane": pane, "text": "code-123#state", "enter": false}),
+    );
+}
