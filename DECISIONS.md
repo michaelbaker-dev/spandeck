@@ -2882,6 +2882,8 @@ screen by about the height of the status bar: iOS told the page it was shorter t
 Test: `a_home_screen_app_told_it_is_shorter_than_the_screen_fills_the_screen` (`phonescroll.rs`).
 This is made from the report and one picture; it has not been seen on the phone itself.
 
+- **With the status bar at the screen's side too** (the owner's pictures, 16 Dec 2026: "the window size is wrong and hard to use"). Held open on its side with the status bar as a strip at the right, the page is narrower than the screen by that strip and was still told it is shorter by as much: the deck ended above an empty band. A page narrower than the screen by what its height is short by takes the screen's height as well. Test: `phonescroll.rs`, the same test, with a window narrower for another reason left as it is told. Seen in the owner's pictures only; not tried on the phone.
+
 ## Add a machine over SSH, from the deck (14 Dec 2026, the owner's request)
 
 The owner, at work, where the machines have no Tailscale: "How do I add a ssh machine in spandeck at work? When I try in spandeck it just says I need Tailscale", and then "We should let add a machine also add a ssh machine, ask for user name, ask for password, save these encrypted and then when spandeck needs to reconnect to ssh it should do it automatically."

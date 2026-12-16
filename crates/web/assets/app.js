@@ -5553,7 +5553,12 @@ if (window.visualViewport) {
     // keyboard's own, is what took the room).
     const side = screen.width > screen.height === innerWidth > innerHeight ? [screen.width, screen.height] : [screen.height, screen.width];
     const short = side[1] - vv.height;
-    const whole = !zoomed && !top && homeScreenApp() && Math.abs(vv.width - side[0]) < 2 && short > 1 && short <= side[1] * 0.2
+    // (The same when the status bar is a strip at the screen's side, as on
+    // a folding phone held open on its side: the page is then narrower
+    // than the screen by that strip, and was still told it is shorter by
+    // as much, with the screen under it empty.)
+    const narrow = side[0] - vv.width;
+    const whole = !zoomed && !top && homeScreenApp() && (Math.abs(narrow) < 2 || Math.abs(narrow - short) <= 3) && short > 1 && short <= side[1] * 0.2
       && (!typing || screenEdges().some(px => px > 0 && Math.abs(px - short) <= 2));
     const tall = whole ? side[1] : vv.height;
     app.style.height = zoomed ? '' : tall + 'px';

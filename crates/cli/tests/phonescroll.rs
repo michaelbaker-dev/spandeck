@@ -811,6 +811,26 @@ fn a_home_screen_app_told_it_is_shorter_than_the_screen_fills_the_screen() {
     // bar may be what made it shorter).
     page.js("(i => { document.body.append(i); i.focus(); dispatchEvent(new Event('resize')); })(document.createElement('input'))");
     assert_eq!(page.js(tall), json!([585, 585]));
+    // The owner's pictures of 16 Dec 2026: the same phone with its status
+    // bar as a strip at the right of the screen. The page is narrower by
+    // that strip, is still told it is shorter by as much, and the screen
+    // under the deck was empty. It takes the screen's height there too.
+    page.js("document.activeElement.remove()");
+    page.protocol(
+        "Emulation.setDeviceMetricsOverride",
+        json!({"width": 867, "height": 585, "screenWidth": 951, "screenHeight": 669, "deviceScaleFactor": 1, "mobile": true}),
+    );
+    page.wait("the narrower window", "innerWidth === 867 && screen.width === 951");
+    page.js("dispatchEvent(new Event('resize'))");
+    assert_eq!(page.js(tall), json!([669, 669]));
+    // A window that is narrower for another reason keeps what it is told.
+    page.protocol(
+        "Emulation.setDeviceMetricsOverride",
+        json!({"width": 700, "height": 585, "screenWidth": 951, "screenHeight": 669, "deviceScaleFactor": 1, "mobile": true}),
+    );
+    page.wait("the narrow window", "innerWidth === 700");
+    page.js("dispatchEvent(new Event('resize'))");
+    assert_eq!(page.js(tall), json!([585, 585]));
 }
 
 /// For a human to look at: with `SPANDECK_SHOTS=<folder>` a picture is
