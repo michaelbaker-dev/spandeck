@@ -810,6 +810,13 @@ impl Service {
         if let Some(cdp) = self.chrome() {
             return Ok(cdp);
         }
+        // No browser runs, so nothing is lost by it: a service that is not
+        // the spandeck on disk any more ends here, and the panes start the
+        // new one. (With a browser running it goes on until that ends, and
+        // the pages stay as they are across an upgrade.)
+        if replaced() && self.setup.lock().unwrap().is_none() {
+            std::process::exit(0);
+        }
         let fail_with = |why: String, fix: Option<&'static str>| {
             *self.why.lock().unwrap() = Some(why.clone());
             *self.fix.lock().unwrap() = fix;
@@ -1827,7 +1834,32 @@ pub fn address(typed: &str) -> String {
 
 /// `spandeck browser-service`: the station's browser, for as long as a
 /// pane has a page of it.
+/// The program this service is, as it was on disk when the service started.
+static BORN: std::sync::OnceLock<Option<(PathBuf, u64, std::time::SystemTime)>> =
+    std::sync::OnceLock::new();
+
+fn on_disk(path: &Path) -> Option<(u64, std::time::SystemTime)> {
+    let m = std::fs::metadata(path).ok()?;
+    Some((m.len(), m.modified().ok()?))
+}
+
+/// Has spandeck been replaced on disk since this service started? (The
+/// owner's report, 16 Dec 2026: a browser pane opened after an upgrade was
+/// answered by the service of before it, which had none of what the upgrade
+/// brought, because a pane from before was still open.)
+fn replaced() -> bool {
+    match BORN.get() {
+        Some(Some((path, len, at))) => on_disk(path).is_some_and(|now| now != (*len, *at)),
+        _ => false,
+    }
+}
+
 pub fn service_main() -> i32 {
+    BORN.get_or_init(|| {
+        let path = std::env::current_exe().ok()?;
+        let (len, at) = on_disk(&path)?;
+        Some((path, len, at))
+    });
     let (Some(sock), Some(dir)) = (std::env::var_os(ENV_SOCK), std::env::var_os(ENV_DIR)) else {
         eprintln!("spandeck: this is started by a browser pane, not by hand");
         return 2;
