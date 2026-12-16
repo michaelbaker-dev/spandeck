@@ -2921,3 +2921,15 @@ The owner: "I don't think when agents are started they pick up anything new in b
 - **Not run:** `zsh`, `fish`, a Mac, a real agent program reading a variable it needs.
 
 Test (`shellenv.rs`, merge tier and nightly; a real `/bin/bash`, a throwaway home): `an_agent_has_what_the_shell_files_set_and_a_shell_that_hangs_is_not_waited_for`: the variable and the shell's `PATH` reach an agent; `SPANDECK_STATION` and `TERM` set in the file do not; the value is in no answer of the API and no file of the station; a plain shell pane is not given it; a line added to the file is there for the next agent with no restart; a file that sleeps costs five seconds once, the agent starts, and a notice says why.
+
+## A paste that the browser does not hand over still arrives (16 Dec 2026, the owner's report)
+
+The owner, signing Claude Code in on a station: "gives me a key that I need to paste back in the term. I copy the key and close the window, in the term I select paste and it's empty. There isn't a way to login." Where a page may not read the clipboard (plain http, permission refused), Paste opens a box to paste into, and the box had a button also called Paste: pressed with nothing in the box it did nothing and said nothing, and after pasting into the box the button had to be pressed as well. Where the browser handed over an empty clipboard, a note said so and that was the end.
+
+- **What is pasted into the box goes to the pane at once.** The owner chose Paste already; the box is only where the device lets them do it. The text is shown in the box, so it is still there if it could not be sent. Text typed into the box is sent with the button, now "Send to the pane".
+- **The button pressed with nothing in the box says so**, and how to paste.
+- **A clipboard with no text opens the box** instead of a note: the device's own Paste may still have what the page was not given.
+- **Not changed:** a paste runs nothing; Ctrl+V and Cmd-V in the terminal; the Paste key on a phone where the browser hands the clipboard over.
+- **Tried for real:** a logged-out Claude Code in a throwaway station with an empty home folder, at "Paste code here if prompted", in a real browser that refuses a page the clipboard: Paste in the pane's menu, Ctrl-V in the box, and the code was in Claude Code's prompt; Ctrl-V in the terminal too. **Not run:** a phone, Windows, Safari, and the owner's own case on the station it happened on, so which of the two paths it was is not known.
+
+Test (`phase2.rs`, `browser_opens_a_pane_types_copies_pastes_splits_resizes_and_drops_a_file`): the button with an empty box says so; a paste event in the box types into the pane and closes the box; an empty clipboard opens the box.

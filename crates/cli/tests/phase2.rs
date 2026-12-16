@@ -373,8 +373,22 @@ fn browser_opens_a_pane_types_copies_pastes_splits_resizes_and_drops_a_file() {
     );
     page.right_click(first);
     page.choose("Paste");
-    page.wait("the box to paste into", "(b => b ? (b.value = 'echo pasted-$((30+3))', b.closest('form').querySelector('button[type=submit]').click(), true) : false)(document.querySelector('.dialog textarea'))");
+    // The box to paste into (the owner's report, 16 Dec 2026: a sign-in
+    // code could not be pasted, "I select paste and it's empty"). Its
+    // button pressed with nothing in the box says so instead of doing
+    // nothing, and what is pasted into the box goes to the pane at once.
+    page.wait("the box to paste into, and its button pressed", "(b => b ? (b.closest('form').querySelector('button[type=submit]').click(), true) : false)(document.querySelector('.dialog textarea'))");
+    page.wait(
+        "nothing in the box, said",
+        "(p => !!p && !p.hidden && p.innerText.includes('There is nothing in the box yet'))(document.querySelector('.dialog .send-said'))",
+    );
+    page.js("(() => { const d = new DataTransfer(); d.setData('text/plain', 'echo pasted-$((30+3))'); \
+              document.querySelector('.dialog textarea').dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true })); return true; })()");
     s.wait_text(&a, "echo pasted-$((30+3))");
+    page.wait(
+        "the dialog to close",
+        "!document.querySelector('.dialog textarea')",
+    );
     assert!(!s.text(&a).contains("pasted-33"), "a paste runs nothing");
     page.wait(
         "terminal focus",
@@ -384,6 +398,17 @@ fn browser_opens_a_pane_types_copies_pastes_splits_resizes_and_drops_a_file() {
     );
     page.press_key("Enter");
     s.wait_text(&a, "pasted-33");
+
+    // A browser that hands over the clipboard and finds no text in it:
+    // the box is shown, not a note that ends there.
+    page.js("(() => { Object.defineProperty(navigator, 'clipboard', {value: { readText: async () => '' }, configurable: true}); return true; })()");
+    page.right_click(first);
+    page.choose("Paste");
+    page.wait(
+        "the box, and why",
+        "(d => !!d && !!d.querySelector('textarea') && d.innerText.includes('The clipboard gave this page no text'))(document.querySelector('.dialog'))",
+    );
+    page.js("(() => { document.querySelector('.dialog .icon-btn').click(); Object.defineProperty(navigator, 'clipboard', {value: undefined, configurable: true}); return true; })()");
 
     // The keys every other program has (the owner, 13 Dec 2026: "why can't
     // just normal ctrl c and v work on every terminal"). Where Ctrl is the

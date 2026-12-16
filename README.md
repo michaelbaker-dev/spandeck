@@ -152,7 +152,10 @@ everything the agents and you say to each other as one thread.
 
 **Chat or Terminal.** Every agent pane has two faces: its terminal, and its conversation
 as text with tool calls folded and approvals as cards. Copy and paste work as in any
-other program, on a phone too.
+other program, on a phone too. Where the browser does not let a page read the clipboard (a deck
+opened over plain http, say), **Paste** shows a box: paste into it with the device's own
+Paste or Ctrl-V and the text goes to the pane at once. That is also how a sign-in code
+gets into an agent's terminal.
 
 ## A builder and a critic
 

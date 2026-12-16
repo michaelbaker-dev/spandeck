@@ -722,32 +722,46 @@ const rpc = (st, method, params) => api.on(st, method, params).then((r) => { if 
 // ------------------------------------------------------------- pane menus
 
 // Paste into a pane. A browser that will hand over the clipboard is asked for
-// it; one that will not (plain http, or permission refused) gets a box to
-// paste into by hand.
+// it; one that will not (plain http, permission refused) or that hands over
+// nothing gets a box to paste into by hand, and what is pasted there goes
+// to the pane at once: the owner chose Paste already, and a second button
+// to press was taken for the paste itself (16 Dec 2026: a sign-in code
+// could not be pasted, "I select paste and it's empty").
 async function pasteInto(term) {
+  let why = 'This browser does not let a page read the clipboard here.';
   if (navigator.clipboard?.readText) {
     try {
       const text = await navigator.clipboard.readText();
       if (text) return term.pasteText(text);
-      return toast('There is no text on the clipboard');
+      why = 'The clipboard gave this page no text.';
     } catch (e) { /* not allowed: ask for the text instead */ }
   }
   dialog(`Paste into ${term.pane.name}`, (close) => {
     const finger = matchMedia('(pointer: coarse)').matches;
-    const box = h('textarea', { rows: 5, 'aria-label': 'Text to paste', placeholder: finger ? 'Hold a finger here and choose Paste' : 'Press Cmd-V or Ctrl-V here, then Paste' });
+    const how = finger ? 'Hold a finger in the box and choose Paste' : 'Press Cmd-V or Ctrl-V';
+    const box = h('textarea', { rows: 5, 'aria-label': 'Text to paste', placeholder: finger ? 'Hold a finger here and choose Paste' : 'Press Cmd-V or Ctrl-V' });
     // One deliberate act: sent now or not at all. When it is not sent the
     // dialog stays, with the text in it, and says why.
     const said = h('p', { class: 'send-said', role: 'alert', hidden: true });
-    const go = h('button', { class: 'primary', type: 'submit' }, 'Paste');
-    const submit = async (e) => {
-      e.preventDefault();
-      if (!box.value || go.disabled) return;
+    const go = h('button', { class: 'primary', type: 'submit' }, 'Send to the pane');
+    const send = async () => {
+      if (go.disabled) return;
+      if (!box.value) { said.textContent = `There is nothing in the box yet. ${how}.`; said.hidden = false; box.focus(); return; }
       go.disabled = true; go.textContent = 'Sending…'; said.hidden = true;
       try { await term.pasteNow(box.value); close(); term.focus(); }
-      catch (err) { said.textContent = `${err.message} Your text is still here.`; said.hidden = false; go.disabled = false; go.textContent = 'Paste'; }
+      catch (err) { said.textContent = `${err.message} Your text is still here.`; said.hidden = false; go.disabled = false; go.textContent = 'Send to the pane'; }
     };
-    return h('form', { onsubmit: submit },
-      h('p', { class: 'muted' }, `This browser does not let a page read the clipboard here. ${finger ? 'Hold a finger in the box and choose Paste' : 'Press Cmd-V or Ctrl-V in the box'}, then Paste. Nothing runs until you press Enter in the pane.`),
+    // Pasted into the box: that is the paste. It is shown in the box, so
+    // that it is still there if it could not be sent.
+    box.addEventListener('paste', (e) => {
+      const text = e.clipboardData?.getData('text') || '';
+      if (!text || box.value) return;
+      e.preventDefault();
+      box.value = text;
+      send();
+    });
+    return h('form', { onsubmit: (e) => { e.preventDefault(); send(); } },
+      h('p', { class: 'muted' }, `${why} ${how}: it goes to the pane at once. Nothing runs until you press Enter in the pane.`),
       box, said, h('div', { class: 'row end' }, h('button', { type: 'button', onclick: close }, 'Cancel'), go));
   });
 }
