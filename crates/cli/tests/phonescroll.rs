@@ -820,7 +820,10 @@ fn a_home_screen_app_told_it_is_shorter_than_the_screen_fills_the_screen() {
         "Emulation.setDeviceMetricsOverride",
         json!({"width": 867, "height": 585, "screenWidth": 951, "screenHeight": 669, "deviceScaleFactor": 1, "mobile": true}),
     );
-    page.wait("the narrower window", "innerWidth === 867 && screen.width === 951");
+    page.wait(
+        "the narrower window",
+        "innerWidth === 867 && screen.width === 951",
+    );
     page.js("dispatchEvent(new Event('resize'))");
     assert_eq!(page.js(tall), json!([669, 669]));
     // A window that is narrower for another reason keeps what it is told.
