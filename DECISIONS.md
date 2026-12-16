@@ -2962,6 +2962,8 @@ The owner: "I want to add a new pane type, a web browser. This shows a browser i
 - **Kept:** the page a pane was at is reopened when the pane or the station is restarted (forgotten when the pane is closed). An upgrade in place leaves the page as it was, since the service is not the daemon; the service runs the version it was started with until it next ends.
 - **Not built:** Windows (a child with pipes of its own is in `sys/unix.rs` only); an agent's use of a browser pane (the planned item above); sound; a right-click menu of the page; printing; more than one tab in a pane; a profile per pane or per project.
 
+- **The address box keeps the keys** (the owner's report the same day, from an iPad: "When trying to enter a web url it keeps loosing focus"). The deck gives the keys to its current pane whenever it draws itself again, and on a busy fleet that is often. A box being typed in inside a browser pane (the address, an answer to the page) gets them back instead, until a tap elsewhere, Enter or Escape.
+
 Guarantee: no agent and no other station can look at or act in a browser pane, and no file of the station other than one the owner sent to that pane is handed to a page.
 
 Tests: `webpane.rs` (merge tier, a real Chrome: the picture, mouse, typing, copy, a page's question, a file up and a file saved, back, the pane's text, an agent refused, the deck's pane and address box); `rpc.rs` (the lists); `browser.rs` (what is typed in the address box).

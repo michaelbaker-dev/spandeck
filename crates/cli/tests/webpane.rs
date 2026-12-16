@@ -255,6 +255,24 @@ fn a_browser_pane_shows_a_page_of_its_station_and_is_used_as_a_browser() {
         "the page's picture in the pane",
         "(() => { const i = document.querySelector('.pane.web-pane .web-img'); return !!i && i.naturalWidth > 100 && document.querySelector('.web-url').title === 'Page one'; })()",
     );
+    // The owner's report, 16 Dec 2026: "When trying to enter a web url it
+    // keeps loosing focus". The deck gives the keys to its current pane
+    // whenever it draws itself again; not from the address box.
+    page.js("document.querySelector('.web-url').focus()");
+    s.call(
+        "pane.spawn",
+        json!({"program": "/bin/sh", "name": "another"}),
+    );
+    page.wait(
+        "the deck to draw the new pane",
+        "[...document.querySelectorAll('.side-row')].some(r => /another/.test(r.innerText))",
+    );
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert_eq!(
+        page.js("document.activeElement === document.querySelector('.web-url')"),
+        true,
+        "the address box kept the keys"
+    );
     page.js(&format!(
         "(() => {{ const u = document.querySelector('.web-url'); u.value = '127.0.0.1:{port}/two.html'; u.form.requestSubmit(); }})()"
     ));

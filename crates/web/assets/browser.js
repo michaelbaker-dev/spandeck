@@ -167,7 +167,22 @@ export function browserFace(pane, env) {
   keys.addEventListener('blur', () => screen.classList.remove('focused'));
 
   // ---- what the menu and the pane's own code ask of it
-  v.focus = () => { if (!coarse()) keys.focus({ preventScroll: true }); };
+  // The deck gives the keys back to the pane that had them whenever it draws
+  // itself again, and drawing takes them from whatever had them (the pane is
+  // put into the page anew). So the box being typed in here, the address or
+  // an answer to the page, is remembered and gets them back, until a tap
+  // elsewhere, Enter or Escape says it is done with.
+  let held = null;
+  const box = (el) => !!el && el !== keys && /^(INPUT|TEXTAREA)$/.test(el.tagName) && el.type !== 'file';
+  v.el.addEventListener('focusin', (e) => { held = box(e.target) ? e.target : null; });
+  v.el.addEventListener('submit', () => { held = null; }, true);
+  v.el.addEventListener('keydown', (e) => { if (e.key === 'Escape') held = null; }, true);
+  const elsewhere = (e) => { if (held && e.target !== held) held = null; };
+  document.addEventListener('pointerdown', elsewhere, true);
+  v.focus = () => {
+    if (held && v.el.contains(held)) { if (document.activeElement !== held) held.focus({ preventScroll: true }); return; }
+    if (!coarse()) keys.focus({ preventScroll: true });
+  };
   v.insert = (text) => { if (text) send({ t: 'text', text }); };
   v.copy = async () => {
     let r;
@@ -195,7 +210,11 @@ export function browserFace(pane, env) {
   new ResizeObserver(() => { clearTimeout(sizeTimer); sizeTimer = setTimeout(fitToMe, 160); }).observe(screen);
 
   // ---- what the station says the pane shows
+  let said = '';
   const words = (text, button, onclick) => {
+    // Said once: a button made again every second is one a tap can miss.
+    if (!msg.hidden && said === text + '\n' + (button || '')) return;
+    said = text + '\n' + (button || '');
     msg.replaceChildren(h('p', {}, text), button ? h('button', { type: 'button', onclick }, button) : null);
     msg.hidden = false;
   };
@@ -303,6 +322,6 @@ export function browserFace(pane, env) {
   // Asked again when the pane is back on screen, or the page is.
   const wake = setInterval(() => { if (v.stopped) clearInterval(wake); else if (onScreen()) loop(); }, 500);
   v.update = (p) => { v.pane = p; };
-  v.stop = () => { v.stopped = true; clearInterval(wake); };
+  v.stop = () => { document.removeEventListener('pointerdown', elsewhere, true); v.stopped = true; clearInterval(wake); };
   return v;
 }
