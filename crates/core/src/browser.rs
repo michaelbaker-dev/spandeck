@@ -835,6 +835,15 @@ impl Service {
         let version = match cdp.call(None, "Browser.getVersion", json!({})).await {
             Ok(v) => v,
             Err(e) => {
+                // Why it ended is what it said, which may be read a moment
+                // after it is known to have ended.
+                for _ in 0..20 {
+                    if !cdp.said.lock().unwrap().trim().is_empty() {
+                        tokio::time::sleep(Duration::from_millis(60)).await;
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
                 let said = cdp.said.lock().unwrap().trim().to_string();
                 if said.contains("No usable sandbox") {
                     return Err(fail_with(
