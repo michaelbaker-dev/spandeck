@@ -267,6 +267,12 @@ jobs:
       - name: spandeck link add (two stations, a stand-in for ssh, a release host)
         if: ${{ !cancelled() }}
         run: cargo test -p spandeck --test linkadd -- --ignored
+      # An agent has what the owner's shell files set: a real bash and a
+      # throwaway home; a file that hangs is given five seconds. About ten
+      # seconds.
+      - name: an agent's variables from the shell
+        if: ${{ !cancelled() }}
+        run: cargo test -p spandeck --test shellenv -- --ignored
   build:
     strategy:
       fail-fast: false

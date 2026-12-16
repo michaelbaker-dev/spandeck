@@ -1468,7 +1468,7 @@ impl Daemon {
             ("SPANDECK_STATION".to_string(), self.station.clone()),
             (
                 "PATH".to_string(),
-                crate::paths::path_with(&path, &[exe_dir]),
+                crate::paths::path_with(&path, std::slice::from_ref(&exe_dir)),
             ),
         ]);
         if let Some(project) = &opts.project {
@@ -1496,6 +1496,14 @@ impl Daemon {
             rows,
         };
 
+        // An agent has what the owner's shell sets (paneenv.rs), asked now:
+        // before the pane table is held, since a shell takes a moment. A
+        // plain shell reads its own files itself.
+        let shell_env = if agent.is_agent() {
+            self.shell_env()
+        } else {
+            Ok(vec![])
+        };
         let (tx, _) = broadcast::channel(1024);
         // An agent can call in the moment it starts, with its pane's token.
         // Hold the pane table from before the process exists until the pane
@@ -1540,15 +1548,24 @@ impl Daemon {
         // a credential. It comes first, so that what the pane is started
         // with and what spandeck itself sets win over it. With no
         // `[pane_env]` the process is started from the record's own spec.
-        let with_pane_env = match self.pane_env() {
-            vars if vars.is_empty() => None,
-            mut vars => {
-                vars.extend(spec.env.iter().cloned());
-                Some(SpawnSpec {
-                    env: vars,
-                    ..spec.clone()
-                })
-            }
+        // The shell's variables are kept out of the record the same way,
+        // and come before `[pane_env]`.
+        let (shell_vars, shell_silent) = match shell_env {
+            Ok(vars) => (vars, None),
+            Err(why) => (vec![], Some(why)),
+        };
+        let with_pane_env = match (shell_vars, self.pane_env()) {
+            (shell, table) if shell.is_empty() && table.is_empty() => None,
+            (shell, table) => Some(SpawnSpec {
+                env: crate::paneenv::pane_vars(
+                    shell,
+                    table,
+                    &spec.env,
+                    &spec.env_remove,
+                    std::slice::from_ref(&exe_dir),
+                ),
+                ..spec.clone()
+            }),
         };
         let started_with = with_pane_env.as_ref().unwrap_or(&spec);
         let term = match self.pane_host() {
@@ -1644,8 +1661,18 @@ impl Daemon {
             m.project.as_deref(),
             m.task.as_deref(),
             None,
-            json!({"name": m.name, "agent": m.agent, "resumed": resume.is_some(), "resume_last": opts.resume_last, "tools": tools_with, "tools_without": tools_without}),
+            json!({"name": m.name, "agent": m.agent, "resumed": resume.is_some(), "resume_last": opts.resume_last, "tools": tools_with, "tools_without": tools_without, "shell_env": shell_silent}),
         );
+        // Said once in a while, not for each of ten agents started together.
+        if let Some(why) = shell_silent.filter(|_| crate::paneenv::say_shell_silent()) {
+            self.notify(
+                "agent",
+                Some(&id),
+                m.project.as_deref(),
+                &format!("{} started without your shell's variables", m.name),
+                &format!("Your shell was asked for the variables it sets (`.bashrc`, `.zshrc`) and {why}. The agent has the station's own, as before. `spandeck doctor` asks again; `shell_env = false` in {} stops asking.", self.paths.config_file().display()),
+            );
+        }
         if m.agent == AgentKind::Antigravity {
             if let Some(words) = self.antigravity_without_tools() {
                 self.notify(

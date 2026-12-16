@@ -87,6 +87,9 @@ pub enum LinkCmd {
         /// Run inside the login shell.
         #[arg(long)]
         inner: bool,
+        /// Inside the shell: every variable, for the station that asked.
+        #[arg(long, requires = "inner")]
+        all: bool,
     },
 }
 

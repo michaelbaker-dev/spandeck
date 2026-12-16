@@ -365,6 +365,35 @@ way OpenCode's install script does, so nothing else (npm, Git Bash) is needed. T
 install_cmd = ["sh", "-c", "your command"]
 ```
 
+### The variables an agent starts with
+
+An agent started from the deck has what your shell sets, as it would if you typed its
+name in a terminal: when an agent starts, the station opens your shell the way a
+terminal does (`$SHELL -l -i`, which reads `.profile`, `.bashrc`, `.zprofile`, `.zshrc`
+and the like), takes the variables it ends up with, and starts the agent with them. So
+a variable you add to `.bashrc` is there for the next agent you start, with no restart
+of spandeck. An agent that is already running keeps what it started with: start it
+again.
+
+- The shell's `PATH` is the agent's. spandeck's own variables (`SPANDECK_…`) and the
+  pane's terminal (`TERM`) are never the shell's to set.
+- The order is: your shell, then `[pane_env]` in the station's config (below, under
+  "Without Tailscale"), then what spandeck sets for the pane. Each wins over the one
+  before.
+- The values go to the agent's process and nowhere else: not into the database, a log
+  or an answer of the API.
+- The shell gets five seconds. If it does not answer (a shell file that waits for
+  something), the agent starts with the station's own variables, as before 0.4.35, a
+  notice says so, and the shell is not asked again for a minute. `spandeck doctor` has
+  a line, "shell environment".
+- `shell_env = false` in the station's `config.toml` turns it off. It is not done on
+  Windows, where there is no such shell file, or for `csh` and `tcsh`.
+- A plain shell pane is not given them: its shell reads its own files.
+
+Mind what your shell files export. A key for a provider's API there (`ANTHROPIC_API_KEY`,
+say) now reaches the agent, as it does in a terminal, and the agent may then bill that
+key instead of your subscription.
+
 ## Adding a machine
 
 The fleet screen ends in a tile with a plus sign: **Add a machine**. It installs spandeck
@@ -530,7 +559,9 @@ Stations never call each other through an HTTP proxy, whatever `HTTP(S)_PROXY` s
 releases, prices, tools and the vault still do.
 
 `[pane_env]` is a table in a station's `config.toml`: variables set for every pane's
-process on that station.
+process on that station. An agent also has what your shell files set (see "The variables an
+agent starts with"); `[pane_env]` is for what no shell file has, or for a station whose
+shell cannot be asked, and it wins over the shell.
 
 ```toml
 [pane_env]
@@ -705,7 +736,7 @@ is working. To keep it awake whenever spandeckd runs, add `stay_awake = true` to
 | Area | What works |
 | --- | --- |
 | Daemon | Panes survive client disconnects. An upgrade replaces the daemon in place and keeps every terminal (`spandeck upgrade <binary>`), and undoes itself if the new version fails its health check. After a crash or reboot each agent resumes its conversation by session id. |
-| Agents | Claude Code, Codex, OpenCode and Antigravity, each through its own adapter. States, session capture, remote approval of permission prompts where the program can be held (Claude Code and Codex), stuck detection, pause / stop / kill. Install and update them from the deck. |
+| Agents | Claude Code, Codex, OpenCode and Antigravity, each through its own adapter. States, session capture, remote approval of permission prompts where the program can be held (Claude Code and Codex), stuck detection, pause / stop / kill. Install and update them from the deck. An agent starts with the variables your shell files set, read when it starts. |
 | Projects | `.spandeck/project.toml` in the repo. Opening a project restores its panes. |
 | Fleet | Add a machine from the deck (SSH in, install, start, ask to join), over Tailscale or over plain SSH with a password. Rename, update, restart, remove and uninstall stations from the deck. Discovery over Tailscale, one deck for every station, attach through the station you opened, stop-all with three honest states (requested, confirmed, unreachable). |
 | Working together | Messages as records (`send`, `inbox`, `reply`, `ack`) through an MCP server; delegation with task records; worktree per writing helper; checkpoint and diff; sign-off bound to a commit; the review loop; shared project memory; session archive with `recall`. |
@@ -753,6 +784,10 @@ is working. To keep it awake whenever spandeckd runs, add `stay_awake = true` to
 - **Add a machine over SSH, from the deck** (0.4.33): tested against a stand-in `ssh`
   and a stand-in keychain, and in a real browser. Not yet run against a real `sshd`, a
   Mac's login keychain from a station started at login, or a real Secret Service.
+- **The variables an agent starts with** (0.4.35): tested with a real `bash` and a
+  throwaway home folder on Linux, and seen on one Linux station with the owner's own
+  files. Not run with `zsh` or `fish`, on a Mac, or with a real agent program reading
+  a variable it needs.
 - **Phone**: used daily on an iPhone and a folding phone; the automated tests run in a
   phone-sized desktop browser. Dictation with the 🎤 button has not been tried on any
   device.

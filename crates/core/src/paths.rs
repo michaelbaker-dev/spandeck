@@ -378,6 +378,11 @@ pub struct Config {
     /// None: nothing is set and nothing changes.
     #[serde(skip_serializing_if = "crate::paneenv::PaneEnv::is_empty")]
     pub pane_env: crate::paneenv::PaneEnv,
+    /// An agent's pane is started with the variables the owner's shell
+    /// sets (`$SHELL -l -i`, asked when the agent starts): what is added
+    /// to `.bashrc` or `.zshrc` reaches the next agent. `false`: only the
+    /// station's own, as before 0.4.35.
+    pub shell_env: bool,
 }
 
 /// `[speech]`: a recording from the deck is turned into text by a program
@@ -503,6 +508,7 @@ impl Default for Config {
             flags: BTreeMap::new(),
             link: vec![],
             pane_env: Default::default(),
+            shell_env: true,
         }
     }
 }

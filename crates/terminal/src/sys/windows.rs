@@ -1054,6 +1054,9 @@ pub const UPGRADE_KEEPS_PID: bool = false;
 /// that started it.
 pub fn end_leftover_child(_pid: i32) {}
 
+/// Unix only: a session of its own for a shell that is asked a question.
+pub fn own_session(_cmd: &mut Command) {}
+
 /// A process, as `processes` lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proc {

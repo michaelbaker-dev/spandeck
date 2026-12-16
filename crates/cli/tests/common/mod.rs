@@ -389,10 +389,17 @@ impl Station {
         } else {
             "local_models.discover = false\n"
         };
+        // No test asks a shell for its variables when an agent starts: a
+        // test of that says `shell_env = true` itself.
+        let shell = if extra.contains("shell_env =") {
+            ""
+        } else {
+            "shell_env = false\n"
+        };
         std::fs::write(
             root.join("config/config.toml"),
             format!(
-                "station = \"{name}\"\nweb_port = {port}\n{bind}{discovery}keep_awake_cmd = {wait}\n{prices}{newer}{models}{}\n[agents.fake]\nprogram = '{FAKE}'\n{}\n",
+                "station = \"{name}\"\nweb_port = {port}\n{bind}{discovery}keep_awake_cmd = {wait}\n{prices}{newer}{models}{shell}{}\n[agents.fake]\nprogram = '{FAKE}'\n{}\n",
                 top.join(""),
                 tables.strip_prefix("[agents.fake]\n").unwrap_or(&tables)
             ),
@@ -471,6 +478,9 @@ impl Station {
             .env_remove("SPANDECK_SOCKET")
             .env_remove("SPANDECK_TOKEN")
             .env_remove("SPANDECK_PANE")
+            // Run from inside a pane, a test's station is its own program,
+            // not the installed one.
+            .env_remove("SPANDECK_BIN")
             // Codex's settings are the throwaway home's, never the ones a
             // developer's own shell points at.
             .env_remove("CODEX_HOME")

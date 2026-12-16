@@ -265,6 +265,10 @@ impl Daemon {
         if let Some((ok, words)) = self.pane_env_words() {
             add("pane environment", ok, false, words);
         }
+        // What an agent has from the owner's shell (`shell_env`).
+        if let Some((ok, words)) = self.shell_env_words() {
+            add("shell environment", ok, false, words);
+        }
 
         for kind in spandeck_agents::catalogue::all().iter().map(|p| p.kind) {
             let program = self

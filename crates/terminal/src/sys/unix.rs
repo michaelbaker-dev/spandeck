@@ -395,6 +395,19 @@ pub fn replace_process(cmd: &mut Command) -> io::Error {
     cmd.exec()
 }
 
+/// Start `cmd` in a session of its own, with no terminal: a shell asked a
+/// question (paneenv.rs) then has no terminal to take, and all of what it
+/// starts can be ended at once (`end_leftover_child`).
+pub fn own_session(cmd: &mut Command) {
+    // SAFETY: setsid is async-signal-safe.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+}
+
 /// Start a program that goes on after this one ends, with no terminal.
 pub fn spawn_detached(cmd: &mut Command) -> io::Result<()> {
     cmd.stdin(Stdio::null())

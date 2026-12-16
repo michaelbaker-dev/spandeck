@@ -878,7 +878,11 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
         } => return link_add::remove(&paths, &name, uninstall, erase),
         // The far side of `link add`: this user's login shell is asked.
         Cmd::Link {
-            cmd: Some(link_cmd::LinkCmd::LoginEnv { keep, inner }),
+            cmd: Some(link_cmd::LinkCmd::LoginEnv { all: true, .. }),
+            ..
+        } => return Ok(spandeck_core::paneenv::shell_env_main()),
+        Cmd::Link {
+            cmd: Some(link_cmd::LinkCmd::LoginEnv { keep, inner, .. }),
             ..
         } => return Ok(spandeck_core::paneenv::login_env_main(&paths, keep, inner)),
         Cmd::Service { stop: true, .. } => return service_stop(&paths),
