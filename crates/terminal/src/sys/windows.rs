@@ -916,6 +916,14 @@ pub fn is_executable(path: &Path) -> bool {
             .any(|e| e.trim_start_matches('.').eq_ignore_ascii_case(ext))
 }
 
+/// Not made here: nothing that unpacks an archive with links runs on Windows.
+pub fn symlink(_to: &Path, _at: &Path) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "no links on Windows",
+    ))
+}
+
 /// Nothing to mark: a file is a program by its extension.
 pub fn set_executable(_path: &Path) -> io::Result<()> {
     Ok(())

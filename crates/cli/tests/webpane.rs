@@ -329,3 +329,191 @@ fn a_browser_pane_of_another_station_is_used_through_this_one() {
         (far("browser.frame", json!({"pane": pane}))["title"] == "Page one").then_some(())
     });
 }
+
+/// A zip of files that are stored as they are: (name, mode, what is in it).
+fn zip_of(files: &[(&str, u32, &[u8])]) -> Vec<u8> {
+    fn crc(data: &[u8]) -> u32 {
+        let mut c = !0u32;
+        for b in data {
+            c ^= u32::from(*b);
+            for _ in 0..8 {
+                c = if c & 1 == 1 {
+                    (c >> 1) ^ 0xedb8_8320
+                } else {
+                    c >> 1
+                };
+            }
+        }
+        !c
+    }
+    let (mut out, mut list) = (vec![], vec![]);
+    for (name, mode, data) in files {
+        let at = out.len() as u32;
+        let mut rest = vec![];
+        rest.extend(crc(data).to_le_bytes());
+        rest.extend((data.len() as u32).to_le_bytes());
+        rest.extend((data.len() as u32).to_le_bytes());
+        rest.extend((name.len() as u16).to_le_bytes());
+        out.extend([0x50, 0x4b, 0x03, 0x04, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        out.extend(&rest);
+        out.extend([0, 0]);
+        out.extend(name.as_bytes());
+        out.extend(*data);
+        list.extend([0x50, 0x4b, 0x01, 0x02, 20, 3, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        list.extend(&rest);
+        list.extend([0u8; 8]);
+        list.extend((mode << 16).to_le_bytes());
+        list.extend(at.to_le_bytes());
+        list.extend(name.as_bytes());
+    }
+    let at = out.len() as u32;
+    out.extend(&list);
+    out.extend([0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0]);
+    out.extend((files.len() as u16).to_le_bytes());
+    out.extend((files.len() as u16).to_le_bytes());
+    out.extend((list.len() as u32).to_le_bytes());
+    out.extend(at.to_le_bytes());
+    out.extend([0, 0]);
+    out
+}
+
+/// The owner, 16 Dec 2026, of a station whose pane said its browser could
+/// not be used: "If it's not installed for the machine spandeck should ask
+/// to install it and do it itself". A station with no browser offers to
+/// fetch one, and does: here from a stand-in for Google's list, a zip with
+/// a stand-in for Chrome in it. That one says, as a real one does on some
+/// systems, that it has no sandbox to use; the pane asks, and on the
+/// owner's word it is started without.
+#[test]
+#[ignore = "merge tier: a station and a stand-in for the place browsers come from"]
+fn a_station_with_no_browser_fetches_one_when_the_owner_says_so() {
+    const CHROME: &str = "#!/bin/sh\ncase \" $* \" in *\" --no-sandbox \"*) echo \"$@\" > \"$0.args\"; echo 'not a browser at all' >&2;; *) echo 'FATAL: No usable sandbox! and so on' >&2;; esac\nexit 1\n";
+    let zip = zip_of(&[
+        ("chrome-test/chrome", 0o100755, CHROME.as_bytes()),
+        (
+            "chrome-test/notes/read me.txt",
+            0o100644,
+            b"a file beside it",
+        ),
+        ("chrome-test/also", 0o120777, b"notes/read me.txt"),
+    ]);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut c in listener.incoming().flatten() {
+            let mut buf = [0u8; 4096];
+            let n = c.read(&mut buf).unwrap_or(0);
+            let asked = String::from_utf8_lossy(&buf[..n]).to_string();
+            let body: Vec<u8> = if asked.contains("GET /chrome.zip") {
+                zip.clone()
+            } else {
+                let all: Vec<Value> = ["linux64", "linux-arm64", "mac-arm64", "mac-x64"]
+                    .iter()
+                    .map(|p| json!({"platform": p, "url": format!("http://127.0.0.1:{port}/chrome.zip")}))
+                    .collect();
+                json!({"channels": {"Stable": {"version": "1.2.3", "downloads": {"chrome": all}}}})
+                    .to_string()
+                    .into_bytes()
+            };
+            let _ = write!(
+                c,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = c.write_all(&body);
+        }
+    });
+    // No program of the machine's is on the station's path.
+    let nowhere = tempfile::tempdir().unwrap();
+    let s = Station::start_with(
+        "web",
+        "",
+        &[
+            (
+                "SPANDECK_BROWSER_INDEX",
+                &format!("http://127.0.0.1:{port}/list.json"),
+            ),
+            ("PATH", nowhere.path().to_str().unwrap()),
+        ],
+    );
+    let made = s.call("pane.spawn", json!({"browser": true}));
+    let w = Web {
+        s: &s,
+        pane: made["id"].as_str().unwrap().to_string(),
+    };
+    let state = |what: &str, f: &dyn Fn(&Value) -> bool| {
+        wait_for(what, 30, || {
+            let v = w.frame();
+            f(&v).then_some(v)
+        })
+    };
+    let v = state("the pane to say why it shows nothing", &|v| {
+        v["error"].is_string() && v["starting"] != true
+    });
+    if v["fix"] != "install" {
+        eprintln!(
+            "this machine has a browser where a station looks for one: nothing checked ({})",
+            v["error"]
+        );
+        return;
+    }
+    assert!(
+        v["error"]
+            .as_str()
+            .unwrap()
+            .contains("spandeck can download one"),
+        "{v}"
+    );
+
+    // The owner's word: it is fetched, unpacked into the station's own
+    // folder, and tried.
+    // (Asked and answered in the pane, with its own buttons.)
+    let page = Page::open(&s, 1200, 800);
+    page.goto(&format!("#/s/web/p/{}", w.pane));
+    let press = |label: &str| {
+        page.wait(
+            &format!("the pane to offer {label:?}"),
+            &format!("(() => {{ const b = [...document.querySelectorAll('.web-msg button')].find(b => b.innerText === {label:?}); if (!b) return false; b.click(); return true; }})()"),
+        );
+    };
+    press("Download a browser");
+    let v = state("the fetched browser to be tried", &|v| {
+        v["fix"] == "sandbox"
+    });
+    assert!(
+        v["error"]
+            .as_str()
+            .unwrap()
+            .contains("cannot use its sandbox"),
+        "{v}"
+    );
+    let home = s.root.join("state/browser/chrome");
+    assert_eq!(
+        std::fs::read_to_string(home.join("path")).unwrap(),
+        "1.2.3/chrome-test/chrome"
+    );
+    assert_eq!(
+        std::fs::read(home.join("1.2.3/chrome-test/also")).unwrap(),
+        b"a file beside it"
+    );
+    assert!(!home.join("download.zip").exists());
+    assert!(
+        !home.join("1.2.3/chrome-test/chrome.args").exists(),
+        "it was not run without its sandbox unasked"
+    );
+
+    // The owner's word again: without its sandbox, and kept so.
+    press("Run it without its sandbox");
+    let v = state("the browser to be tried without its sandbox", &|v| {
+        v["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("did not start as a browser"))
+    });
+    assert_eq!(v["fix"], Value::Null);
+    let args = std::fs::read_to_string(home.join("1.2.3/chrome-test/chrome.args")).unwrap();
+    assert!(
+        args.contains("--no-sandbox") && args.contains("--remote-debugging-pipe"),
+        "{args}"
+    );
+    assert!(s.root.join("state/browser/no-sandbox").exists());
+}

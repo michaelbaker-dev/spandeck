@@ -358,6 +358,11 @@ pub fn is_executable(path: &Path) -> bool {
 }
 
 /// Mark a file as a program (tests write small scripts and run them).
+/// A link at `at` that leads to `to` (unpacking an archive that has them).
+pub fn symlink(to: &Path, at: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(to, at)
+}
+
 pub fn set_executable(path: &Path) -> io::Result<()> {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
 }

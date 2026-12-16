@@ -1608,3 +1608,5 @@ button.side-row.st-quiet { width: 100%; margin-top: 2px; background: none; borde
 .phone-web { gap: 8px; padding: 8px 8px calc(8px + env(safe-area-inset-bottom)); overflow: hidden; }
 .phone-web .pane { flex: 1 1 auto; min-height: 0; touch-action: none; }
 #app.kbd .phone-web > .row { display: none; }
+.web-msg-row { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+.web-msg:not([hidden]) { display: flex; flex-direction: column; justify-content: center; align-items: center; }

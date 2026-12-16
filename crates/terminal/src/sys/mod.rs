@@ -8,7 +8,7 @@
 //!   local socket  `local::{Listener, Stream, Conn, connect, pipe_name}`
 //!   files         `write_private`, `private_dir`, `is_executable`,
 //!                 `executable_names`, `default_dirs`, `replace_file`,
-//!                 `set_executable`, `file_mode`
+//!                 `set_executable`, `file_mode`, `symlink`
 //!   processes     `replace_process`, `UPGRADE_KEEPS_PID`, `spawn_detached`,
 //!                 `end_leftover_child`, `close_inherited`,
 //!                 `wait_for_exit`, `shutdown_signal`, `no_window`, `ignore_interrupt`,

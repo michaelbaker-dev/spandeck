@@ -167,15 +167,22 @@ anywhere else. A page that asks for a file takes one from the device you are at;
 page saves is kept in the station's `Downloads`, with **Save to this device** beside it.
 Sign-ins are kept, and shared by the browser panes of one station.
 
-- It needs Chrome or Chromium on the station (spandeck installs none). Another browser
-  program is named with `browser = "/path/to/chrome"` in `config.toml`.
+- It uses the Chrome or Chromium the station has. Where there is none, the pane offers
+  **Download a browser** and the station fetches one for itself: Chrome for Testing,
+  from Google, about 200 MB, into spandeck's own folder. Nothing else on the machine
+  is changed. Another browser program is named with `browser = "/path/to/chrome"` in
+  `config.toml`.
 - It is yours alone: no agent can look at a browser pane or use one, and the pane's
   terminal text says nothing of the page.
 - It is pictures of the page: there is no sound, and a film plays at the rate pictures
   arrive. Not on a Windows station yet.
-- If Chrome says it has no sandbox it can use (a Chromium that is not from a package, on
-  some Linux systems), the pane says so and does not start. `browser_sandbox = false`
-  runs it without one: your choice, for a station whose pages you trust.
+- If Chrome says it has no sandbox it can use (any Chrome that is not from the system's
+  packages, on Ubuntu 24.04 and some other Linux systems), the pane says so, does not
+  start it, and asks: **Run it without its sandbox** starts it without, for that
+  station from then on (`browser_sandbox = false` in `config.toml` does the same). The
+  sandbox is what keeps a page that breaks out of the browser away from the rest of
+  the machine: your choice, for a station whose pages you trust. A Chrome installed
+  from the system's packages by an administrator keeps it.
 
 ## A builder and a critic
 
@@ -820,7 +827,10 @@ is working. To keep it awake whenever spandeckd runs, add `stay_awake = true` to
   fetched to the device, copy from a page into a shell pane and from a terminal into a
   page, a film and a picture drawn, a layout beside a terminal, an upgrade in place and
   a restart; and, with two daemons on one machine, a browser on one used through the
-  other. Not run: a packaged Chrome with its sandbox, a Mac station, a real phone or
+  other. Downloading a browser was run for real once, on Linux arm64 (Chrome for
+  Testing 159, then started without its sandbox); the test uses a stand-in for
+  Google's list and for Chrome. The download has not been run on a Mac or on Linux
+  x86-64, nor on a machine that lacks the system libraries Chrome needs. Not run: a packaged Chrome with its sandbox, a Mac station, a real phone or
   iPad (their keyboard and pinch), two real machines, sites that need sign-in, long
   films, and anything with sound. Not built on Windows.
 - **Phone**: used daily on an iPhone and a folding phone; the automated tests run in a

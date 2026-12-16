@@ -2534,6 +2534,7 @@ dependencies = [
  "anyhow",
  "base64 0.23.1",
  "crc32fast",
+ "flate2",
  "hmac",
  "insta",
  "proptest",
