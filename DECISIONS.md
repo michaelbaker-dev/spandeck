@@ -2935,3 +2935,13 @@ The owner, signing Claude Code in on a station: "gives me a key that I need to p
 Test (`phase2.rs`, `browser_opens_a_pane_types_copies_pastes_splits_resizes_and_drops_a_file`): the button with an empty box says so; a paste event in the box types into the pane and closes the box; an empty clipboard opens the box.
 
 - **What it was, from the owner's picture the same day:** not the box. Claude Code's `/login` showed "Paste code here if prompted", and Paste in the terminal answered "Not sent: Claude Code is asking you to choose from what it shows in this pane, and a message typed now would be taken as its answer". The rule that keeps a message out of a program's question was applied to every paste. **A paste with no Enter (the terminal's Paste: its menu, its key on a phone, the box) is never refused for what the program asks:** it is the owner's own hand at the program's prompt, as their keys are, and it runs nothing. A message, which ends with Enter (the message box, Chat), is still kept back. The trial above did not show it because Claude Code's first sign-in screen, in an empty home folder, is not read as a question; `/login` inside a session is. Test (`chat.rs`, every change): `a_paste_in_the_terminal_reaches_a_program_that_is_asking_something`.
+
+## The deck is the whole screen again when it is come back to (16 Dec 2026, the owner's report)
+
+The owner, with a picture from an iPad: "Some times when I go back to spandeck I get this screen and have to close and restart it." The deck was in the top half of the screen, as short as it is above the keyboard, over an empty screen.
+
+- **What it was:** the deck is made as tall as what is in sight, and is fitted again when the browser says that changed. iOS takes the keyboard down when the app is left, and does not always say so when it is come back to. Nothing fitted the deck again.
+- **Decision:** the deck is fitted again when the page is in sight again. After a return, until something is tapped to type in, a page with nothing being typed in has no keyboard, whatever the browser still says of what is in sight: it takes the window's height.
+- **Not decided here:** a box still being typed in on return, with a browser that still reports the keyboard's height. A tap outside the box fits the deck.
+
+Test (`chat.rs`, `every_pane_is_one_chat`): a keyboard up, the page come back to with nothing being typed in and nothing said of the keyboard going: the deck is the whole screen; a keyboard after that is a keyboard.

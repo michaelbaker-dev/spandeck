@@ -5480,8 +5480,19 @@ if (window.visualViewport) {
   // the window itself shorter with the keyboard up (and not only what is
   // in sight) still has its keyboard known.
   const tallest = new Map();
+  // The page was left and come back to, and nothing has been tapped to type
+  // in since. iOS takes the keyboard down when the app is left, and has not
+  // always told the page so when it was come back to: the deck stayed as
+  // short as it was above the keyboard, over an empty screen, until it was
+  // closed and opened again. So the page is fitted again when it is come
+  // back to; and until something is typed in again, a page with nothing
+  // being typed in has no keyboard, whatever the viewport still says.
+  let cameBack = false;
   const fit = () => {
-    const vv = window.visualViewport, app = document.getElementById('app');
+    const real = window.visualViewport, app = document.getElementById('app');
+    const typing = !!document.activeElement?.closest?.('input, textarea, select, [contenteditable], .xterm');
+    const stale = cameBack && !typing && (real.scale || 1) <= 1.01 && real.height < window.innerHeight;
+    const vv = stale ? { width: real.width, height: window.innerHeight, offsetTop: 0, scale: real.scale } : real;
     const wide = Math.round(vv.width), was = tallest.get(wide) || 0;
     if (Math.max(vv.height, window.innerHeight) > was) tallest.set(wide, Math.max(vv.height, window.innerHeight));
     // (Zoomed in with two fingers, what is in sight is a part of the page
@@ -5498,7 +5509,6 @@ if (window.visualViewport) {
     // when nothing is being typed (so no keyboard, and no bar of a
     // keyboard's own, is what took the room).
     const side = screen.width > screen.height === innerWidth > innerHeight ? [screen.width, screen.height] : [screen.height, screen.width];
-    const typing = !!document.activeElement?.closest?.('input, textarea, select, [contenteditable], .xterm');
     const short = side[1] - vv.height;
     const whole = !zoomed && !top && homeScreenApp() && Math.abs(vv.width - side[0]) < 2 && short > 1 && short <= side[1] * 0.2
       && (!typing || screenEdges().some(px => px > 0 && Math.abs(px - short) <= 2));
@@ -5530,8 +5540,13 @@ if (window.visualViewport) {
   // (And again once the keyboard has finished moving: iOS has told of the
   // viewport's new size before it was final, and not again after.)
   const soon = () => { for (const ms of [50, 350, 800]) setTimeout(fit, ms); };
-  document.addEventListener('focusin', soon);
+  document.addEventListener('focusin', () => { cameBack = false; soon(); });
   document.addEventListener('focusout', soon);
+  // (Come back to: the page was out of sight and is in sight again, or was
+  // kept whole by the browser and shown again.)
+  const back = () => { if (document.visibilityState !== 'visible') return; cameBack = true; fit(); soon(); };
+  document.addEventListener('visibilitychange', back);
+  window.addEventListener('pageshow', (e) => { if (e.persisted) back(); });
   fit();
 }
 

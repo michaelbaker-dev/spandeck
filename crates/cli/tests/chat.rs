@@ -3048,6 +3048,32 @@ mod in_a_browser {
         keyboard(&page, 844, 0);
         assert_eq!(page.js(PLACE)["edge"], reading["edge"]);
 
+        // The owner's report of 16 Dec 2026, with a picture from an iPad:
+        // "Some times when I go back to spandeck I get this screen and
+        // have to close and restart it": the deck in the top half of the
+        // screen over nothing. The app was left with the keyboard up, and
+        // the page was not told the keyboard had gone. Come back to with
+        // nothing being typed in, the deck is the whole screen again.
+        keyboard(&page, 480, 0);
+        assert_eq!(page.js(PLACE)["app"]["bottom"], json!(480));
+        page.js("(document.activeElement && document.activeElement.blur(), document.dispatchEvent(new Event('visibilitychange')), true)");
+        let back = page.js(PLACE);
+        assert_eq!(
+            (
+                &back["app"]["bottom"],
+                &back["dock"]["bottom"],
+                &back["kbd"]
+            ),
+            (&json!(844), &json!(844), &json!(false)),
+            "{back}"
+        );
+        // (And a keyboard that comes up after that is a keyboard.)
+        page.js("(document.querySelector('.phone-chat .chat-box').focus(), true)");
+        keyboard(&page, 480, 0);
+        assert_eq!(page.js(PLACE)["dock"]["bottom"], json!(480));
+        page.js("(document.activeElement.blur(), true)");
+        keyboard(&page, 844, 0);
+
         // The window itself made short, as a browser that makes the page
         // smaller for its keyboard does: the same.
         page.js("(Object.defineProperty(window, 'visualViewport', { configurable: true, get: () => window.__vv }), true)");
