@@ -4,7 +4,19 @@
 // version from before it could, is said to be so and is never shown as zero.
 // Everything a station says is put on the page as text.
 
-import { h, ago, copyText } from './ui.js';
+import { h, ago, copyText, showMenu } from './ui.js';
+
+// What a figure means is its `title`, which a mouse shows by resting on it.
+// A finger has nothing to rest: a tap on a figure with such words shows them
+// beside it (a review of 0.4.39, 17 Dec 2026). Not on a button or a link,
+// whose tap is its own.
+function explain(e) {
+  const el = e.target.closest?.('[title]');
+  if (!el || !el.title || el.closest('button, a, summary, select, input')) return;
+  if (!matchMedia('(any-pointer: coarse)').matches) return;
+  const r = el.getBoundingClientRect();
+  showMenu(r.left, r.bottom + 4, [{ note: el.title }]);
+}
 
 const DAY = 86400000;
 
@@ -308,7 +320,7 @@ export function perfPage(ctx) {
   const cell = (x, i) => { const f = x.facts[i]; return h('td', { title: f.title || null, class: x.r || i === 0 || i === labels.length - 1 ? '' : 'na' }, i === labels.length - 1 ? keyCell(x) : f.value); };
   const sec = (title, note, ...kids) => h('section', { 'aria-label': title }, h('h2', {}, title), note ? h('p', { class: 'muted small' }, note) : null, ...kids);
   const echo = mine.echo, asked = [...mine.asked.entries()].sort();
-  return h('main', { class: 'perf-page' + (phone ? ' phone' : '') },
+  return h('main', { class: 'perf-page' + (phone ? ' phone' : ''), onclick: explain },
     head([h('span', { class: 'muted small', 'aria-live': 'polite' }, `as of ${new Date(data.at).toLocaleTimeString()} · asked in ${ms(data.took)}`),
       h('button', { onclick: ctx.reload }, 'Refresh'), h('button', { onclick: () => copyText(asText(data, facts), 'Copied as text') }, 'Copy as text')]),
     h('p', { class: 'muted small' }, `Each station answers for itself, so this page is the same from any of them. Figures are of the last 5 minutes unless they say otherwise. It refreshes by itself.`),
@@ -317,7 +329,7 @@ export function perfPage(ctx) {
     data.outside.length ? h('p', { class: 'muted small' }, `Not in this fleet, so not shown: ${data.outside.join(', ')}.`) : null,
     versions.length > 1 ? h('p', { class: 'warn-text small' }, `The stations do not all run the same version: ${data.rows.map(r => `${r.s.station} ${r.s.version || '?'}`).join(', ')}.`) : null,
 
-    sec('Stations', 'Hold the pointer over a figure for what it is.',
+    sec('Stations', matchMedia('(any-pointer: coarse)').matches ? 'Tap a figure for what it is.' : 'Hold the pointer over a figure for what it is.',
       phone ? facts.map(x => h('div', { class: 'perf-card' }, h('b', {}, x.s.station), h('dl', {}, x.facts.map((f, i) => [h('dt', {}, f.label), h('dd', { title: f.title || null }, i === labels.length - 1 ? keyCell(x) : f.value)]))))
         : h('div', { class: 'table-wrap' }, h('table', { class: 'table perf-table' },
           h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Station'), labels.map(l => h('th', { scope: 'col' }, l)))),

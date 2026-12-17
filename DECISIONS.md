@@ -3150,3 +3150,76 @@ leave the count with the upgrade.
   box: taking the keys would put the keyboard down.
 - **Tab stays in the dialog on top**, and closing it gives the keys back to what opened it.
   A dialog that stands beside the page ("beside") is used with the page and holds nothing.
+
+### A finger is not a narrow screen
+
+The deck asked one question, "is this a phone?", by the window's width (760px), and hung
+three different things on the answer: how much room there is, whether a keyboard comes up
+over the page, and whether the screen is pressed with a finger. A folding phone opened out
+is wide, has a keyboard that comes up, and is pressed with a finger; so it was treated as a
+computer in all three. They are now two questions: `isPhone` (room: one pane at a time) and
+`isTouch` (`pointer: coarse`).
+
+- **Return starts a line on any screen used with a finger**, at every width; Send is the
+  button. Ctrl or Cmd with Enter sends anywhere. On a computer Enter sends, as before.
+- **A keyboard is up** when what is in sight is under 78% of the window (it covers the
+  page), or, where the browser makes the window shorter for it, when the window is under
+  78% of what it has been at this width *and* the screen has a touch pointer *and*
+  something is being typed in. Without the last two, a computer's window made shorter was
+  taken for a keyboard and the top bar was hidden.
+- **What is pressed is a finger's size** (44px) in a conversation's bar and for three-dot
+  buttons under `pointer: coarse` at any width, not only under 760px.
+- **A conversation's reading size is this device's** wherever it is read with a finger. A
+  terminal's size stays the phone's alone: wider than that, panes stand side by side and
+  are fitted to their columns.
+- A window made another size, or a phone turned, no longer takes the keyboard from the
+  box being typed in: that redraw keeps focus as a redraw for new data does.
+
+### Room to read and to answer
+
+Measured in a browser at the review's screen sizes before anything was changed
+(`crates/cli/tests/insight.rs`; a keyboard is a visual viewport made shorter, no device was
+measured). On a folding phone's outer screen with a keyboard up, the conversation had 53px
+and, with four lines written, Send was under the keyboard; with eight, the box was too. On
+a phone on its side nothing could be reached: the pane's bar took 148 of 175px.
+
+- The page says how much room is in sight in two words: `tight` under 440px (a keyboard
+  up, or a phone on its side) and `cramped` under 260px (both).
+- **Tight:** a conversation's bar is one row: back, state, name, the next pane that needs
+  you, the menu. Role, station, folder, chips, context ring and the Chat/Terminal switch
+  come back with the room; all of them are in the menu or the pane's page meanwhile.
+  Where the pane is 520px wide, the message box and its buttons are one row.
+- **Cramped, with a keyboard up:** the bar steps aside altogether, as a terminal's does.
+- **The message box** is as tall as what is written up to 240px and three tenths of the
+  room in sight, then scrolls inside itself. The composer itself never gives way in the
+  dock: the cards above it do, as before. (A first try let the composer shrink; under a
+  tall question that put Send outside it, which the question's own test caught.)
+- **An approval being answered has the room:** its reason, Allow and Deny stay in sight
+  under what is asked, which scrolls; while the reason is typed in a tight room the message
+  box waits out of sight, with what was written in it.
+- After: at every size in the test the box and Send are in sight with one, four and eight
+  lines, and the conversation keeps 90px and a quarter of the room at the least.
+- **Not decided here (the owner's):** which of a conversation's header and composer
+  controls go behind a tap when there *is* room (the review's one-line header and
+  composer at rest). At rest on a phone the bar is as it was.
+
+### Small places that did not fit
+
+- A layout's row of buttons fades at the edge it has more behind, and is where it was
+  after the page is drawn again.
+- Station check stacks what was found under the name on a phone.
+- Performance shows a figure's words on a tap where there is a touch pointer, and says
+  "Tap a figure" there.
+- The Workflow button in Watch is cut where its pane ends; a browser pane's address box
+  keeps 120px and takes a row of its own when the bar is short. (Neither was checked in a
+  browser.)
+
+### Not done from the review, and why
+
+- Agreed and not yet built: Files taking the whole pane where there is no room for both;
+  Watch as two tabs on a short screen; the pane being typed in filling a layout while a
+  keyboard is up on a wide touch screen; a workflow shown live; rounds and minutes kept
+  by the station rather than told to agents; a scrubbed diagnostic export; dialog close
+  buttons and the side insets (needs a real phone).
+- Held for the owner: the one-line header and composer at rest; the terminal's command
+  box; and the rows marked `needs owner` or `declined` in `ENHANCEMENTS.md`.

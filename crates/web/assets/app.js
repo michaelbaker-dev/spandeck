@@ -42,6 +42,13 @@ const root = document.getElementById('app');
 // The element leads back to the connection (tests read it; the deck does not).
 root.api = api;
 const isPhone = () => matchMedia('(max-width: 760px)').matches;
+// Two questions, not one (a review of 0.4.39, 17 Dec 2026): how much room
+// there is (`isPhone`: a narrow screen, one pane at a time), and whether the
+// screen is used with a finger (`isTouch`). A folding phone held open on its
+// side is wider than a phone and still a finger's: it has a keyboard that
+// comes up, no Shift+Enter worth the name, and needs its targets a finger's
+// size. What depends on the finger asks this one.
+const isTouch = () => matchMedia('(pointer: coarse)').matches;
 
 const S = {
   route: { view: 'fleet' },
@@ -1611,7 +1618,7 @@ async function doctorPanel(where) {
   const st = (typeof where === 'string' && where) || S.route.station || api.station;
   let d;
   try { d = await api.on(st, 'station.doctor'); } catch (e) { return toast(e.message, 'error'); }
-  dialog('Station check: ' + st, () => h('table', { class: 'table' }, h('tbody', {}, d.checks.map(c => h('tr', {},
+  dialog('Station check: ' + st, () => h('table', { class: 'table doctor-table' }, h('tbody', {}, d.checks.map(c => h('tr', {},
     h('td', {}, h('span', { class: 'chip ' + (c.ok ? 'ok' : c.required ? 'bad' : 'warn') }, c.ok ? 'ok' : c.required ? 'fail' : 'warn')), h('td', {}, c.name), h('td', { class: 'muted' }, c.detail))))), { wide: true });
 }
 
@@ -2496,6 +2503,37 @@ function barEdges(bar) {
   bar.classList.toggle('more-left', bar.scrollLeft > 2);
   bar.classList.toggle('more-right', more > 2);
 }
+// A layout's row of buttons slides as the top bar does, where it is longer
+// than its room. It says so the same way, by fading at the edge there is
+// more behind, and it is where it was after the page is drawn again (it
+// showed nothing, and went back to its start: a review of 0.4.39).
+let layHeadAt = { key: '', left: 0 };
+function slidingHead(head, key) {
+  head.classList.add('slides');
+  head.dataset.slide = key;
+  // (Where the row on the page is now, which this one takes the place of:
+  // a slide made in the moment before a redraw has sent no event yet.)
+  const old = document.querySelector('.lay-head.slides');
+  // (One that has not been put back yet is where it is going, not at its start.)
+  if (old && old.dataset.slide === key) layHeadAt = { key, left: old._back || old.scrollLeft };
+  // Put back where it was, once it is on the page and as wide as it was
+  // (its chips arrive a frame or two after it): tried for half a second,
+  // and nothing it does itself meanwhile is taken for the owner's sliding.
+  let back = layHeadAt.key === key ? layHeadAt.left : 0, tries = 0;
+  head._back = back;
+  head.addEventListener('scroll', () => { if (!back) layHeadAt = { key, left: head.scrollLeft }; barEdges(head); }, { passive: true });
+  const place = () => {
+    if (back) {
+      if (head.isConnected) head.scrollLeft = back;
+      if ((!head.isConnected || Math.abs(head.scrollLeft - back) > 1) && ++tries < 30) return requestAnimationFrame(place);
+    }
+    back = head._back = 0;
+    if (head.isConnected) barEdges(head);
+  };
+  requestAnimationFrame(place);
+  return head;
+}
+addEventListener('resize', () => { for (const head of document.querySelectorAll('.lay-head.slides')) barEdges(head); });
 addEventListener('resize', () => { const bar = document.querySelector('#app > .topbar'); if (bar) barEdges(bar); });
 
 function topbar() {
@@ -4544,7 +4582,7 @@ function layoutView(key) {
     pendingLinks = { selector: '.workspace', links: [...by].flatMap(([st, panes]) => linksFor(st, panes)).filter(x => x.kind === 'message') };
   }
   // The list on the left is drawn after the layout, so it can say what is in it.
-  return shell(h('main', { class: 'station-main' }, head, content));
+  return shell(h('main', { class: 'station-main' }, slidingHead(head, 'layout:' + lay.id), content));
 }
 
 // The hidden panes of the layout on screen, beside its name: one chip each,
@@ -4591,7 +4629,7 @@ function watchPage(st, project) {
     h('span', { class: 'muted lay-saved' }, `The agents in ${project} on ${st}, and what they say to each other`), linkedChip(st, pr));
   const body = info && info.state !== 'online' ? h('div', { class: 'empty' }, awayText(st, info))
     : !pr ? h('div', { class: 'empty' }, S.loaded && heard(st) ? `There is no project ${project} on ${st}.` : waitWords(st)) : watchView(st, project);
-  return shell(h('main', { class: 'station-main' }, head, body));
+  return shell(h('main', { class: 'station-main' }, slidingHead(head, 'watch'), body));
 }
 
 function paneView(st, id) {
@@ -5587,7 +5625,11 @@ function drawPlan() {
 }
 
 addEventListener('hashchange', render);
-addEventListener('resize', () => { clearTimeout(S._rs); S._rs = setTimeout(render, 150); });
+// (Drawn as new data is, so that what was being typed in keeps the
+// keyboard: a window made another size, or a phone turned, while a message
+// was being written took the box's focus with the redraw. Found by the
+// test of what stays in sight, 17 Dec 2026.)
+addEventListener('resize', () => { clearTimeout(S._rs); S._rs = setTimeout(() => { if (!update()) render(); }, 150); });
 addEventListener('keydown', (e) => {
   const mod = e.ctrlKey || e.metaKey;
   if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); palette(); return; }
@@ -5674,8 +5716,24 @@ if (window.visualViewport) {
     app.style.top = top ? top + 'px' : '';
     document.body.style.bottom = whole ? 'auto' : '';
     document.body.style.height = whole ? tall + 'px' : '';
-    const keyboard = !zoomed && vv.height < Math.max(window.innerHeight, tallest.get(wide) || 0) * 0.78;
+    // A keyboard is up when what is in sight is much shorter than the
+    // window (it covers the page: iOS, and Android now), or, where the
+    // browser makes the window itself shorter for it, when the window is
+    // much shorter than it has been at this width, on a screen that has a
+    // keyboard to bring up, with something being typed in. Without the last
+    // two a computer's window made shorter (1280 by 900 to 1280 by 690) was
+    // taken for a keyboard, and the bar at the top was hidden (found in a
+    // review of 0.4.39, 17 Dec 2026).
+    const covered = vv.height < window.innerHeight * 0.78;
+    const shrunk = typing && matchMedia('(any-pointer: coarse)').matches && vv.height < (tallest.get(wide) || 0) * 0.78;
+    const keyboard = !zoomed && (covered || shrunk);
     app.classList.toggle('kbd', keyboard);
+    // How much room there is to work in, said to the style sheet in two
+    // words: `tight` under 440px (a keyboard up, or a phone on its side)
+    // and `cramped` under 260px (both at once). A conversation gives its
+    // bar and its second row up for the words, in that order (app.css).
+    app.classList.toggle('tight', !zoomed && tall < 440);
+    app.classList.toggle('cramped', !zoomed && tall < 260);
     app.classList.toggle('kbd-term', keyboard && !!document.activeElement?.closest?.('.xterm'));
     // Dialogs, sheets and toasts are in what is in sight too (app.css, the
     // backdrop): where it begins, how tall it is, and what is under it.
@@ -5736,7 +5794,7 @@ initChips({ api, hasCap, isPhone, vault: (st) => S.fleet.stations.find(s => s.st
 initChat({
   files: (st, p) => (hasCap(st, 'files') ? () => filesFor(st, p) : null),
   role: (st, p, e) => (e ? roleMenu(e, st, p) : canGiveRole(st, p)),
-  api, hasCap, isPhone, update, go, paneUrl, rpc, findPane, paneMenu, stationColour, usage: usageDialog, online, onlineStations, panesOf, freeName, lastSessionNote, pref, setPref,
+  api, hasCap, isPhone, isTouch, update, go, paneUrl, rpc, findPane, paneMenu, stationColour, usage: usageDialog, online, onlineStations, panesOf, freeName, lastSessionNote, pref, setPref,
   AGENTS: AGENT_CHOICES,
   approvals: () => S.approvals,
   stations: () => stationsByName(),

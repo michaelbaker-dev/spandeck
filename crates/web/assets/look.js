@@ -423,9 +423,15 @@ const MONO = 0.8;
 const narrow = () => matchMedia('(max-width: 760px)').matches;
 let device = {};
 try { device = JSON.parse(localStorage.getItem(DEVICE) || '{}') || {}; } catch (e) { device = {}; }
+// A conversation's reading size is this device's wherever it is read with a
+// finger: a folding phone opened out is wider than a phone and is the same
+// device in the same hand (its saved 24px became 15px on unfolding: a review
+// of 0.4.39, 17 Dec 2026). A terminal's size stays the phone's alone: wider
+// than that, panes stand side by side and are fitted to their columns.
+const finger = () => narrow() || matchMedia('(pointer: coarse)').matches;
 const ownSize = (which) => {
   const v = device[which], b = DEVICE_SIZES[which];
-  return narrow() && Number.isInteger(v) && v >= b.min && v <= b.max ? v : null;
+  return (which === 'chat' ? finger() : narrow()) && Number.isInteger(v) && v >= b.min && v <= b.max ? v : null;
 };
 // `px`, or null for the deck's size. Kept if the browser keeps things.
 export function setDeviceSize(which, px) {
@@ -458,7 +464,7 @@ function textScale() {
 // gives this device), own (it is not what the style sheet works out from the
 // deck's alone), chosen (the owner set it on this device) }.
 export function chatSize(look) {
-  const scale = narrow() ? textScale() : 1;
+  const scale = finger() ? textScale() : 1;
   const b = DEVICE_SIZES.chat, deck = Math.min(b.max, Math.max(b.min, Math.round(CHAT_BASE * (look['ui.size'] / 13) * scale))), mine = ownSize('chat');
   return { px: mine ?? deck, deck, own: mine !== null || scale !== 1, chosen: mine !== null };
 }

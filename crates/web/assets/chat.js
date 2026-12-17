@@ -451,6 +451,9 @@ class Conv {
   // line at the bottom edge stays at the bottom edge.
   resized() {
     if (!this.log.isConnected) return;
+    // (The box first: how tall it may be follows the room, and the log's
+    // height follows the box.)
+    if (this.box?.isConnected && this.box.style.height) this.fitBox();
     const tall = this.log.clientHeight, was = this.tall;
     this.tall = tall;
     if (!tall || !was || tall === was) return;
@@ -1810,7 +1813,7 @@ class Conv {
     const what = a.what === 'route' ? 'It asks to reach another station' : 'It asks before it runs this';
     return h('div', { class: 'approval chat-card' },
       h('div', { class: 'approval-what' }, h('b', {}, what), h('div', { class: 'mono' }, String(a.summary || ''))),
-      h('div', { class: 'row' }, reason,
+      h('div', { class: 'row approval-answer' }, reason,
         h('button', { type: 'button', class: 'primary', onclick: () => answer(true) }, 'Allow'),
         h('button', { type: 'button', class: 'danger', onclick: () => answer(false) }, 'Deny')));
   }
@@ -2291,9 +2294,17 @@ class Conv {
     this.box = h('textarea', { class: 'chat-box', rows: 1, placeholder: 'Message', 'aria-label': 'Message', enterkeyhint: 'send', dataset: { keep: 'chat:' + this.key } });
     this.box.value = drafts.get(this.key) || '';
     this.box.addEventListener('input', () => this.typed());
-    // On a computer Enter sends and Shift+Enter starts a line; a phone's
-    // keyboard has Send beside the box.
-    this.box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !env.isPhone()) { e.preventDefault(); this.send(); } });
+    // On a computer Enter sends and Shift+Enter starts a line. On a screen
+    // used with a finger Return starts a line, at every width, and Send is
+    // the button: a folding phone sent an unfinished message when it was
+    // opened out, where it was no longer "a phone" by its width (found in
+    // a review of 0.4.39, 17 Dec 2026). Ctrl or Cmd with Enter sends
+    // anywhere, for a keyboard joined to such a screen.
+    this.box.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+      const finger = env.isPhone() || (env.isTouch && env.isTouch());
+      if (!finger || e.ctrlKey || e.metaKey) { e.preventDefault(); this.send(); }
+    });
     this.sendBtn = h('button', { type: 'submit', class: 'primary chat-send' }, 'Send');
     // Esc, Tab, the arrows, Enter and Ctrl-C for the pane: one tap away, in
     // every pane's message box, and out of the way until asked for.
@@ -2351,13 +2362,22 @@ class Conv {
         this.filesEl, this.box, h('div', { class: 'chat-tools' }, plus, this.keysBtn, this.modelBtn, h('span', { class: 'grow' }), mic, this.sendBtn)));
   }
 
+  // The box is as tall as what is written, up to a limit: 240px, and never
+  // more than three tenths of the room in sight, so that with a keyboard
+  // up a long draft scrolls inside the box and Send keeps its place under
+  // it (four lines put Send under the keyboard of a folding phone's outer
+  // screen, and eight the box itself: a review of 0.4.39, 17 Dec 2026).
+  fitBox() {
+    const room = window.visualViewport?.height || innerHeight, most = Math.max(44, Math.min(240, Math.round(room * 0.3)));
+    this.box.style.height = 'auto';
+    this.box.style.height = Math.min(this.box.scrollHeight + 2, most) + 'px';
+  }
+
   typed() {
     const v = this.box.value;
     v ? drafts.set(this.key, v) : drafts.delete(this.key);
     if (!this.sending) this.sendSaid.hidden = true;
-    // As tall as what is written, up to a limit the style sheet sets.
-    this.box.style.height = 'auto';
-    this.box.style.height = Math.min(this.box.scrollHeight + 2, 240) + 'px';
+    this.fitBox();
     const cmds = SLASH[this.p.agent] || [];
     const show = /^\/[a-z-]*$/.test(v) ? cmds.filter(([c]) => c.startsWith(v)) : [];
     const sig = show.map(([c]) => c).join(' ');

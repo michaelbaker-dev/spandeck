@@ -732,12 +732,24 @@ code for it. Approve the phone once, as above. Then you can:
   into one line you can open, an approval as a card, and a message box (**+** sends a
   photo or a file). Every agent has a conversation: its own saved one where the station
   can read it, else one made from the pane's screen. Shells open as their terminal;
+- change the model or the effort of the agent you are talking to with **Model**, under
+  the message box: for Claude Code its usual choices, for Codex the models Codex itself
+  lists on that station, each with its own effort levels; **Other…** takes any name;
 - switch to **Terminal** for the pane itself: type or dictate a message and press Send,
   with keys a phone keyboard lacks (Esc, Tab, arrows, Enter, Ctrl-C, Paste) in a row
   under the terminal on any screen that has only a finger, and **Fit to
   screen** to resize the pane to the phone so the text is readable;
 - start an agent or a shell on any station with **+ New session**; stop a turn or the
   fleet.
+
+While the keyboard is up, and on a phone held on its side, a conversation gives its room to
+the words: its bar becomes one row (back, state, name, the next pane that needs you, the
+menu), the message box grows to three tenths of what is in sight and then scrolls inside
+itself, and Send stays where it is. An approval keeps its reason, **Allow** and **Deny**
+in sight while you type the reason. Return starts a new line on any screen used with a
+finger, a folding phone opened out included; **Send** sends, and so does Ctrl or Cmd with
+Enter. Such a screen also keeps finger-sized buttons and your reading size when it is
+wider than a phone. A menu never runs past the screen: it scrolls inside itself.
 
 <p>
 <img src="docs/images/phone-list.png" width="300" alt="The deck on a phone: what needs you first, with Allow and Deny, then your sessions">
@@ -878,6 +890,15 @@ is working. To keep it awake whenever spandeckd runs, add `stay_awake = true` to
   app; a device that slept and woke; a real film; a site's protected video (expected
   black or silent); whether a station with loudspeakers stays quiet while a page
   plays; a station's processor during a long film.
+- **Since 0.4.39, not released** (what a review of 0.4.39 found; `DECISIONS.md` has the
+  list): every change was run in the automated tests on the building machine only. The
+  screen sizes are a review's figures for a folding phone and a phone, in a desktop
+  browser with a touch pointer switched on and the keyboard stood in for by a shorter
+  view: no phone, folding phone or Safari has shown any of it. Codex's own list of models
+  in the Model sheet was built from the shape of a real Codex's file and never sent to a
+  real Codex. The count of running tasks was corrected from the two forms found in one
+  real Claude Code session; other forms may exist. Not checked in a browser at all: the
+  Workflow button's ellipsis in Watch, a browser pane's address box in a short bar.
 - **Phone**: used daily on an iPhone and a folding phone; the automated tests run in a
   phone-sized desktop browser. Dictation with the 🎤 button has not been tried on any
   device.

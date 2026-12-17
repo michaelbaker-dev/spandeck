@@ -1676,3 +1676,73 @@ path.wf-line, path.wf-hit { fill: none; }
 /* Narrower still, the switch and the two buttons keep one line under the name. */
 .chat-bar { container-type: inline-size; }
 @container (max-width: 300px) { .chat-switch button { padding: 3px 7px; } .chat-bar > .chat-more, .chat-bar > .chat-ring { margin-left: -2px; } }
+
+/* A conversation where there is little room (a review of 0.4.39, 17 Dec
+   2026; DECISIONS.md, "Room to read and to answer"). `tight`: under 440px
+   in sight, which is a keyboard up or a phone on its side. `cramped`:
+   under 260px, which is both. The words come first:
+   - the pane's bar is one row: back, state, name, the next pane that needs
+     you, the menu. The role, the station, the folder, the chips, the
+     context ring and the Chat/Terminal switch come back with the room;
+   - with a keyboard up in a cramped room the bar steps aside altogether,
+     as a terminal's does;
+   - the message box and its buttons are one row where the pane is wide
+     enough for both. */
+#app.tight .chat-bar { flex-wrap: nowrap; row-gap: 0; }
+#app.tight .chat-bar > :not(.chat-back):not(.dot):not(.chat-title):not(.chat-next):not(.chat-more) { display: none; }
+#app.tight .chat-bar > .chat-title { flex: 1 1 0; min-width: 0; }
+#app.tight .chat-bar > .chat-title > :not(b) { display: none; }
+#app.tight .chat-bar > .chat-title > b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#app.cramped.kbd .chat-bar { display: none; }
+.chat-composer { container-type: inline-size; }
+@container (min-width: 520px) {
+  #app.tight .chat-row { flex-direction: row; align-items: flex-end; gap: 4px; }
+  #app.tight .chat-row > .chat-box { flex: 1 1 0; width: auto; min-width: 0; }
+  #app.tight .chat-row > .chat-tools { flex: none; } #app.tight .chat-row > .chat-tools > .grow { display: none; }
+}
+/* (The message box is kept to three tenths of the room in sight by
+   `fitBox`, chat.js, and scrolls inside itself. So the composer never has
+   to give way in the dock: the cards above it do, as before, and Send
+   stays in sight. A rule that let the composer shrink put Send outside it
+   under a tall question.) */
+/* An approval that is being answered has the room: its reason, Allow and
+   Deny stay in sight under what is asked, which scrolls; and while the
+   reason is typed with little room, the message box waits out of sight
+   (what was written in it is kept). Only 9px of the reason were in sight,
+   and neither button. */
+.chat-cards > .approval.chat-card { flex: 0 1 auto; min-height: 0; overflow: hidden; }
+.approval.chat-card > .approval-what { flex: 0 1 auto; min-height: 2.6em; overflow: auto; overscroll-behavior: contain; }
+.approval.chat-card > .approval-answer { flex: none; }
+#app.tight .chat-dock:has(.approval-answer :focus) > .chat-composer, #app.tight .chat-dock:has(.approval-answer :focus) > .chat-status { display: none; }
+#app.tight .chat-dock:has(.approval-answer :focus) { max-height: 100%; }
+
+/* A layout's row of buttons says there is more to the side, as the top bar
+   does. */
+.lay-head.slides.more-right { -webkit-mask-image: linear-gradient(to left, transparent, #000 44px); mask-image: linear-gradient(to left, transparent, #000 44px); }
+.lay-head.slides.more-left { -webkit-mask-image: linear-gradient(to right, transparent, #000 44px); mask-image: linear-gradient(to right, transparent, #000 44px); }
+.lay-head.slides.more-left.more-right { -webkit-mask-image: linear-gradient(to right, transparent, #000 44px, #000 calc(100% - 44px), transparent); mask-image: linear-gradient(to right, transparent, #000 44px, #000 calc(100% - 44px), transparent); }
+/* Station check: where its three columns have no room, what was found goes
+   under the name (a 495px table stood in a 365px dialog). */
+.doctor-table td { overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  .doctor-table, .doctor-table tbody { display: block; } .doctor-table tr { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+  .doctor-table td { border: 0; padding: 0; } .doctor-table td:nth-child(3) { grid-column: 1 / -1; }
+}
+/* The Workflow button is cut where its pane ends; the whole of what it
+   says is in the diagram it opens. */
+.workflow-btn { min-width: 0; max-width: 100%; } .workflow-btn .workflow-says { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A browser pane's address box keeps room to be read: where the bar is too
+   short for it beside the buttons, it takes a row of its own. */
+.web-bar { flex-wrap: wrap; } .web-url { flex: 1 1 160px; min-width: 120px; }
+/* A screen used with a finger, at any width (a folding phone opened out, a
+   tablet): what is pressed in a conversation's bar and beside a station is
+   a finger's size, as it is on a phone. The role chip was 16px tall there
+   and the three dots 30 by 26. Wider than a phone only: a phone has its
+   own sizes and keeps them (this rule at every width made a phone's
+   terminal bars taller, and its test of scrolling a full-screen program
+   said so). */
+@media (pointer: coarse) and (min-width: 761px) {
+  .chat-bar button, .chat-bar .btn, .icon-btn, .station-more { min-height: 44px; min-width: 44px; justify-content: center; }
+  .chat-cwd.opens, .strip-cwd.opens { padding-block: 8px; }
+  .lay-head button, .lay-head .btn { min-height: 40px; }
+}
