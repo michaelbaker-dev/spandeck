@@ -206,17 +206,19 @@ fn each_agent_is_told_once_in_words_that_match_the_record() {
     );
     assert_eq!(set["told"], json!(["codex", "dev", "plan"]), "{set}");
     let lines = "A message to another agent of this project is delivered only along these lines; you can always write to the owner (`you`).";
+    // The rounds are counted along the review line, and the note says how.
+    const HELD: &str = ", counted by the station: a round is work handed for review and the answer to it. After that the station hands on no more for review until the owner changes the workflow.";
     assert_eq!(
         told("dev"),
-        vec![format!("{TOLD} You (dev, builder) hand work to codex for review; codex answers with a verdict. plan hands work to you. {lines} You are the one pane that edits the code. At most 3 review rounds.")]
+        vec![format!("{TOLD} You (dev, builder) hand work to codex for review; codex answers with a verdict. plan hands work to you. {lines} You are the one pane that edits the code. At most 3 review rounds{HELD}")]
     );
     assert_eq!(
         told("codex"),
-        vec![format!("{TOLD} You are codex. dev hands work to you for review; you answer with a verdict. {lines} Only dev edits the code. At most 3 review rounds.")]
+        vec![format!("{TOLD} You are codex. dev hands work to you for review; you answer with a verdict. {lines} Only dev edits the code. At most 3 review rounds{HELD}")]
     );
     assert_eq!(
         told("plan"),
-        vec![format!("{TOLD} You (plan) hand work to dev. {lines} Only dev edits the code. At most 3 review rounds.")]
+        vec![format!("{TOLD} You (plan) hand work to dev. {lines} Only dev edits the code. At most 3 review rounds{HELD}")]
     );
     assert!(told("other").is_empty(), "a pane of no project is not told");
 
@@ -428,6 +430,363 @@ fn an_agents_message_is_delivered_along_a_line_and_refused_against_it() {
     a.call("workflow.set", json!({"project": "demo", "workflow": null}));
     send(&codex, "plan", "after: codex to plan").unwrap();
     assert!(got("plan", "no lines: codex to plan") && got("plan", "after: codex to plan"));
+}
+
+/// The workflow as it is being used, as `workflow.get` gives it: the line
+/// from `from` to `to`.
+fn live_line(s: &Station, from: &str, to: &str) -> Value {
+    let got = s.call("workflow.get", json!({"project": "demo"}));
+    got["live"]["lines"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no live lines: {got}"))
+        .iter()
+        .find(|l| l["from"] == json!(from) && l["to"] == json!(to))
+        .cloned()
+        .unwrap_or_else(|| panic!("no line from {from} to {to}: {got}"))
+}
+
+/// The notices about a workflow's limits, oldest first: (title, body).
+fn limit_notices(s: &Station) -> Vec<(String, String)> {
+    let mut all: Vec<(u64, String, String)> = s
+        .call("notify.list", json!({"limit": 50}))
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| {
+            n["title"]
+                .as_str()
+                .is_some_and(|t| t.contains("review round"))
+        })
+        .map(|n| {
+            (
+                n["ts"].as_u64().unwrap_or(0),
+                n["title"].as_str().unwrap().to_string(),
+                n["body"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    all.sort();
+    all.into_iter().map(|(_, t, b)| (t, b)).collect()
+}
+
+/// Guarantee (DECISIONS.md, "A project's workflow: the station keeps the
+/// rounds and the minutes", 17 Dec 2026; before, the rounds were words
+/// told to the agents and nothing counted them): the station counts the
+/// review rounds along a review line and, once those the workflow allows
+/// are done, hands nothing more on for review along it. A round is work
+/// handed for review and the answer to it. The answer, a task's result,
+/// the owner's own messages, what is written to the owner and the other
+/// lines are delivered as before; the owner is told once; no agent changes
+/// the number or the count; and the count begins again only when the owner
+/// saves a change to the workflow.
+#[test]
+fn the_station_counts_review_rounds_and_hands_on_no_more_after_the_last() {
+    let a = Station::start("alpha");
+    project(&a);
+    let dev = agent(&a, "dev");
+    let codex = agent(&a, "codex");
+    let plan = agent(&a, "plan");
+    let send = |from: &str, to: &str, body: &str| {
+        a.call_as_pane(from, "msg.send", json!({"to": to, "body": body}))
+    };
+    let got = |to: &str, body: &str| mail(&a, to).iter().any(|b| b == body);
+    let two = || {
+        let mut w = pair();
+        w["rounds"] = json!(2);
+        w
+    };
+    let set = a.call(
+        "workflow.set",
+        json!({"project": "demo", "workflow": two()}),
+    );
+    assert_eq!(set["changed"], json!(true), "{set}");
+    let before = a.call("workflow.get", json!({"project": "demo"}));
+    assert_eq!(before["counted"], json!(true), "{before}");
+    assert_eq!(before["live"]["has"], json!(null), "{before}");
+    assert_eq!(live_line(&a, "dev", "codex")["round"], json!(0));
+
+    // Round one: work handed for review, more of it, and the answer.
+    send(&dev, "codex", "round one: please review").unwrap();
+    send(&dev, "codex", "round one: and this file too").unwrap();
+    let l = live_line(&a, "dev", "codex");
+    assert_eq!(
+        (&l["round"], &l["by"], &l["stopped"], &l["verdict"]),
+        (&json!(1), &json!("dev"), &json!(null), &json!(null)),
+        "more of it before the answer is the same round: {l}"
+    );
+    assert!(l["open_since"].as_u64().is_some(), "{l}");
+    let has = a.call("workflow.get", json!({"project": "demo"}))["live"]["has"].clone();
+    assert_eq!(
+        (&has["name"], &has["from"]),
+        (&json!("codex"), &json!("dev")),
+        "{has}"
+    );
+    send(&codex, "dev", "verdict one: a blocker").unwrap();
+    let l = live_line(&a, "dev", "codex");
+    assert_eq!(
+        (&l["round"], &l["open_since"], &l["stopped"]),
+        (&json!(1), &json!(null), &json!(null)),
+        "{l}"
+    );
+    assert_eq!(
+        (&l["verdict"]["by"], &l["verdict"]["text"]),
+        (&json!("codex"), &json!("verdict one: a blocker")),
+        "{l}"
+    );
+    assert!(
+        limit_notices(&a).is_empty(),
+        "one of two rounds is no limit"
+    );
+
+    // Round two, the last: with its answer the line is at its limit, and
+    // the owner is told once.
+    send(&dev, "codex", "round two: fixed").unwrap();
+    assert_eq!(live_line(&a, "dev", "codex")["stopped"], json!(null));
+    send(&codex, "dev", "verdict two: one more thing").unwrap();
+    let l = live_line(&a, "dev", "codex");
+    assert_eq!(
+        (&l["round"], &l["stopped"]),
+        (&json!(2), &json!("rounds")),
+        "{l}"
+    );
+    let notices = wait_for("the owner to be told", 10, || {
+        Some(limit_notices(&a)).filter(|n| !n.is_empty())
+    });
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(
+        notices[0].0,
+        "demo: dev and codex have used their review rounds"
+    );
+    assert!(
+        notices[0].1.starts_with("The 2 review rounds the workflow allows between dev and codex are done. The station hands nothing more from dev to codex for review until you save a change to the workflow"),
+        "{}",
+        notices[0].1
+    );
+
+    // A third is not handed on: refused, in words the agent can act on,
+    // and not stored. A reply is a message, and is refused as well.
+    let refused = "the owner's workflow for demo allows 2 review rounds between dev and codex, and they are done: the station hands nothing more to codex for review until the owner changes the workflow. The owner has been told; say where the work stands (send to `you`).";
+    let e = send(&dev, "codex", "round three: fixed that too").unwrap_err();
+    assert_eq!(e.code, "denied", "{e}");
+    assert!(e.to_string().contains(refused), "{e}");
+    assert!(!got("codex", "round three: fixed that too"));
+    let verdict = a
+        .call_as_pane(&dev, "msg.inbox", json!({"all": true, "peek": true}))
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["body"] == json!("verdict two: one more thing"))
+        .map(|m| m["id"].as_str().unwrap().to_string())
+        .expect("the verdict in dev's inbox");
+    let e = a
+        .call_as_pane(
+            &dev,
+            "msg.reply",
+            json!({"id": verdict, "body": "round three, as a reply"}),
+        )
+        .unwrap_err();
+    assert!(e.to_string().contains(refused), "{e}");
+    assert_eq!(live_line(&a, "dev", "codex")["round"], json!(2));
+    assert_eq!(limit_notices(&a).len(), 1, "told once");
+    let log = a.log("workflow.refused");
+    assert!(
+        log.iter().any(|r| r["data"]["limit"] == json!("rounds")),
+        "{log:?}"
+    );
+
+    // Delivered as before: the reviewer's words, what is written to the
+    // owner, what the owner sends, and the other lines.
+    send(&codex, "dev", "and a note on verdict two").unwrap();
+    send(&dev, "you", "two rounds are done; one thing is open").unwrap();
+    a.call(
+        "msg.send",
+        json!({"to": "demo/codex", "body": "from the owner"}),
+    );
+    send(&plan, "dev", "the next plan").unwrap();
+    assert!(got("dev", "and a note on verdict two") && got("codex", "from the owner"));
+    assert!(got("dev", "the next plan"));
+    // The result of a task is owed to whoever gave it: delivered, and
+    // counted as what it is.
+    let task = a
+        .call_as_pane(
+            &codex,
+            "msg.send",
+            json!({"to": "dev", "kind": "task", "body": "show me the test output"}),
+        )
+        .unwrap();
+    a.call_as_pane(
+        &dev,
+        "msg.reply",
+        json!({"id": task["id"], "body": "the test output"}),
+    )
+    .unwrap();
+    assert!(got("codex", "the test output"));
+    assert_eq!(live_line(&a, "dev", "codex")["round"], json!(3));
+
+    // No agent changes the number or begins the count again; the owner
+    // saving the workflow as it is changes nothing either.
+    let mut more = two();
+    more["rounds"] = json!(99);
+    for w in [more, json!(null)] {
+        let e = a
+            .call_as_pane(
+                &dev,
+                "workflow.set",
+                json!({"project": "demo", "workflow": w}),
+            )
+            .unwrap_err();
+        assert_eq!(e.code, "denied", "{e}");
+    }
+    let same = a.call(
+        "workflow.set",
+        json!({"project": "demo", "workflow": two()}),
+    );
+    assert_eq!(same["changed"], json!(false), "{same}");
+    assert_eq!(live_line(&a, "dev", "codex")["round"], json!(3));
+    send(&codex, "dev", "verdict on the test output").unwrap();
+    assert!(send(&dev, "codex", "still refused").is_err());
+
+    // The owner saves a change: the count begins again, and the agents
+    // are told what holds from now on.
+    let mut three = two();
+    three["rounds"] = json!(3);
+    let set = a.call(
+        "workflow.set",
+        json!({"project": "demo", "workflow": three}),
+    );
+    assert_eq!(set["told"], json!(["codex", "dev", "plan"]), "{set}");
+    let l = live_line(&a, "dev", "codex");
+    assert_eq!(
+        (&l["round"], &l["stopped"], &l["verdict"]),
+        (&json!(0), &json!(null), &json!(null)),
+        "{l}"
+    );
+    send(&dev, "codex", "round one of three").unwrap();
+    assert!(got("codex", "round one of three"));
+    assert_eq!(live_line(&a, "dev", "codex")["round"], json!(1));
+    // The ship's log has each round, and the limit, without what was said.
+    let rounds = a.log("workflow.round");
+    assert!(
+        rounds
+            .iter()
+            .any(|r| r["data"]
+                == json!({"from": "dev", "to": "codex", "round": 2, "what": "answered"})),
+        "{rounds:?}"
+    );
+    let limit = a.log("workflow.limit");
+    assert_eq!(limit.len(), 1, "{limit:?}");
+    assert_eq!(
+        limit[0]["data"],
+        json!({"from": "dev", "to": "codex", "limit": "rounds", "round": 2})
+    );
+
+    // Where no line is held to, nothing is counted and nothing refused.
+    let mut free = two();
+    free["shape"] = json!("free");
+    a.call("workflow.set", json!({"project": "demo", "workflow": free}));
+    for i in 0..3 {
+        send(&dev, "codex", &format!("free {i}")).unwrap();
+        send(&codex, "dev", &format!("free answer {i}")).unwrap();
+    }
+    let got = a.call("workflow.get", json!({"project": "demo"}));
+    assert_eq!(
+        (&got["counted"], &got["live"]),
+        (&json!(false), &json!(null)),
+        "{got}"
+    );
+}
+
+/// The same Guarantee, for the minutes, and that the count is the
+/// station's own record: a round that has waited for its answer longer
+/// than the workflow's minutes stops its line though no message passes,
+/// and the owner is told; a station that was ended and started again has
+/// the count it had (here its clock is two minutes on when it starts
+/// again, which is how the round comes to be over). The answer is still
+/// delivered, and leaves the line stopped.
+#[cfg(unix)]
+#[test]
+#[ignore = "merge tier: ends a station and starts it again"]
+fn a_round_over_its_minutes_stops_the_line_and_a_restart_keeps_the_count() {
+    let mut a = Station::start("alpha");
+    project(&a);
+    let dev = agent(&a, "dev");
+    let codex = agent(&a, "codex");
+    let mut w = pair();
+    w["minutes"] = json!(1);
+    a.call("workflow.set", json!({"project": "demo", "workflow": w}));
+    for pane in [&dev, &codex] {
+        wait_for("a session", 10, || {
+            a.pane(pane)["session_id"].as_str().map(String::from)
+        });
+    }
+    a.call_as_pane(
+        &dev,
+        "msg.send",
+        json!({"to": "codex", "body": "round one: please review"}),
+    )
+    .unwrap();
+    let l = live_line(&a, "dev", "codex");
+    assert_eq!(
+        (&l["round"], &l["stopped"]),
+        (&json!(1), &json!(null)),
+        "{l}"
+    );
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    assert!(
+        limit_notices(&a).is_empty(),
+        "a round of seconds is not over"
+    );
+
+    a.kill9();
+    a.env = vec![("SPANDECK_TEST_CLOCK_MS".to_string(), "120000".to_string())];
+    a.launch();
+    let notices = wait_for("the owner to be told", 20, || {
+        Some(limit_notices(&a)).filter(|n| !n.is_empty())
+    });
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(notices[0].0, "demo: a review round ran over its minutes");
+    assert!(
+        notices[0].1.starts_with("codex has had dev's work for more than the 1 minute a round is allowed (round 1), and has not answered."),
+        "{}",
+        notices[0].1
+    );
+    let l = live_line(&a, "dev", "codex");
+    assert_eq!(
+        (&l["round"], &l["stopped"]),
+        (&json!(1), &json!("minutes")),
+        "the count is the one it had: {l}"
+    );
+    let e = a
+        .call_as_pane(&dev, "msg.send", json!({"to": "codex", "body": "and more"}))
+        .unwrap_err();
+    assert!(
+        e.to_string().contains("review round 1 between dev and codex ran over the 1 minute the owner's workflow for demo allows: the station hands nothing more to codex for review until the owner changes the workflow."),
+        "{e}"
+    );
+    // The answer is delivered, late as it is; the line stays stopped.
+    a.call_as_pane(
+        &codex,
+        "msg.send",
+        json!({"to": "dev", "body": "verdict, late"}),
+    )
+    .unwrap();
+    assert!(mail(&a, "dev").iter().any(|b| b == "verdict, late"));
+    let l = live_line(&a, "dev", "codex");
+    assert_eq!(
+        (&l["open_since"], &l["stopped"], &l["verdict"]["text"]),
+        (&json!(null), &json!("minutes"), &json!("verdict, late")),
+        "{l}"
+    );
+    assert!(a
+        .call_as_pane(
+            &dev,
+            "msg.send",
+            json!({"to": "codex", "body": "round two"})
+        )
+        .is_err());
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    assert_eq!(limit_notices(&a).len(), 1, "told once");
 }
 
 /// The same, drawn (the owner, 17 Dec 2026: "I WANT to do this right from
@@ -993,4 +1352,209 @@ fn the_diagram_with_ten_agents_and_by_the_keyboard() {
         "the row holds its two ends and its button"
     );
     shot("wf-ten-phone.png");
+}
+
+/// The workflow shown as it is used (DECISIONS.md, "A project's workflow:
+/// shown as it is used", 17 Dec 2026; in the diagram's design as not built:
+/// "the stage a project is at, whose turn it is and the last verdict, shown
+/// as a strip; the lines in use lit as they are used"). In a real browser:
+/// over Watch and over the diagram a strip says who has the work, the
+/// round and the last verdict as the agents write to each other, with
+/// nothing asked for by hand; the line last used is lit and its box
+/// marked; a line at its limit says so; none of it can be pressed; a
+/// verdict that is HTML is shown as its letters (rule 6); the diagram goes
+/// on being typed in while it is brought up to date; and the dialog says
+/// what the station now counts. With `SPANDECK_SHOTS=<folder>` each is
+/// saved as a picture.
+#[test]
+#[ignore = "merge tier: a station and a browser"]
+fn the_workflow_is_shown_as_it_is_used() {
+    let s = Station::start("alpha");
+    project(&s);
+    let dev = agent(&s, "dev");
+    let codex = agent(&s, "codex");
+    let plan = agent(&s, "plan");
+    s.call("roles.give", json!({"pane": dev, "role": "builder"}));
+    s.call("roles.give", json!({"pane": codex, "role": "critic"}));
+    let mut w = pair();
+    w["rounds"] = json!(2);
+    w["minutes"] = json!(20);
+    s.call("workflow.set", json!({"project": "demo", "workflow": w}));
+    let send = |from: &str, to: &str, body: &str| {
+        s.call_as_pane(from, "msg.send", json!({"to": to, "body": body}))
+            .unwrap()
+    };
+    let page = common::browser::Page::open(&s, 1280, 900);
+    let shot = |name: &str| {
+        let Ok(dir) = std::env::var("SPANDECK_SHOTS") else {
+            return;
+        };
+        use base64::Engine as _;
+        let v = page.protocol("Page.captureScreenshot", json!({"format": "png"}));
+        let png = base64::engine::general_purpose::STANDARD
+            .decode(v["data"].as_str().unwrap())
+            .unwrap();
+        std::fs::write(std::path::Path::new(&dir).join(name), png).unwrap();
+    };
+    // What a strip says, once it says `needle`.
+    let strip = |what: &str, within: &str, needle: &str| -> String {
+        page.wait(
+            what,
+            &format!("(t => t && t.includes({needle:?}) ? t : null)(document.querySelector('{within} .workflow-strip')?.innerText)"),
+        )
+        .as_str()
+        .unwrap()
+        .to_string()
+    };
+
+    // Watch: nothing has passed yet.
+    page.goto("#/s/alpha/w/demo");
+    strip(
+        "the strip over Watch",
+        ".watch-workflow",
+        "Nothing has passed along a line since the workflow was saved.",
+    );
+    shot("wf-live-idle.png");
+
+    // Work handed on along a line that is no review: who has it, no round.
+    send(&plan, "dev", "the plan");
+    let said = strip(
+        "dev to have the work",
+        ".watch-workflow",
+        "dev\nhas the work",
+    );
+    assert!(
+        said.contains("from plan") && !said.contains("Round"),
+        "{said}"
+    );
+
+    // Handed for review: the round, and who is to answer, and for how long.
+    send(&dev, "codex", "round one: please review");
+    let said = strip("round one", ".watch-workflow", "Round 1 of 2");
+    assert!(
+        said.contains("codex\nhas the work")
+            && said.contains("codex is to answer")
+            && said.contains("0 of 20 min"),
+        "{said}"
+    );
+    page.wait(
+        "the button to say it",
+        "document.querySelector('button.workflow-btn')?.innerText.includes('codex has the work')",
+    );
+
+    // The verdict is the reviewer's own words: shown as text, whatever
+    // they are.
+    let evil = "<img src=x onerror=\"window.pwned=1\"><b>verdict one</b>: two blockers";
+    send(&codex, "dev", evil);
+    let said = strip(
+        "the verdict",
+        ".watch-workflow",
+        "Last verdict, codex to dev",
+    );
+    assert!(
+        said.contains(evil) && said.contains("dev\nhas the work") && !said.contains("is to answer"),
+        "{said}"
+    );
+    assert_eq!(
+        page.js("(() => { const t = document.querySelector('.watch-workflow .wf-verdict-text'); return [t.childElementCount, t.textContent.startsWith('<img src=x'), document.querySelectorAll('.workflow-strip img').length, window.pwned === undefined]; })()"),
+        json!([0, true, 0, true]),
+        "an agent's words are text"
+    );
+    shot("wf-live-watch.png");
+
+    // The diagram: the same strip, the line last used lit, the box that
+    // has the work marked, and the list's row saying it.
+    page.wait(
+        "the Workflow button",
+        "(b => b ? (b.click(), true) : false)(document.querySelector('button.workflow-btn'))",
+    );
+    strip("the strip over the diagram", ".workflow", "Round 1 of 2");
+    let drawn = "(() => { const c = (sel) => [...document.querySelectorAll(sel)]; return { lit: c('path.wf-line.lit').map(p => p.dataset.from + '>' + p.dataset.to), stopped: c('path.wf-line.stopped').map(p => p.dataset.from + '>' + p.dataset.to), has: c('.workflow-box.has').map(b => b.dataset.box), rows: c('.workflow-row:not(.add) .wf-row-live').map(x => x.hidden ? '' : x.textContent) }; })()";
+    assert_eq!(
+        page.js(drawn),
+        json!({"lit": ["dev>codex"], "stopped": [], "has": ["dev"], "rows": ["round 1 of 2 · last used", ""]})
+    );
+    // Read only: nothing in a strip is pressed or typed in.
+    assert_eq!(
+        page.js("document.querySelectorAll('.workflow-strip button, .workflow-strip a, .workflow-strip input, .workflow-strip select, .workflow-strip [tabindex], .workflow-strip [onclick]').length"),
+        json!(0)
+    );
+    // The dialog says what the station counts now.
+    let told = page.js("document.querySelector('.workflow-told').innerText");
+    let told = told.as_str().unwrap();
+    assert!(
+        told.starts_with(
+            "The station counts the review rounds along a review line and times each one"
+        ) && told.contains("only that starts the count again")
+            && told.contains("The writer is told to the agents and not held to."),
+        "{told}"
+    );
+    shot("wf-live-diagram.png");
+
+    // While something is typed into the diagram, the agents go on: the
+    // diagram is brought up to date by itself and the box keeps the keys.
+    page.js("document.querySelector('.workflow-limits input.mono').focus()");
+    page.type_str("make");
+    send(&dev, "codex", "round two: fixed");
+    let said = strip("round two", ".workflow", "Round 2 of 2");
+    assert!(said.contains("codex is to answer"), "{said}");
+    page.type_str(" test");
+    assert_eq!(
+        page.js("[document.activeElement === document.querySelector('.workflow-limits input.mono'), document.activeElement.value]"),
+        json!([true, "make test"])
+    );
+    assert_eq!(
+        page.js(drawn)["has"],
+        json!(["codex"]),
+        "the box that has the work now"
+    );
+    assert_eq!(
+        page.js("document.querySelector('path.wf-line.lit')?.classList.contains('fresh')"),
+        json!(true),
+        "a line used a moment ago"
+    );
+
+    // The last round has its answer: the line is at its limit, and says so.
+    send(&codex, "dev", "verdict two: one more thing");
+    let said = strip("the limit", ".workflow", "Stopped: the rounds are done.");
+    assert!(
+        said.contains(
+            "Nothing more goes to codex for review until you save a change to the workflow."
+        ) && said.contains("verdict two: one more thing"),
+        "{said}"
+    );
+    assert_eq!(
+        page.js(drawn),
+        json!({"lit": ["dev>codex"], "stopped": ["dev>codex"], "has": ["dev"], "rows": ["round 2 of 2 · stopped at its limit · last used", ""]})
+    );
+    assert!(s
+        .call_as_pane(
+            &dev,
+            "msg.send",
+            json!({"to": "codex", "body": "round three"})
+        )
+        .is_err());
+    shot("wf-live-stopped.png");
+
+    // A phone: the strip and the list are all of it, within the screen.
+    page.phone_screen();
+    page.wait(
+        "the strip and the rows within a phone's screen",
+        "(() => { const st = document.querySelector('.workflow .workflow-strip'), chip = document.querySelector('.workflow-row .wf-row-live'); return !!st && getComputedStyle(document.querySelector('.workflow-scroll')).display === 'none' && st.getBoundingClientRect().right <= innerWidth + 1 && st.scrollWidth <= st.clientWidth + 1 && !chip.hidden && chip.getBoundingClientRect().right <= innerWidth + 1; })()",
+    );
+    shot("wf-live-phone.png");
+    // And Watch there, after the page is loaded again: what the station
+    // kept is what is shown.
+    page.reload();
+    let said = strip(
+        "the strip over Watch on a phone",
+        ".watch-workflow",
+        "Stopped: the rounds are done.",
+    );
+    assert!(said.contains("Round 2 of 2"), "{said}");
+    assert_eq!(
+        page.js("(() => { const st = document.querySelector('.watch-workflow .workflow-strip').getBoundingClientRect(); return st.right <= innerWidth + 1 && st.left >= 0; })()"),
+        json!(true)
+    );
+    shot("wf-live-watch-phone.png");
 }

@@ -1026,9 +1026,15 @@ impl Daemon {
             Box::pin(async {})
         });
         let d = self.clone();
-        spawn(&self.perf, local("recipes", 500), move |_| {
+        spawn(&self.perf, local("recipes", 500), move |n| {
             let d = d.clone();
-            Box::pin(async move { d.pump_recipes().await })
+            Box::pin(async move {
+                d.pump_recipes().await;
+                // A review round that has run over its minutes (workflow.rs).
+                if n.is_multiple_of(6) {
+                    d.pump_workflows();
+                }
+            })
         });
         // Every ten seconds: when this daemon was last running, for the
         // next start. Now and again: the price list (looked at every
@@ -1127,6 +1133,9 @@ impl Daemon {
         }
         self.pump_relay();
         self.pump_recipes().await;
+        if n.is_multiple_of(6) {
+            self.pump_workflows();
+        }
         if n.is_multiple_of(4) {
             self.pump_notifications().await;
         }

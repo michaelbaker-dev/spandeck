@@ -9,6 +9,13 @@
 // (core/src/workflow.rs). It is a diagram of what there is, not a drawing
 // tool: boxes are placed for the owner, and the only things made are lines.
 // Under it the same lines are a list, which is the whole of it on a phone.
+//
+// And the workflow as it is being used (from a review of 0.4.39, the same
+// day: "who has the work, verdicts, rounds"): a strip of words over the
+// diagram and over Watch, and the line last used lit on the drawing. It is
+// what the station counted (`live` in `workflow.get`) and is only read
+// here: nothing in it is pressed. A name and a verdict are an agent's
+// words, and are put in as text.
 import { h, dialog, toast } from './ui.js';
 
 const SHAPES = [['pair', 'Builder and reviewer'], ['pipeline', 'Plan, build, review'], ['lead', 'Lead and workers'], ['free', 'Free']];
@@ -32,16 +39,76 @@ function ask(ctx, st, project) {
   return c.asking;
 }
 export function workflowChanged(st, project) { if (project) seen.delete(key(st, project)); else for (const k of [...seen.keys()]) if (k.startsWith(st + '/')) seen.delete(k); }
+// Asked once more after an answer that is on its way: that one may be older
+// than what has just happened.
+function askAgain(ctx, st, project) {
+  const c = seen.get(key(st, project)), go = () => ask(ctx, st, project);
+  return c?.asking ? c.asking.then(go, go) : go();
+}
+// The projects whose button is to be drawn again soon (workflowButton).
+const due = new Map();
+// Diagrams that are open, to be told when their project's workflow is used.
+const watchers = new Set();
+// A message passed along a line of a project's workflow at this page's
+// station (its event `workflow.passed`), or a round ran over its minutes.
+export function workflowPassed(ctx, st, project) {
+  if (!project || !seen.has(key(st, project))) return;
+  askAgain(ctx, st, project).then(() => { for (const f of watchers) f(st, project); ctx.update(); }, () => {});
+}
+
+// How long ago, by the station's own clock: `live.now` is its clock when it
+// answered, and `c.at` this page's when the answer came.
+const msSince = (c, at) => Math.max(0, (c.v.live.now - at) + (Date.now() - c.at));
+const since = (c, at) => { const sec = Math.round(msSince(c, at) / 1000); return sec < 60 ? `${sec}s` : sec < 3600 ? `${Math.floor(sec / 60)} min` : `${Math.floor(sec / 3600)}h ${Math.floor((sec % 3600) / 60)}m`; };
+// The line a message last passed along.
+const lastUsed = (live) => (live?.lines || []).reduce((m, l) => (l.at && (!m || l.at > m.at) ? l : m), null);
+
+// The workflow as it is being used, in words: who was last handed work; for
+// each review line its round, whether it waits for its answer and for how
+// long, and whether it is at its limit; and the last verdict. Read only.
+// Every word here that is an agent's (a name, a verdict) is put in as text.
+function strip(c) {
+  const v = c?.v, live = v?.live, w = v?.workflow;
+  if (!w || !live) return null;
+  const has = live.has, rows = [];
+  rows.push(h('div', { class: 'wf-strip-row wf-turn' }, has
+    ? [h('span', { class: 'wf-dot', 'aria-hidden': 'true' }), h('b', {}, has.name), h('span', {}, 'has the work'), h('span', { class: 'muted' }, `from ${has.from}, ${since(c, has.at)} ago`)]
+    : h('span', { class: 'muted' }, 'Nothing has passed along a line since the workflow was saved.')));
+  for (const l of live.lines || []) {
+    if (l.kind !== 'review' || (!l.round && !l.stopped)) continue;
+    const parts = [h('b', {}, `Round ${l.round}${w.rounds ? ` of ${w.rounds}` : ''}`), h('span', { class: 'muted' }, `${l.from} to ${l.to}`)];
+    if (l.open_since) parts.push(h('span', {}, `${l.to} is to answer`), h('span', { class: 'muted' }, w.minutes ? `${Math.floor(msSince(c, l.open_since) / 60000)} of ${w.minutes} min` : `for ${since(c, l.open_since)}`));
+    if (l.stopped) parts.push(h('span', { class: 'wf-stopped' }, l.stopped === 'minutes' ? `Stopped: a round ran over its ${w.minutes} min.` : 'Stopped: the rounds are done.'), h('span', { class: 'muted' }, `Nothing more goes to ${l.to} for review until you save a change to the workflow.`));
+    rows.push(h('div', { class: 'wf-strip-row wf-round' + (l.stopped ? ' stopped' : ''), dataset: { line: `${l.from}>${l.to}` } }, parts));
+    if (l.verdict) rows.push(h('div', { class: 'wf-strip-row wf-verdict' },
+      h('span', { class: 'muted' }, `Last verdict, ${l.verdict.by} to ${l.from}, ${since(c, l.verdict.at)} ago:`),
+      h('span', { class: 'wf-verdict-text', title: l.verdict.text || '' }, l.verdict.text ?? '(the message is no longer kept)')));
+  }
+  return h('div', { class: 'workflow-strip', role: 'group', 'aria-label': `The workflow of ${v.project} as it is being used` }, rows);
+}
+// The strip for Watch, from what the button last asked.
+export function workflowStrip(ctx, st, project) { return ctx.hasCap(st, 'workflow') ? strip(seen.get(key(st, project))) : null; }
 
 // The button on a project's layout and over its Watch: the workflow in a
 // few words, and the way to the diagram.
 export function workflowButton(ctx, st, project, order) {
   if (!ctx.hasCap(st, 'workflow')) return null;
   const c = seen.get(key(st, project));
-  if (!c || (!c.asking && Date.now() - c.at > 20000)) ask(ctx, st, project).then(() => ctx.update(), () => {});
-  const w = c?.v?.workflow;
-  const says = !c?.v ? '' : !w ? 'not set' : `${shapeName(w.shape)}${w.line?.length ? ` · ${w.line.length} ${w.line.length === 1 ? 'line' : 'lines'}` : ''}${w.writer ? ` · ${w.writer} writes` : ''}`;
-  return h('button', { type: 'button', class: 'toggle workflow-btn' + (w ? ' on' : ''), title: 'Who hands work to whom in this project: roles, lines between agents, review rounds and your sign-off', onclick: () => workflowPanel(ctx, st, project, order) },
+  // Asked again after 20 seconds; after 5 where the station counts what
+  // passes (a station other than this page's sends it no event). The page
+  // is drawn again for an answer that says something new, or while a round
+  // waits for its answer (its minutes are counted on the strip).
+  const said = (v) => JSON.stringify([v?.workflow, v?.panes, v?.problem, v?.live?.has, v?.live?.lines]);
+  if (!c || (!c.asking && Date.now() - c.at > (c.v?.live ? 5000 : 20000))) { const was = said(c?.v); ask(ctx, st, project).then((v) => { if (said(v) !== was || v?.live?.lines?.some(l => l.open_since)) ctx.update(); }, () => {}); }
+  // While a button whose workflow is counted is on the page, the page is
+  // drawn again five seconds on, which asks again: one timer a project,
+  // and none once the button is gone.
+  const k = key(st, project);
+  if (c?.v?.live && !due.has(k)) due.set(k, setTimeout(() => { due.delete(k); ctx.update(); }, 5200));
+  const w = c?.v?.workflow, live = c?.v?.live, stopped = live?.lines?.find(l => l.stopped);
+  const now = stopped ? ` · stopped: ${stopped.from} to ${stopped.to}` : live?.has ? ` · ${live.has.name} has the work` : '';
+  const says = !c?.v ? '' : !w ? 'not set' : `${shapeName(w.shape)}${w.line?.length ? ` · ${w.line.length} ${w.line.length === 1 ? 'line' : 'lines'}` : ''}${w.writer ? ` · ${w.writer} writes` : ''}${now}`;
+  return h('button', { type: 'button', class: 'toggle workflow-btn' + (w ? ' on' : '') + (stopped ? ' stopped' : ''), title: 'Who hands work to whom in this project: roles, lines between agents, review rounds and your sign-off', onclick: () => workflowPanel(ctx, st, project, order) },
     'Workflow', says ? h('span', { class: 'workflow-says' }, says) : null);
 }
 
@@ -64,7 +131,7 @@ function preset(shape, names, roleOf) {
 }
 
 export function workflowPanel(ctx, st, project, order) {
-  let w = { shape: 'free', line: [] }, panes = [], chosen = -1, armed = null, drag = null, dirty = false, problem = '';
+  let w = { shape: 'free', line: [] }, panes = [], chosen = -1, armed = null, drag = null, dirty = false, problem = '', stop = () => {};
   dialog(`Workflow for ${project}`, (close, body) => {
     const root = h('div', { class: 'workflow' }, h('p', { class: 'muted' }, 'Asking the station…'));
     // `order` says how the panes stand where the diagram was opened: a
@@ -138,12 +205,12 @@ export function workflowPanel(ctx, st, project, order) {
       const ox = Math.ceil(-far.x0), oy = Math.ceil(-far.y0), FW = Math.ceil(far.x1) + ox, FH = Math.ceil(far.y1) + oy;
       const art = svg('svg', { class: 'workflow-lines', width: FW, height: FH, viewBox: `${-ox} ${-oy} ${FW} ${FH}`, 'aria-hidden': 'true' });
       const defs = svg('defs', {});
-      for (const k of ['hand', 'both', 'review', 'on']) { const m = svg('marker', { id: 'wf-head-' + k, orient: 'auto-start-reverse', markerUnits: 'userSpaceOnUse', markerWidth: 10, markerHeight: 10, refX: 9, refY: 5 }); m.append(svg('path', { d: 'M0 0 L10 5 L0 10 Z', class: 'wf-head ' + k })); defs.append(m); }
+      for (const k of ['hand', 'both', 'review', 'on', 'lit', 'stopped']) { const m = svg('marker', { id: 'wf-head-' + k, orient: 'auto-start-reverse', markerUnits: 'userSpaceOnUse', markerWidth: 10, markerHeight: 10, refX: 9, refY: 5 }); m.append(svg('path', { d: 'M0 0 L10 5 L0 10 Z', class: 'wf-head ' + k })); defs.append(m); }
       art.append(defs);
       w.line.forEach((l, i) => {
         const r = routes[i], k = i === chosen ? 'on' : l.kind;
         if (!r) return;
-        const line = svg('path', { d: r.d, 'data-from': l.from, 'data-to': l.to, class: `wf-line ${l.kind}` + (i === chosen ? ' on' : ''), 'marker-end': `url(#wf-head-${k})` });
+        const line = svg('path', { d: r.d, 'data-from': l.from, 'data-to': l.to, 'data-i': i, class: `wf-line ${l.kind}` + (i === chosen ? ' on' : ''), 'marker-end': `url(#wf-head-${k})` });
         if (l.kind !== 'hand') line.setAttribute('marker-start', `url(#wf-head-${k})`);
         // A wider line nobody sees, to press.
         const hit = svg('path', { d: r.d, class: 'wf-hit' });
@@ -192,6 +259,7 @@ export function workflowPanel(ctx, st, project, order) {
       h('b', {}, l.from),
       h('select', { 'aria-label': `The line from ${l.from} to ${l.to}`, onchange: (e) => { l.kind = e.target.value; touch(); }, onclick: (e) => e.stopPropagation() }, KINDS.map(([k, , verb]) => h('option', { value: k, selected: k === l.kind }, verb))),
       h('b', {}, l.to),
+      h('span', { class: 'chip wf-row-live', hidden: true }),
       h('span', { class: 'grow' }),
       l.kind === 'both' ? null : h('button', { type: 'button', class: 'mini', title: 'Turn it round', onclick: (e) => { e.stopPropagation(); [l.from, l.to] = [l.to, l.from]; touch(); } }, 'Turn round'),
       h('button', { type: 'button', class: 'mini danger', 'aria-label': `Remove the line: ${says(l)}`, onclick: (e) => { e.stopPropagation(); w.line.splice(i, 1); chosen = -1; touch(); } }, 'Remove'));
@@ -216,7 +284,7 @@ export function workflowPanel(ctx, st, project, order) {
     const clear = async () => { await ctx.rpc(st, 'workflow.set', { project, workflow: null }); workflowChanged(st, project); dirty = false; close(true); toast(`${project} has no workflow now: its agents may write to each other freely.`); ctx.update(); };
 
     function draw() {
-      const ns = names(), enforced = w.shape !== 'free' && w.line.length > 0;
+      const ns = names(), enforced = w.shape !== 'free' && w.line.length > 0, counted = enforced && w.line.some(l => l.kind === 'review');
       // Drawn anew at every change: where the diagram was scrolled to and
       // which box or role had the keys are kept (pressing a box at the
       // right put the diagram back at its left, found in a review of 0.4.39).
@@ -229,6 +297,7 @@ export function workflowPanel(ctx, st, project, order) {
           SHAPES.map(([k, label]) => h('button', { type: 'button', class: 'mini' + (w.shape === k ? ' on' : ''), 'aria-pressed': String(w.shape === k), onclick: () => { const keep = { minutes: w.minutes, check: w.check }; w = { ...keep, ...preset(k, ns, roleOf) }; chosen = -1; armed = null; touch(); } }, label))),
         ns.length < 2 ? h('p', { class: 'muted' }, ns.length ? `${ns[0]} is the only agent in ${project}: a workflow is between two or more. Start another agent in the project.` : `No agent is running in ${project}, and its file defines none.`) : null,
         ns.length < 2 ? null : h('p', { class: 'muted small workflow-how' }, armed ? `Now press the box ${armed} should be joined to.` : 'A box is one of the project\'s agents. Drag from a box to another to join them, or press one and then the other. Press a line, or its row below, to change it. Press a role to give the agent another.'),
+        h('div', { class: 'workflow-strip-slot' }),
         picture(),
         h('div', { class: 'workflow-list' }, w.line.length ? w.line.map(lineRow) : h('p', { class: 'muted' }, 'No lines: every agent of the project may write to every other.'), ns.length > 1 ? addRow() : null),
         h('p', { class: 'small ' + (enforced ? 'workflow-held' : 'muted') }, enforced
@@ -236,9 +305,12 @@ export function workflowPanel(ctx, st, project, order) {
           : 'Nothing is held to: with no lines, or as Free, agents write to each other as they do without a workflow.'),
         h('div', { class: 'workflow-limits' },
           h('label', { class: 'field' }, h('span', {}, 'The one writer'), h('select', { onchange: (e) => { if (e.target.value) w.writer = e.target.value; else delete w.writer; touch(); } }, h('option', { value: '' }, '(not said)'), ns.map(n => h('option', { value: n, selected: n === w.writer }, n)))),
-          num('Review rounds', 'rounds', 'no limit'), num('Minutes a stage', 'minutes', 'no limit'),
+          num('Review rounds', 'rounds', 'no limit'), num('Minutes a round', 'minutes', 'no limit'),
           h('label', { class: 'field grow' }, h('span', {}, 'Must pass before a stage moves on'), h('input', { class: 'mono', maxlength: 400, placeholder: 'a command, such as your tests', value: w.check || '', oninput: (e) => { if (e.target.value.trim()) w.check = e.target.value.trim(); else delete w.check; dirty = true; } }))),
-        h('p', { class: 'muted small workflow-told' }, 'The writer, the rounds and the minutes are told to the agents. Of the command they are told only that there is one, and to ask you for it: its text stays with you and the project\'s file. The station does not hold the agents to these four yet; who may write to whom, it does.'),
+        h('p', { class: 'muted small workflow-told' }, (counted
+          ? 'The station counts the review rounds along a review line and times each one: a round is work handed for review and the answer to it. After the last round, or once a round has run over its minutes, it hands nothing more on for review along that line and tells you; the answer to work already handed over is still delivered. It counts from when you save a change to this workflow, and only that starts the count again. '
+          : 'The rounds and the minutes are counted by the station along a review line that is held to. What is drawn here has none, so they are only told to the agents. ')
+          + 'The writer is told to the agents and not held to. Of the command they are told only that there is one, and to ask you for it: its text stays with you and the project\'s file, and it is never run.'),
         h('div', { class: 'row end' },
           seen.get(key(st, project))?.v?.workflow ? h('button', { type: 'button', class: 'danger', onclick: () => clear().catch(() => { /* the call has said why (one error, not two) */ }) }, 'Remove the workflow') : null,
           h('span', { class: 'grow' }),
@@ -248,7 +320,43 @@ export function workflowPanel(ctx, st, project, order) {
       const now = root.querySelector('.workflow-scroll');
       if (now && place) { now.scrollLeft = place[0]; now.scrollTop = place[1]; }
       if (keys) root.querySelector(keys)?.focus({ preventScroll: true });
+      paint();
     }
+    // What the station has seen pass along the saved lines, put onto what
+    // is drawn: the strip's words, the line last used lit, the box that
+    // has the work, a line at its limit. Nothing is drawn anew for it, so
+    // a box being typed in keeps its keys.
+    function paint() {
+      const c = seen.get(key(st, project)), live = c?.v?.live, last = lastUsed(live);
+      const of = (l) => (l && live?.lines?.find(x => x.from === l.from && x.to === l.to)) || null;
+      root.querySelector('.workflow-strip-slot')?.replaceChildren(...[strip(c)].filter(Boolean));
+      for (const path of root.querySelectorAll('path.wf-line[data-i]')) {
+        const i = Number(path.dataset.i), l = w.line[i], lv = of(l), lit = !!lv && lv === last;
+        if (!l) continue;
+        path.classList.toggle('lit', lit);
+        path.classList.toggle('fresh', lit && msSince(c, lv.at) < 10000);
+        path.classList.toggle('stopped', !!lv?.stopped);
+        const head = `url(#wf-head-${i === chosen ? 'on' : lv?.stopped ? 'stopped' : lit ? 'lit' : l.kind})`;
+        path.setAttribute('marker-end', head);
+        if (l.kind !== 'hand') path.setAttribute('marker-start', head);
+      }
+      for (const box of root.querySelectorAll('.workflow-box')) box.classList.toggle('has', !!live?.has && live.has.name === box.dataset.box);
+      root.querySelectorAll('.workflow-row:not(.add)').forEach((row, i) => {
+        const chip = row.querySelector('.wf-row-live'), lv = of(w.line[i]);
+        if (!chip) return;
+        const words = [lv?.round ? `round ${lv.round}${c.v.workflow?.rounds ? ` of ${c.v.workflow.rounds}` : ''}` : '', lv?.stopped ? 'stopped at its limit' : lv?.open_since ? 'waits for its answer' : '', lv && lv === last ? 'last used' : ''].filter(Boolean);
+        chip.textContent = words.join(' · ');
+        chip.hidden = !words.length;
+        chip.classList.toggle('stopped', !!lv?.stopped);
+      });
+    }
+    // While the diagram is open: told when the project's workflow is used
+    // (this page's station), and asked every five seconds (any station;
+    // and the minutes on the strip go on).
+    const used = (s, p) => { if (s === st && p === project && root.isConnected) paint(); };
+    watchers.add(used);
+    const tick = setInterval(() => { if (!root.isConnected) return; const c = seen.get(key(st, project)); if (c?.v?.live) askAgain(ctx, st, project).then(paint, () => {}); }, 5000);
+    stop = () => { watchers.delete(used); clearInterval(tick); };
     // Asked again after a role was given in the diagram: the roles are the
     // station's, and what was drawn and not saved is kept.
     function load(first) {
@@ -262,5 +370,5 @@ export function workflowPanel(ctx, st, project, order) {
     }
     load(true);
     return root;
-  }, { wide: true, mayClose: () => !dirty || confirm('Close without saving what you drew?') });
+  }, { wide: true, mayClose: () => !dirty || confirm('Close without saving what you drew?'), onClose: () => stop() });
 }

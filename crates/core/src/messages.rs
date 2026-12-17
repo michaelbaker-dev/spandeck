@@ -349,6 +349,9 @@ impl Daemon {
         let agent = caller.authority == Authority::Agent;
         let mut auth = None;
         let mut local_pane = None;
+        // An agent's message to a pane here: once it is stored, the
+        // project's workflow is told which line it passed along.
+        let mut passes: Option<(String, Arc<PaneEntry>)> = None;
         let mut recipient = to.to_string();
         if remote {
             let dest = station.unwrap_or_default();
@@ -409,8 +412,12 @@ impl Daemon {
             }
             // And, within its own project, the panes the owner's workflow
             // gives it a line to (the owner's request, 17 Dec 2026).
+            // The same holds a `review` line to its rounds and minutes.
             if let (true, Some(from), false) = (agent, &caller.pane, road == Road::Completes) {
                 self.workflow_permits(from, &target)?;
+            }
+            if let (true, Some(from)) = (agent, &caller.pane) {
+                passes = Some((from.clone(), target.clone()));
             }
             // Mail is kept by name, and every project may have a pane of
             // this name: what was written as a bare name is stored as the
@@ -443,6 +450,9 @@ impl Daemon {
         if remote {
             self.relay
                 .push(&Timed(self.clone()), station.unwrap_or_default());
+        }
+        if let Some((from, target)) = &passes {
+            self.workflow_passed(from, target, &env.id);
         }
         // For a pane here: its agent is told now if it is idle (wake.rs).
         if let Some(pane) = &local_pane {

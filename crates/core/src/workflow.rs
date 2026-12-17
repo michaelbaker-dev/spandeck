@@ -5,12 +5,24 @@
 //!
 //! The record is a table of the project's file (`[workflow]` in
 //! `.spandeck/project.toml`), set by the owner (`workflow.set`) from a
-//! diagram in the deck. One thing of it is held to by this station: its
-//! lines. Where a project has a workflow whose shape is not `free` and that
-//! has at least one line, an agent's message to another agent of the same
-//! project is delivered only along a line (messages.rs asks
-//! `workflow_permits`). The rest (the writer, the rounds, the minutes, the
-//! check) is recorded and told to the agents, and nothing here acts on it.
+//! diagram in the deck. Two things of it are held to by this station.
+//!
+//! Its lines: where a project has a workflow whose shape is not `free` and
+//! that has at least one line, an agent's message to another agent of the
+//! same project is delivered only along a line (messages.rs asks
+//! `workflow_permits`).
+//!
+//! And, along a `review` line, its rounds and its minutes (the same day,
+//! from a review of 0.4.39: "the station counts review rounds and minutes
+//! and stops at the limit"). The station counts what passes along the line
+//! (`Seen`): a round begins when the line's `from` hands work to its `to`
+//! and ends with the answer. Once the rounds are done, or a round has run
+//! over its minutes, nothing more is handed on for review along that line
+//! and the owner is told. Nothing but the owner's `workflow.set` changes a
+//! limit or starts a count again, and no agent has a call about either.
+//!
+//! The rest (the writer, the check) is recorded and told to the agents, and
+//! nothing here acts on it.
 //!
 //! The project's file travels with a repository, so every string in the
 //! record is data. A name is checked to be a name before it is put into a
@@ -18,11 +30,14 @@
 //! never put into one. What agents are told is written here, from the
 //! record's names and numbers, and from nowhere else.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use spandeck_agents::AgentKind;
 
 use crate::daemon::{invalid, Caller, Daemon, Error, PaneEntry, Result};
+use crate::paths::now_ms;
 use crate::project::valid_name;
 
 /// In `station.info`'s `caps`: this station keeps a project's workflow, has
@@ -61,10 +76,11 @@ pub struct Workflow {
     /// The one pane meant to edit the code. Recorded and told.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub writer: Option<String>,
-    /// Review rounds at most. Recorded and told.
+    /// Review rounds at most, along a `review` line. Counted and held to
+    /// where the lines are (`Seen`); recorded and told otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rounds: Option<u32>,
-    /// Minutes a round at most. Recorded and told.
+    /// Minutes a round at most. Timed and held to as the rounds are.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minutes: Option<u32>,
     /// A command work is meant to pass. Recorded; never run, and never put
@@ -154,6 +170,24 @@ impl Workflow {
             }
         }
         out
+    }
+
+    /// The line that joins two of the project's agents, whichever way it
+    /// points: a `review` line first (its rounds are counted), then one
+    /// that points from `a` to `b`, then any.
+    pub fn joining(&self, a: &str, b: &str) -> Option<&Line> {
+        let joins = |l: &&Line| (l.from == a && l.to == b) || (l.from == b && l.to == a);
+        let all = || self.lines.iter().filter(joins);
+        all()
+            .find(|l| l.kind == "review")
+            .or_else(|| all().find(|l| l.from == a))
+            .or_else(|| all().next())
+    }
+
+    /// Are the rounds and the minutes counted? Along a `review` line of a
+    /// workflow whose lines are held to, and nowhere else.
+    pub fn counts(&self) -> bool {
+        self.enforced() && self.lines.iter().any(|l| l.kind == "review")
     }
 
     /// What an agent is refused with. It says what the agent may do
@@ -254,17 +288,29 @@ impl Workflow {
             Some(w) => tail.push_str(&format!(" Only {w} edits the code.")),
             None => {}
         }
+        // The limits: where they are counted, how, and what happens then.
+        let counted = self.counts();
         if let Some(n) = self.rounds {
             tail.push_str(&format!(
-                " At most {n} review round{}.",
+                " At most {n} review round{}",
                 if n == 1 { "" } else { "s" }
             ));
+            tail.push_str(if counted {
+                ", counted by the station: a round is work handed for review and the answer to it. After that the station hands on no more for review until the owner changes the workflow."
+            } else {
+                "."
+            });
         }
         if let Some(n) = self.minutes {
             tail.push_str(&format!(
-                " At most {n} minute{} a round.",
+                " At most {n} minute{} a round",
                 if n == 1 { "" } else { "s" }
             ));
+            tail.push_str(if counted {
+                ": when the answer takes longer the owner is told, and no further round begins until the owner changes the workflow."
+            } else {
+                "."
+            });
         }
         if self.check.is_some() {
             tail.push_str(" The owner has recorded a check that work is meant to pass before it is handed on; ask the owner for it.");
@@ -293,6 +339,186 @@ impl Workflow {
     }
 }
 
+/// What this station has seen pass along one line since the owner last set
+/// the workflow. For a `review` line it is also the count the limits are
+/// held to. It is kept in the station's database (`Live`), so a station
+/// that is restarted or upgraded hands out no fresh rounds.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Seen {
+    /// When a message last passed along the line, and which end sent it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    /// A review line: the rounds begun.
+    #[serde(default)]
+    pub rounds: u32,
+    /// The round under way began then: work was handed for review and the
+    /// answer has not come.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_since: Option<u64>,
+    /// The round that ran over its minutes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub over: Option<u32>,
+    /// The answer that ended the last round: when, and which message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<String>,
+    /// The owner has been told that the line is at its limit.
+    #[serde(default)]
+    pub told: bool,
+}
+
+/// Why nothing more is handed on for review along a line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stop {
+    /// The rounds the workflow allows are done.
+    Rounds { limit: u32 },
+    /// This round ran over the minutes the workflow allows.
+    Minutes { round: u32, limit: u32 },
+}
+
+fn plural(n: u32) -> &'static str {
+    if n == 1 {
+        ""
+    } else {
+        "s"
+    }
+}
+
+impl Stop {
+    /// The word for it in an answer, an event and the ship's log.
+    pub fn word(&self) -> &'static str {
+        match self {
+            Stop::Rounds { .. } => "rounds",
+            Stop::Minutes { .. } => "minutes",
+        }
+    }
+
+    /// What the agent that hands work for review is refused with. Made of
+    /// the record's names and numbers.
+    pub fn refusal(&self, project: &str, from: &str, to: &str) -> String {
+        let what = match self {
+            Stop::Rounds { limit } => format!(
+                "the owner's workflow for {project} allows {limit} review round{} between {from} and {to}, and {} done",
+                plural(*limit),
+                if *limit == 1 { "it is" } else { "they are" },
+            ),
+            Stop::Minutes { round, limit } => format!(
+                "review round {round} between {from} and {to} ran over the {limit} minute{} the owner's workflow for {project} allows",
+                plural(*limit),
+            ),
+        };
+        format!("{what}: the station hands nothing more to {to} for review until the owner changes the workflow. The owner has been told; say where the work stands (send to `you`).")
+    }
+
+    /// What the owner is told, once: a title and a sentence or two.
+    pub fn notice(&self, project: &str, from: &str, to: &str) -> (String, String) {
+        let rest = format!("The station hands nothing more from {from} to {to} for review until you save a change to the workflow (the Workflow button on the project's layout or over its Watch); what {to} answers is still delivered.");
+        match self {
+            Stop::Rounds { limit } => (
+                format!("{project}: {from} and {to} have used their review rounds"),
+                format!(
+                    "The {limit} review round{} the workflow allows between {from} and {to} {} done. {rest}",
+                    plural(*limit),
+                    if *limit == 1 { "is" } else { "are" },
+                ),
+            ),
+            Stop::Minutes { round, limit } => (
+                format!("{project}: a review round ran over its minutes"),
+                format!(
+                    "{to} has had {from}'s work for more than the {limit} minute{} a round is allowed (round {round}), and has not answered. {rest}",
+                    plural(*limit),
+                ),
+            ),
+        }
+    }
+}
+
+impl Seen {
+    /// Work passed from the line's `from` to its `to`: a round begins,
+    /// unless one is under way (what is added to work that waits for its
+    /// answer is the same round).
+    pub fn handed(&mut self, now: u64) -> bool {
+        if self.open_since.is_some() {
+            return false;
+        }
+        self.rounds = self.rounds.saturating_add(1);
+        self.open_since = Some(now);
+        true
+    }
+
+    /// The line's `to` answered: the round under way ends, and that
+    /// message is its verdict. With no round under way it ends nothing.
+    pub fn answered(&mut self, now: u64, message: &str) -> bool {
+        if self.open_since.take().is_none() {
+            return false;
+        }
+        self.verdict_at = Some(now);
+        self.verdict = Some(message.to_string());
+        true
+    }
+
+    /// Has the round under way run over its minutes? Noted once, and kept:
+    /// a late answer does not undo it.
+    pub fn timed(&mut self, minutes: Option<u32>, now: u64) -> bool {
+        match (self.open_since, minutes) {
+            (Some(since), Some(m))
+                if self.over.is_none() && now.saturating_sub(since) > u64::from(m) * 60_000 =>
+            {
+                self.over = Some(self.rounds);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Is the line at a limit of this workflow? A round that ran over its
+    /// minutes stops it at once; the rounds stop it when the last one has
+    /// its answer (what is added to a round under way is still taken).
+    pub fn stop(&self, w: &Workflow) -> Option<Stop> {
+        if let (Some(round), Some(limit)) = (self.over, w.minutes) {
+            return Some(Stop::Minutes { round, limit });
+        }
+        match w.rounds {
+            Some(limit) if self.rounds >= limit && self.open_since.is_none() => {
+                Some(Stop::Rounds { limit })
+            }
+            _ => None,
+        }
+    }
+}
+
+/// What the station keeps of a project's workflow as it is used: for each
+/// line that something passed along, what was seen (`Seen`), since the
+/// owner last set the workflow. One value of the station's database for a
+/// project (`workflow.live:<project>`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Live {
+    /// When the owner set the workflow as it is: the counts are from then.
+    /// Zero for one that was set before the station counted.
+    #[serde(default)]
+    pub since: u64,
+    #[serde(default)]
+    pub lines: BTreeMap<String, Seen>,
+}
+
+/// A line's name in `Live`. A pane's name has no `>` in it.
+fn line_key(l: &Line) -> String {
+    format!("{}>{}", l.from, l.to)
+}
+
+const LIVE_KEY: &str = "workflow.live:";
+
+/// One at a time reads what is kept of a project, changes it and writes it
+/// back. Never held across an `await`.
+static LIVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn live_writer() -> std::sync::MutexGuard<'static, ()> {
+    LIVE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// What every agent of a project is told when its workflow is taken away.
 pub const REMOVED: &str = "From the owner: this project has no workflow from now on. What you were told about who hands work to whom no longer holds: any agent of this project may hand work to any other.";
 
@@ -305,46 +531,285 @@ impl Daemon {
         file.workflow.filter(|w| w.validate().is_ok())
     }
 
+    /// The two ends of a message, where a project's workflow has a say in
+    /// it: (the project, the sender's id and name, the other's name). None
+    /// for panes of different projects or of none, a pane that runs no
+    /// agent, and a helper and the pane that started it (`delegate`).
+    fn workflow_ends(
+        &self,
+        from: &str,
+        to: &PaneEntry,
+    ) -> Option<(String, String, String, String)> {
+        let from = self.pane(from).ok()?;
+        let (a, b) = (from.meta(), to.meta());
+        let project = a
+            .project
+            .clone()
+            .filter(|p| b.project.as_deref() == Some(p.as_str()))?;
+        if a.id == b.id || !a.agent.is_agent() || !b.agent.is_agent() {
+            return None;
+        }
+        if a.parent_pane.as_deref() == Some(b.id.as_str())
+            || b.parent_pane.as_deref() == Some(a.id.as_str())
+        {
+            return None;
+        }
+        Some((project, a.id, a.name, b.name))
+    }
+
     /// May the pane `from` send a message to the pane `to`? Asked for an
     /// agent's own `send` and `reply` (messages.rs), and answered "yes"
     /// wherever the workflow has no say: panes of different projects or of
     /// none, a pane that runs no agent, a helper and the pane that started
     /// it (`delegate`), and a project with no workflow, a `free` one or one
     /// with no line.
+    ///
+    /// Two things refuse it: no line allows that direction; or the line is
+    /// a `review` line at its limit (the rounds are done, or a round ran
+    /// over its minutes) and the message would hand more work on for
+    /// review. The answer to work handed for review is never refused.
     pub(crate) fn workflow_permits(&self, from: &str, to: &PaneEntry) -> Result<()> {
-        let Ok(from) = self.pane(from) else {
+        let Some((project, id, a, b)) = self.workflow_ends(from, to) else {
             return Ok(());
         };
-        let (a, b) = (from.meta(), to.meta());
-        let Some(project) = a
-            .project
-            .as_deref()
-            .filter(|p| b.project.as_deref() == Some(*p))
+        let Some(w) = self.workflow_of(&project).filter(Workflow::enforced) else {
+            return Ok(());
+        };
+        if !w.allows(&a, &b) {
+            self.record(
+                "workflow.refused",
+                Some(&id),
+                Some(&project),
+                None,
+                None,
+                json!({"from": a, "to": b}),
+            );
+            return Err(Error::Denied(w.refusal(&project, &a, &b)));
+        }
+        let Some(line) = w
+            .joining(&a, &b)
+            .filter(|l| l.kind == "review" && l.from == a)
         else {
             return Ok(());
         };
-        if a.id == b.id || !a.agent.is_agent() || !b.agent.is_agent() {
-            return Ok(());
-        }
-        if a.parent_pane.as_deref() == Some(b.id.as_str())
-            || b.parent_pane.as_deref() == Some(a.id.as_str())
-        {
-            return Ok(());
-        }
-        match self.workflow_of(project).filter(Workflow::enforced) {
-            Some(w) if !w.allows(&a.name, &b.name) => {
+        let stop = {
+            let _one = live_writer();
+            let mut live = self.workflow_live(&project);
+            if self.workflow_settle(&project, &w, &mut live, now_ms()) {
+                self.workflow_live_save(&project, &live);
+            }
+            live.lines.get(&line_key(line)).and_then(|s| s.stop(&w))
+        };
+        match stop {
+            Some(stop) => {
                 self.record(
                     "workflow.refused",
-                    Some(&a.id),
-                    Some(project),
+                    Some(&id),
+                    Some(&project),
                     None,
                     None,
-                    json!({"from": a.name, "to": b.name}),
+                    json!({"from": a, "to": b, "limit": stop.word()}),
                 );
-                Err(Error::Denied(w.refusal(project, &a.name, &b.name)))
+                Err(Error::Denied(stop.refusal(&project, &a, &b)))
             }
-            _ => Ok(()),
+            None => Ok(()),
         }
+    }
+
+    /// A message of an agent's was stored for another agent of its project
+    /// (messages.rs, by whichever road: the result of a task is never
+    /// refused, and is counted like any other). The line it passed along
+    /// is noted, for whoever watches the workflow; and along a `review`
+    /// line the rounds are counted: work from the line's `from` begins a
+    /// round unless one is under way, and the answer of its `to` ends it.
+    pub(crate) fn workflow_passed(&self, from: &str, to: &PaneEntry, message: &str) {
+        let Some((project, id, a, b)) = self.workflow_ends(from, to) else {
+            return;
+        };
+        let Some(w) = self.workflow_of(&project).filter(Workflow::enforced) else {
+            return;
+        };
+        let Some(line) = w.joining(&a, &b) else {
+            return;
+        };
+        let now = now_ms();
+        let round = {
+            let _one = live_writer();
+            let mut live = self.workflow_live(&project);
+            let seen = live.lines.entry(line_key(line)).or_default();
+            seen.at = Some(now);
+            seen.by = Some(a.clone());
+            let mut round = None;
+            if line.kind == "review" {
+                seen.timed(w.minutes, now);
+                if line.from == a {
+                    if seen.handed(now) {
+                        round = Some(("began", seen.rounds));
+                    }
+                } else if seen.answered(now, message) {
+                    round = Some(("answered", seen.rounds));
+                }
+            }
+            self.workflow_settle(&project, &w, &mut live, now);
+            self.workflow_live_save(&project, &live);
+            round
+        };
+        if let Some((what, n)) = round {
+            self.record(
+                "workflow.round",
+                Some(&id),
+                Some(&project),
+                None,
+                None,
+                json!({"from": line.from, "to": line.to, "round": n, "what": what}),
+            );
+        }
+        // For a deck that shows the workflow: which line was used, now.
+        self.emit(
+            "workflow.passed",
+            Some(&id),
+            Some(&project),
+            json!({"from": a, "to": b, "line": {"from": line.from, "to": line.to}}),
+        );
+    }
+
+    /// What is kept of a project's workflow as it is used.
+    fn workflow_live(&self, project: &str) -> Live {
+        self.db
+            .kv_get(&format!("{LIVE_KEY}{project}"))
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    fn workflow_live_save(&self, project: &str, live: &Live) {
+        self.db.kv_set(
+            &format!("{LIVE_KEY}{project}"),
+            &serde_json::to_string(live).unwrap_or_default(),
+        );
+    }
+
+    /// Bring what is kept up to now: a round under way that has run over
+    /// its minutes is noted, and the owner is told, once, of each review
+    /// line that is at a limit. True when something changed and is to be
+    /// written. Called with `live_writer` held.
+    fn workflow_settle(&self, project: &str, w: &Workflow, live: &mut Live, now: u64) -> bool {
+        let mut changed = false;
+        for l in w.lines.iter().filter(|l| l.kind == "review") {
+            let Some(seen) = live.lines.get_mut(&line_key(l)) else {
+                continue;
+            };
+            changed |= seen.timed(w.minutes, now);
+            let Some(stop) = seen.stop(w).filter(|_| !seen.told) else {
+                continue;
+            };
+            seen.told = true;
+            changed = true;
+            let pane = self
+                .workflow_agents(project)
+                .into_iter()
+                .find(|(_, name, _, _)| *name == l.from)
+                .map(|(id, _, _, _)| id);
+            let (title, body) = stop.notice(project, &l.from, &l.to);
+            self.notify("needs_you", pane.as_deref(), Some(project), &title, &body);
+            self.record(
+                "workflow.limit",
+                pane.as_deref(),
+                Some(project),
+                None,
+                None,
+                json!({"from": l.from, "to": l.to, "limit": stop.word(), "round": seen.rounds}),
+            );
+        }
+        changed
+    }
+
+    /// Every few seconds: a round under way that has run over its minutes
+    /// stops its line and the owner is told, though no message passes.
+    /// Only projects with such a round are looked at.
+    pub(crate) fn pump_workflows(&self) {
+        let kept: Vec<(String, String)> = self
+            .db
+            .read(|c| {
+                let mut stmt = c.prepare("SELECT k, v FROM kv WHERE k LIKE 'workflow.live:%'")?;
+                let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                rows.collect()
+            })
+            .unwrap_or_default();
+        for (key, value) in kept {
+            let Some(project) = key.strip_prefix(LIVE_KEY) else {
+                continue;
+            };
+            let waits = serde_json::from_str::<Live>(&value).is_ok_and(|live| {
+                live.lines
+                    .values()
+                    .any(|s| s.open_since.is_some() && s.over.is_none())
+            });
+            if !waits {
+                continue;
+            }
+            let Some(w) = self.workflow_of(project).filter(|w| w.minutes.is_some()) else {
+                continue;
+            };
+            let changed = {
+                let _one = live_writer();
+                let mut live = self.workflow_live(project);
+                let changed = self.workflow_settle(project, &w, &mut live, now_ms());
+                if changed {
+                    self.workflow_live_save(project, &live);
+                }
+                changed
+            };
+            if changed {
+                self.emit("workflow.passed", None, Some(project), json!({}));
+            }
+        }
+    }
+
+    /// The workflow as it is being used, for `workflow.get`: for each line
+    /// of the record, in its order, when it was last used and by which
+    /// end; for a `review` line the round, since when it waits for its
+    /// answer, the last verdict and whether the line is at a limit; and
+    /// who was last handed work. Nothing is written here: reading changes
+    /// nothing, and a round that has just run over is said to have.
+    fn workflow_live_view(&self, project: &str, w: &Workflow) -> Value {
+        let now = now_ms();
+        let live = self.workflow_live(project);
+        let mut has: Option<(u64, String, String)> = None;
+        let lines: Vec<Value> = w
+            .lines
+            .iter()
+            .map(|l| {
+                let mut seen = live.lines.get(&line_key(l)).cloned().unwrap_or_default();
+                let mut out = json!({"from": l.from, "to": l.to, "kind": l.kind, "at": seen.at, "by": seen.by});
+                if let (Some(at), Some(by)) = (seen.at, &seen.by) {
+                    if has.as_ref().is_none_or(|(t, _, _)| at > *t) {
+                        let to = if *by == l.from { &l.to } else { &l.from };
+                        has = Some((at, by.clone(), to.clone()));
+                    }
+                }
+                if l.kind == "review" {
+                    seen.timed(w.minutes, now);
+                    out["round"] = json!(seen.rounds);
+                    out["open_since"] = json!(seen.open_since);
+                    out["stopped"] = json!(seen.stop(w).map(|s| s.word()));
+                    // The verdict's words are an agent's: data, cut short.
+                    out["verdict"] = match (seen.verdict_at, &seen.verdict) {
+                        (Some(at), Some(id)) => json!({
+                            "at": at, "by": l.to, "message": id,
+                            "text": self.mail().get(id).map(|m| crate::hooks::truncate(&m.body, 240)),
+                        }),
+                        _ => Value::Null,
+                    };
+                }
+                out
+            })
+            .collect();
+        json!({
+            "since": (live.since > 0).then_some(live.since),
+            "now": now,
+            "has": has.map(|(at, from, name)| json!({"name": name, "from": from, "at": at})),
+            "lines": lines,
+        })
     }
 
     /// The agent panes of a project that are running: (id, name, role).
@@ -391,10 +856,16 @@ impl Daemon {
                 }));
             }
         }
+        // As it is being used, where its lines are held to.
+        let live = workflow
+            .as_ref()
+            .filter(|w| w.enforced())
+            .map(|w| self.workflow_live_view(project, w));
         let mut out = json!({
             "station": self.station, "project": project,
             "enforced": workflow.as_ref().is_some_and(Workflow::enforced),
-            "workflow": workflow, "panes": panes,
+            "counted": workflow.as_ref().is_some_and(Workflow::counts),
+            "workflow": workflow, "panes": panes, "live": live,
         });
         if let Some(problem) = problem {
             // The file has one this station does not take: said, not shown.
@@ -430,6 +901,19 @@ impl Daemon {
             }
             file.workflow = workflow.clone();
             file.save(&path)?;
+        }
+        // The counts are of the workflow as the owner set it: with a new
+        // one they begin again. This is the only place they do, and
+        // `workflow.set` is the owner's alone.
+        {
+            let _one = live_writer();
+            self.workflow_live_save(
+                project,
+                &Live {
+                    since: now_ms(),
+                    lines: BTreeMap::new(),
+                },
+            );
         }
         self.record(
             "project.workflow",
@@ -604,20 +1088,21 @@ mod tests {
     }
 
     /// What an agent is told is made here from the record's names and
-    /// numbers: each line that names it, the writer, the limits. It is
-    /// under 1200 characters whatever the record holds, and it never
-    /// carries the check's text, which is any text and comes from a file
-    /// that travels with a repository.
+    /// numbers: each line that names it, the writer, the limits (and, where
+    /// the station counts them, how a round is counted and what happens
+    /// after the last). It is under 1200 characters whatever the record
+    /// holds, and it never carries the check's text, which is any text and
+    /// comes from a file that travels with a repository.
     #[test]
     fn what_an_agent_is_told_is_made_from_the_record_and_is_short() {
         let w = pair();
         assert_eq!(
             w.note("dev", Some("builder")),
-            "From the owner: how this project works from now on. You (dev, builder) hand work to codex for review; codex answers with a verdict. plan hands work to you. A message to another agent of this project is delivered only along these lines; you can always write to the owner (`you`). You are the one pane that edits the code. At most 3 review rounds."
+            "From the owner: how this project works from now on. You (dev, builder) hand work to codex for review; codex answers with a verdict. plan hands work to you. A message to another agent of this project is delivered only along these lines; you can always write to the owner (`you`). You are the one pane that edits the code. At most 3 review rounds, counted by the station: a round is work handed for review and the answer to it. After that the station hands on no more for review until the owner changes the workflow."
         );
         assert_eq!(
             w.note("codex", Some("not a role's name")),
-            "From the owner: how this project works from now on. You are codex. dev hands work to you for review; you answer with a verdict. A message to another agent of this project is delivered only along these lines; you can always write to the owner (`you`). Only dev edits the code. At most 3 review rounds."
+            "From the owner: how this project works from now on. You are codex. dev hands work to you for review; you answer with a verdict. A message to another agent of this project is delivered only along these lines; you can always write to the owner (`you`). Only dev edits the code. At most 3 review rounds, counted by the station: a round is work handed for review and the answer to it. After that the station hands on no more for review until the owner changes the workflow."
         );
         assert!(w
             .note("bystander", None)
@@ -638,7 +1123,20 @@ mod tests {
             ),
             "{told}"
         );
-        assert!(told.contains("At most 1 minute a round."), "{told}");
+        // No `review` line: nothing counts the limits, and nothing says so.
+        assert!(
+            told.contains("At most 3 review rounds. At most 1 minute a round."),
+            "{told}"
+        );
+        let timed = Workflow {
+            minutes: Some(1),
+            ..pair()
+        }
+        .note("codex", None);
+        assert!(
+            timed.ends_with("At most 1 minute a round: when the answer takes longer the owner is told, and no further round begins until the owner changes the workflow."),
+            "{timed}"
+        );
         assert!(told.contains("ask the owner for it"), "{told}");
 
         // Sixty-four lines of the longest names, all naming one pane.
@@ -670,5 +1168,126 @@ mod tests {
             "From the owner: how this project works from now on. Any agent of this project may hand work to any other: no line is held to. You are the one pane that edits the code. At most 3 review rounds."
         );
         assert!(REMOVED.len() < NOTE_MAX);
+    }
+
+    /// Guarantee (DECISIONS.md, "A project's workflow: the station keeps
+    /// the rounds and the minutes"): once the review rounds a workflow
+    /// allows are done along a review line, or a round has run over its
+    /// minutes, nothing more is handed on for review along it. This is the
+    /// count itself: what begins a round, what ends one, and when the line
+    /// is at a limit.
+    #[test]
+    fn a_review_lines_rounds_and_minutes_are_counted_and_stop_it() {
+        const MIN: u64 = 60_000;
+        let w = Workflow {
+            rounds: Some(2),
+            minutes: Some(20),
+            ..pair()
+        };
+        let mut s = Seen::default();
+        assert_eq!(s.stop(&w), None);
+
+        // Work handed for review begins a round; more of it, before the
+        // answer, is the same round; the answer ends it and is the verdict.
+        assert!(s.handed(1000));
+        assert!(!s.handed(2000));
+        assert_eq!((s.rounds, s.open_since), (1, Some(1000)));
+        assert!(s.answered(3000, "m-1"));
+        assert!(!s.answered(4000, "m-2"), "no round is under way");
+        assert_eq!(
+            (s.rounds, s.open_since, s.verdict_at, s.verdict.as_deref()),
+            (1, None, Some(3000), Some("m-1"))
+        );
+        assert_eq!(s.stop(&w), None, "one of two");
+
+        // The last round is whole: it stops the line when it has its answer.
+        assert!(s.handed(5000));
+        assert_eq!(s.stop(&w), None, "the second is under way");
+        assert!(s.answered(6000, "m-3"));
+        assert_eq!(s.stop(&w), Some(Stop::Rounds { limit: 2 }));
+        // With no number of rounds, or a larger one, it is not stopped.
+        assert_eq!(
+            s.stop(&Workflow {
+                rounds: None,
+                ..w.clone()
+            }),
+            None
+        );
+        assert_eq!(
+            s.stop(&Workflow {
+                rounds: Some(3),
+                ..w.clone()
+            }),
+            None
+        );
+
+        // A round is over its minutes after them, not at them; that is
+        // noted once, stops the line at once, and a late answer leaves it.
+        let mut t = Seen::default();
+        t.handed(0);
+        assert!(!t.timed(Some(20), 20 * MIN));
+        assert!(!t.timed(None, 90 * MIN), "no minutes are set");
+        assert_eq!(t.stop(&w), None);
+        assert!(t.timed(Some(20), 20 * MIN + 1));
+        assert!(!t.timed(Some(20), 30 * MIN), "noted once");
+        assert_eq!(t.over, Some(1));
+        assert_eq!(
+            t.stop(&w),
+            Some(Stop::Minutes {
+                round: 1,
+                limit: 20
+            })
+        );
+        assert!(t.answered(31 * MIN, "m-4"));
+        assert_eq!(
+            t.stop(&w),
+            Some(Stop::Minutes {
+                round: 1,
+                limit: 20
+            })
+        );
+        // A round that was answered in time is never over.
+        let mut u = Seen::default();
+        u.handed(0);
+        u.answered(MIN, "m-5");
+        assert!(!u.timed(Some(20), 90 * MIN));
+
+        // What the agent and the owner are told, from names and numbers.
+        assert_eq!(
+            Stop::Rounds { limit: 2 }.refusal("shop", "dev", "codex"),
+            "the owner's workflow for shop allows 2 review rounds between dev and codex, and they are done: the station hands nothing more to codex for review until the owner changes the workflow. The owner has been told; say where the work stands (send to `you`)."
+        );
+        assert_eq!(
+            Stop::Minutes { round: 1, limit: 1 }.refusal("shop", "dev", "codex"),
+            "review round 1 between dev and codex ran over the 1 minute the owner's workflow for shop allows: the station hands nothing more to codex for review until the owner changes the workflow. The owner has been told; say where the work stands (send to `you`)."
+        );
+        let (title, body) = Stop::Rounds { limit: 1 }.notice("shop", "dev", "codex");
+        assert_eq!(title, "shop: dev and codex have used their review rounds");
+        assert!(
+            body.starts_with("The 1 review round the workflow allows between dev and codex is done. The station hands nothing more from dev to codex for review until you save a change to the workflow"),
+            "{body}"
+        );
+
+        // Which line a message is counted on: the review line between the
+        // two, whichever way the message goes; and the limits are counted
+        // only where the lines are held to and one is a review.
+        let both = Workflow {
+            lines: vec![line("codex", "dev", "hand"), line("dev", "codex", "review")],
+            ..pair()
+        };
+        assert_eq!(both.joining("codex", "dev"), Some(&both.lines[1]));
+        assert_eq!(pair().joining("dev", "plan"), Some(&pair().lines[1]));
+        assert_eq!(pair().joining("plan", "codex"), None);
+        assert!(pair().counts());
+        assert!(!Workflow {
+            shape: "free".into(),
+            ..pair()
+        }
+        .counts());
+        assert!(!Workflow {
+            lines: vec![line("dev", "codex", "both")],
+            ..pair()
+        }
+        .counts());
     }
 }

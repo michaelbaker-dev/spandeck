@@ -1697,7 +1697,25 @@ img.web-img:not([src]) { display: none; }
 .workflow-limits { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; } .workflow-limits .field { margin: 0; flex: 0 1 150px; } .workflow-limits .field.grow { flex: 1 1 240px; }
 .workflow-held { color: var(--green); }
 .workflow-btn .workflow-says { margin-left: 6px; font-weight: 400; opacity: .85; }
-.watch-workflow { padding: 0 0 8px; }
+.watch-workflow { padding: 0 0 8px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; }
+/* The workflow as it is being used: a strip of words over the diagram and
+   over Watch, the line last used lit, the box that has the work. */
+.workflow-strip { align-self: stretch; display: flex; flex-direction: column; gap: 3px; min-width: 0; padding: 7px 10px; border: 1px solid var(--line); border-left: 3px solid var(--green); border-radius: 8px; background: var(--panel); font-size: 13px; }
+.workflow-strip-slot:empty { display: none; }
+.wf-strip-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; }
+.wf-strip-row.stopped { color: var(--text); } .wf-stopped { color: var(--red); font-weight: 600; }
+.wf-dot { align-self: center; width: 8px; height: 8px; border-radius: 50%; background: var(--green); flex: none; }
+.wf-verdict-text { flex: 1 1 12em; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wf-line.lit { stroke: var(--green); stroke-width: 3; } .wf-head.lit { fill: var(--green); }
+.wf-line.stopped { stroke: var(--red); stroke-dasharray: 7 5; } .wf-head.stopped { fill: var(--red); }
+.wf-line.on { stroke: var(--blue); }
+.wf-line.fresh { animation: wf-fresh 1.1s ease-in-out 4; }
+@keyframes wf-fresh { 50% { stroke-width: 6; opacity: .55; } }
+@media (prefers-reduced-motion: reduce) { .wf-line.fresh { animation: none; stroke-width: 4; } }
+.workflow-box.has { border-color: var(--green); box-shadow: 0 0 0 2px var(--green-line); }
+.workflow-box.has::after { content: 'has the work'; position: absolute; top: -9px; right: 8px; padding: 0 6px; border-radius: 8px; background: var(--green); color: var(--bg); font-size: 11px; line-height: 16px; }
+.wf-row-live[hidden] { display: none; } .wf-row-live.stopped { color: var(--red); border-color: var(--red-line); }
+.workflow-btn.stopped .workflow-says { color: var(--red); opacity: 1; }
 @media (max-width: 760px) { .workflow-scroll { display: none; } .workflow-how { display: none; } .workflow-row { min-height: 44px; } .workflow-row select, .workflow-row button, .workflow-shapes .mini { min-height: 44px; } .workflow-btn .workflow-says { display: none; } .workflow-row:not(.add) select { flex: 1 1 6em; } .workflow-row:not(.add) .grow { display: none; } }
 
 /* A pane's Chat header in a narrow pane (two side by side on a folding

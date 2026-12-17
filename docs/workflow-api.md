@@ -1,13 +1,15 @@
 # The workflow API
 
-The station side of a project's workflow (`DECISIONS.md`, "A project's workflow: the record and
-who may hand work to whom"). The owner, 17 Dec 2026: "I should be able to set a role and workflow
-on how they should communicate". The code is `crates/core/src/workflow.rs` (the record, its
-checks, what agents are told, the calls) and one question asked in `crates/core/src/messages.rs`
-(may this agent write to that one). The deck's diagram is not built yet: this is what it will
-call.
+The station side of a project's workflow (`DECISIONS.md`, "A project's workflow": the record and
+who may hand work to whom; the station keeps the rounds and the minutes; shown as it is used).
+The owner, 17 Dec 2026: "I should be able to set a role and workflow on how they should
+communicate". The code is `crates/core/src/workflow.rs` (the record, its checks, what agents are
+told, the count of review rounds, the calls) and two places in `crates/core/src/messages.rs`
+(may this agent write to that one, asked before a message is stored; and which line it passed
+along, said after). The deck's diagram and its strip (`crates/web/assets/workflow.js`) use
+these calls and no others.
 
-## The model in six lines
+## The model in seven lines
 
 - **A workflow** says, for one project, which agent pane hands work to which, who the one writer
   is, and a few limits. It is set by the owner, from a diagram.
@@ -17,8 +19,12 @@ call.
 - **One thing is held to by the station: the lines.** Where a workflow's shape is not `free` and
   it has at least one line, an agent's message to another agent of the same project is delivered
   only along a line.
-- **The rest is recorded and told**: the writer, the rounds, the minutes. Nothing on the station
-  acts on them yet. The check is recorded and never run.
+- **And, along a `review` line, the rounds and the minutes.** The station counts them, and once
+  the rounds are done or a round has run over its minutes it hands nothing more on for review
+  along that line, and tells the owner. Only the owner's `workflow.set` changes a number or
+  begins a count again.
+- **The rest is recorded and told**: the writer. Nothing on the station acts on it. The check is
+  recorded and never run.
 - **Every string in the record is data.** A name is checked to be a name; the check is any text
   of one line and is never put into what an agent is told. What agents are told is written by
   the station from the record's names and numbers.
@@ -40,8 +46,8 @@ call.
 | `line` | At most 64. Each `{from, to, kind}`. Left out when empty. |
 | `line[].from`, `line[].to` | A pane's name in this project (letters, digits, `-`, `_`, `.`; 64 at most), or `you`, the owner. Not the same one twice. A name need not be a pane that is running. |
 | `line[].kind` | `hand`: `from` may send to `to`. `both`: either way. `review`: `from` sends work and `to` owes a verdict; messages go both ways. |
-| `rounds` | Optional number. Review rounds at most. Recorded and told. |
-| `minutes` | Optional number. Minutes a round at most. Recorded and told. |
+| `rounds` | Optional number. Review rounds at most, along each `review` line. Counted and held to where the lines are (below); recorded and told otherwise. |
+| `minutes` | Optional number. Minutes a round at most: from work handed for review to its answer. Timed and held to as the rounds are. |
 | `check` | Optional. A command of one line, 400 characters at most. Recorded only: never run, and never told. |
 
 In the project's file:
@@ -79,28 +85,69 @@ shown by `workflow.get` as `workflow: null` with `problem`, and holds nobody to 
 `project.updated` (with the project) when a workflow is set, changed or taken away: the event a
 saved layout gives. Ask `workflow.get` again.
 
-In the ship's log: `project.workflow` (`{saved, shape, lines}` or `{removed}`) and
-`workflow.refused` (`{from, to}` with the pane: who was refused writing to whom, never what was
-written).
+`workflow.passed` (with the project and the sender's pane; `{from, to, line: {from, to}}`) when
+an agent's message has passed along a line of a workflow that is held to; and with `{}` when a
+round has run over its minutes. Ask `workflow.get` again. Like every event it goes to the
+owner's clients on this station only: a deck that shows another station's project asks every
+few seconds instead.
+
+In the ship's log, never with what was written:
+
+- `project.workflow` (`{saved, shape, lines}` or `{removed}`);
+- `workflow.refused` (`{from, to}` with the pane: who was refused writing to whom; and `limit`,
+  `rounds` or `minutes`, where a limit refused it and not a missing line);
+- `workflow.round` (`{from, to, round, what}`: the line's two ends, the round's number, and
+  `began` or `answered`);
+- `workflow.limit` (`{from, to, limit, round}`: a review line came to a limit, `rounds` or
+  `minutes`; written once for a line, when the owner is told).
 
 ## The calls
 
 ### `workflow.get {project}`
 
 ```json
-{"station": "spark2", "project": "demo", "enforced": true,
+{"station": "spark2", "project": "demo", "enforced": true, "counted": true,
  "workflow": {"shape": "pair", "writer": "dev", "rounds": 3,
               "line": [{"from": "dev", "to": "codex", "kind": "review"}]},
+ "live": {"since": 1797530000000, "now": 1797530600000,
+          "has": {"name": "codex", "from": "dev", "at": 1797530590000},
+          "lines": [{"from": "dev", "to": "codex", "kind": "review",
+                     "at": 1797530590000, "by": "dev",
+                     "round": 2, "open_since": 1797530590000, "stopped": null,
+                     "verdict": {"at": 1797530400000, "by": "codex", "message": "m-01…",
+                                 "text": "two blockers: …"}}]},
  "panes": [{"name": "codex", "role": "critic", "pane": "p01…", "running": true, "helper": false},
            {"name": "dev", "role": "builder", "pane": "p02…", "running": true, "helper": false},
            {"name": "plan", "role": null, "pane": null, "running": false, "helper": false}]}
 ```
 
 `workflow` is `null` when the project has none. `enforced` says whether its lines are held to
-(a shape other than `free`, and at least one line). `panes`: the project's agent panes that are
+(a shape other than `free`, and at least one line). `counted` says whether its rounds and minutes
+are counted (held to, and at least one `review` line). `live` is below; `null` where the lines
+are not held to. `panes`: the project's agent panes that are
 running, by name, then the agent panes its file defines that are not started (`running: false`,
 `pane: null`). `helper` is true for a pane `delegate` started. A pane that runs no agent is not
 listed. `not_found` for a project this station does not have.
+
+#### `live`: the workflow as it is being used
+
+What the station has seen pass along the lines since the owner last set the workflow. It is read
+only, and reading it writes nothing. It counts messages from one agent of the project to another
+(the messages the lines are held to): nothing to or from the owner, so a line with `you` at an
+end has `at: null` always.
+
+| Field | |
+|---|---|
+| `since` | When the owner set the workflow as it is, in milliseconds: the counts are from then. `null` for one set before the station counted. |
+| `now` | The station's clock when it answered. Ages are worked out against it, not against the reader's clock. |
+| `has` | `{name, from, at}`: the agent a message last went to along a line, who sent it and when. `null` when nothing has passed. It is who was last handed work, not a claim that the agent is working. |
+| `lines` | One for each line of the record, in the record's order. |
+| `lines[].from`, `to`, `kind` | The line, as in the record. |
+| `lines[].at`, `by` | When a message last passed along it, and which end sent it. `null` when none has. |
+| `lines[].round` | `review` lines only, as are the next three. The rounds begun. It can pass `rounds`: the result of a task is delivered at a limit, and counted. |
+| `lines[].open_since` | When the round under way began: work was handed for review and its answer has not come. `null` between rounds. |
+| `lines[].stopped` | `null`, or why nothing more is handed on for review along the line: `rounds` (the rounds have their answers) or `minutes` (a round ran over; it stays so when the answer comes). |
+| `lines[].verdict` | `null`, or the answer that ended the last round: `{at, by, message, text}`. `text` is the first 240 characters of that message as the station stores it (`null` when it is no longer kept). **It is an agent's words: data, shown as text.** |
 
 ### `workflow.set {project, workflow}`
 
@@ -117,8 +164,11 @@ The record is checked, then written to the project's file by the road a layout i
 nobody knows, a name that is no name, a line from a pane to itself, more than 64 lines, or a
 check that is too long or more than one line; nothing is written then.
 
-`{changed: false, told: []}` when the file already has exactly this record: nothing is written
-and nobody is told. Otherwise `told` names the agents that were sent the note below.
+`{changed: false, told: []}` when the file already has exactly this record: nothing is written,
+nobody is told and no count is changed. Otherwise `told` names the agents that were sent the
+note below, and **every count of the project begins again** (`live.since` is now): the counts
+are of the workflow as the owner set it. This is the only way a count begins again or a number
+changes, and the call is the owner's alone.
 
 ## What agents are told
 
@@ -130,13 +180,19 @@ rounds and the minutes. For the record above, to `dev` (whose role is `builder`)
 > From the owner: how this project works from now on. You (dev, builder) hand work to codex for
 > review; codex answers with a verdict. plan hands work to you. A message to another agent of
 > this project is delivered only along these lines; you can always write to the owner (`you`).
-> You are the one pane that edits the code. At most 3 review rounds.
+> You are the one pane that edits the code. At most 3 review rounds, counted by the station: a
+> round is work handed for review and the answer to it. After that the station hands on no more
+> for review until the owner changes the workflow.
 
 - It is under 1,200 characters whatever the record holds: lines that do not fit are counted
   ("4 more lines of the workflow name you: ask the owner.").
 - A role is said only when it is a role's name. The check's text is never said; that there is
   one is ("The owner has recorded a check that work is meant to pass before it is handed on; ask
   the owner for it.").
+- The minutes, where they are counted: "At most 20 minutes a round: when the answer takes
+  longer the owner is told, and no further round begins until the owner changes the workflow."
+  Where the rounds and the minutes are not counted (no `review` line, or lines not held to),
+  only the numbers are said: "At most 3 review rounds. At most 20 minutes a round."
 - For a `free` workflow, or one with no line: "Any agent of this project may hand work to any
   other: no line is held to."
 - When the workflow is taken away: "From the owner: this project has no workflow from now on.
@@ -172,14 +228,62 @@ Never refused:
 
 With no workflow, a `free` one, or one with no line, nothing is refused.
 
+### The rounds and the minutes of a review line
+
+Where the lines are held to and the workflow has a `review` line (`counted`), the station counts
+along each such line, from the moment the owner set the workflow:
+
+- **A round begins** when the line's `from` sends its `to` a message and no round is under way.
+  What `from` sends before the answer is the same round.
+- **A round ends** with the next message from `to` to `from`. That message is taken as the
+  verdict. A message from `to` with no round under way ends nothing.
+- The station does not read what is written: a question from the reviewer ends a round like any
+  answer, and the reply to it begins the next.
+- **A round's minutes** run from the message that began it to its answer.
+
+**At a limit** (the rounds the record allows have their answers; or a round has waited longer
+than the record's minutes, which is looked for every three seconds) the line is stopped: a
+message from its `from` to its `to` is refused with `denied` and not stored.
+
+> the owner's workflow for demo allows 3 review rounds between dev and codex, and they are done:
+> the station hands nothing more to codex for review until the owner changes the workflow. The
+> owner has been told; say where the work stands (send to `you`).
+
+> review round 2 between dev and codex ran over the 20 minutes the owner's workflow for demo
+> allows: the station hands nothing more to codex for review until the owner changes the
+> workflow. The owner has been told; say where the work stands (send to `you`).
+
+The owner is told once for each line that comes to a limit, in a notice of the kind `needs_you`
+("demo: dev and codex have used their review rounds", "demo: a review round ran over its
+minutes").
+
+Delivered at a limit as before: the answer from `to` to `from` (a round that ran over gets its
+verdict, and the line stays stopped); everything in "Never refused" above; and every other
+line. The result of a task that goes from `from` to `to` is delivered and counted, so `round`
+can pass `rounds`.
+
+**Who changes it.** The owner's `workflow.set` with a record that differs from the one in the
+file: the numbers are the record's, and every count begins again. Nothing else does: there is
+no call that begins a count again, raises a number for one line or lets one more round through,
+and no agent, read-only caller or station has a call that sets anything of a workflow. The
+count is kept in the station's database (its key/value table, `workflow.live:<project>`), so a
+restart or an upgrade changes nothing of it.
+
 ## What is not enforced, and not built
 
 - The writer: any pane can still edit the code.
-- The rounds and the minutes: nothing counts them. (A recipe's own limits, `[review]` in the
-  project's file, are apart and unchanged.)
+- The rounds and the minutes where there is no `review` line, or the lines are not held to:
+  told, and not counted. (A recipe's own limits, `[review]` in the project's file, are apart
+  and unchanged.)
+- The record is a file of the repository: an agent that edits `.spandeck/project.toml` changes
+  a number, as it could add a line. The count is not in that file.
+- At a limit nothing but the next hand-over is refused: no agent is stopped or told at that
+  moment, and no task is failed. There is no way to let one more round through without
+  changing the record. (`DECISIONS.md` lists these as open.)
 - The check: never run.
-- Stages and verdicts: the station does not know where a piece of work stands or whether a
-  verdict is owed.
-- The deck's diagram; a command line; a call by which an agent reads the workflow.
+- Stages: the station knows a review line's round and whether its answer is owed, and nothing
+  more of where a piece of work stands. It does not know one piece of work from the next: a
+  count is a line's, since the workflow was saved.
+- A command line; a call by which an agent reads the workflow.
 - A line with `you` at an end is recorded and told, and changes nothing: the owner is never
   held to a line, and every agent can always write to the owner.

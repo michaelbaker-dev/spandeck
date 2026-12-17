@@ -3040,11 +3040,11 @@ The owner: "I want to add these after also, I should be able to set a role and w
 - **Enforced: the lines, and only the lines.** Where a project's workflow is not `free` and has at least one line, an agent's `send` or `reply` to another agent of the same project is delivered only where a line allows that direction (`hand` one way; `both` and `review` both ways). Refused, the agent is told what it may do: "the owner's workflow for demo has no line from dev to plan: you may hand work to codex. Ask the owner (send to `you`) if this is wrong."
 - **Never refused:** what the owner sends; an agent writing to `you`; a pane that runs no agent; panes of other projects and other stations (links and routes decide those); the result of a task given (`task_result`, and a `reply` to a task's own message by the pane it was sent to); a helper started by `delegate` and the pane that started it. `delegate` starts a new pane and writes to none, so there is nothing of it to refuse.
 - **A workflow with no line holds nobody.** It would otherwise shut every agent of the project off from every other the moment a shape was picked and before a line was drawn.
-- **Only recorded and told, not enforced:** the writer (any pane can still edit the code), the rounds and the minutes (nothing counts them). **Recorded and not told:** the check's text; agents are told only that there is one. It is never run.
+- **Only recorded and told, not enforced:** the writer (any pane can still edit the code). The rounds and the minutes were so too until the same day: they are counted along a review line now (see "A project's workflow: the station keeps the rounds and the minutes"). **Recorded and not told:** the check's text; agents are told only that there is one. It is never run.
 - **Each running agent is told once, after a change**, in a note from the owner of under 1,200 characters: the lines that name it, whether the lines are held to, the writer and the limits. A set that changes nothing tells nobody. A pane started later is not told; it learns of a line it has not got when a message is refused.
 - **Setting it is the owner's alone** (`workflow.set`, rule 7): an agent that could set it could undo it. Reading it (`workflow.get`) is the owner's and the read-only caller's. An agent has no call about it.
 - **A project's file is now written beside itself and moved into place**, for every change to it (a layout too): it was written in place, and a station stopped meanwhile could leave half a file.
-- **Not built:** the deck's diagram; stages and verdicts tracked by the station (it does not know where a piece of work stands, or that a verdict is owed); the limits enforced (rounds, minutes, the one writer, the check run before work is handed on); the workflow told to a pane started after it was set; a command line; a call by which an agent reads it.
+- **Not built:** stages tracked by the station (it knows a review line's round and whether its answer is owed, since the same day, and nothing more of where a piece of work stands); the one writer held to; the check run before work is handed on; the workflow told to a pane started after it was set; a command line; a call by which an agent reads it. (Built since, the same day: the deck's diagram, and the rounds and the minutes: the sections below.)
 
 Guarantee: where a project has a workflow that is not `free` and has a line, no agent's message reaches another agent of that project on this station except along a line, as the result of a task it was given, or between a helper and the pane that started it; and no agent can set or remove a workflow.
 
@@ -3058,8 +3058,147 @@ The owner: "in a watch window, should we show the agents workflow designer, like
 - **A line is made by dragging from a box to another, or by pressing one and then the other**, so that it can be done without a mouse and by keyboard. Its kind (one-way, two-way, review) is changed in the list under the picture, where every line is a row; on a phone the list is the whole of it.
 - **Four shapes to start from**, which draw their lines from the agents there are and their roles; they are then the owner's to change.
 - **A role is given in the diagram as on a pane**: the same chip and the same call.
-- **The dialog says what is held to and what is not**: the lines are; the writer, rounds, minutes and check are told to the agents and kept.
-- **Not built yet**: the stage a project is at, whose turn it is and the last verdict, shown as a strip (the station does not track them); the limits held to by the station; the lines in use lit as they are used; a project's workflow read from a station other than the deck's own being refreshed when it changes there.
+- **The dialog says what is held to and what is not**: the lines are, and along a review line the rounds and the minutes (since the same day); the writer and the check are told to the agents and kept.
+- **Not built yet**: the stage a project is at; a project's workflow read from a station other than the deck's own being told to the deck when it changes there (it is asked again every five seconds while shown). Built since, the same day: whose turn it is, the round and the last verdict as a strip, the line in use lit, and the rounds and the minutes held to (the two sections below).
+
+### A project's workflow: the station keeps the rounds and the minutes (17 Dec 2026, from the review of 0.4.39)
+
+The review's F-05 and F-06 (`ENHANCEMENTS.md`), agreed in part: "the station counts review
+rounds and minutes and stops at the limit". Before this the two numbers were words told to
+the agents. Only these two are kept. Not built, and not agreed: a loop guessed from what
+agents print, budgets of tokens, money.
+
+- **Where.** Along a `review` line of a workflow whose lines are held to. A `free`
+  workflow, one with no line, and one with no review line have their rounds and minutes told
+  to the agents as before, and nothing counts them (`counted` in `workflow.get` says which).
+- **What a round is.** The station does not read what agents write, so it cannot tell a
+  verdict from a question. A round begins when the line's `from` (whose work is reviewed)
+  sends its `to` a message and no round is under way. What `from` sends before the answer is
+  the same round. The round ends with the next message from `to` to `from`, and that message
+  is taken as the verdict. A message from `to` with no round under way ends nothing. So a
+  reviewer's question ends a round and the answer to it begins the next; the agents are told
+  how a round is counted (below), and it is left so rather than guessed at.
+- **The minutes are a round's**: from the message that began it to its answer. What the
+  builder takes between an answer and the next hand-over is in no round and is not timed.
+- **At a limit the line takes no more work for review.** When the rounds the workflow allows
+  have their answers, or as soon as a round has waited longer than its minutes, a message
+  from the line's `from` to its `to` is refused (`denied`) and not stored: "the owner's
+  workflow for demo allows 3 review rounds between dev and codex, and they are done: the
+  station hands nothing more to codex for review until the owner changes the workflow. The
+  owner has been told; say where the work stands (send to `you`)." It is the refusal the
+  lines had, for one more reason. Nothing is stopped, paused or ended, and no task is
+  touched.
+- **Still delivered at a limit:** the answer (a round that ran over gets its verdict, late,
+  and the line stays stopped); all that the lines never refused (what the owner sends, a
+  message to `you`, the result of a task, a helper and the pane that started it); and the
+  project's other lines. The result of a task that goes from `from` to `to` is delivered and
+  counted as a hand-over, so a count can pass its number.
+- **The owner is told once** for each line that comes to a limit, in a notice (`needs_you`,
+  as the review loop's "stopped and needs you"): when the last round is answered, or when a
+  round runs over. That is looked for every three seconds, so no message need pass.
+- **The agents are told how it is counted**, in the note a set workflow sends: "At most 3
+  review rounds, counted by the station: a round is work handed for review and the answer to
+  it. After that the station hands on no more for review until the owner changes the
+  workflow." They are not told at the moment a line stops: the one that hands on more is
+  told by the refusal.
+- **Who changes it: the owner, by `workflow.set`, and nobody else.** The numbers are the
+  record's. The count is of the record as the owner set it: a `workflow.set` that changes
+  the record begins every count of the project again, and each agent is told what holds
+  "from now on", as before. One that changes nothing changes no count (the rule above: a set
+  that changes nothing tells nobody). There is no call, for anyone, that begins a count
+  again, raises a number for one line or lets one more round through. No agent and no
+  station has a `workflow.` call (the test of the lists).
+- **Kept in the station's database** (`workflow.live:<project>` in its key/value table: no
+  migration), by the line's two names, so a station that is restarted or upgraded hands out
+  no new rounds.
+- **Not guarded, as the lines are not:** the record is a file of the repository, and an
+  agent that edits `.spandeck/project.toml` changes a number as it could add a line. The
+  count is not in that file, and only the owner's call begins it again.
+- **In the ship's log:** `workflow.round` (`{from, to, round, what}`: `began` or
+  `answered`), `workflow.limit` (`{from, to, limit, round}`: `rounds` or `minutes`), and
+  `workflow.refused` with `limit` where a limit refused. Never what was said.
+- **Open, and the owner's to decide.** Each is built the smaller way, and none was guessed
+  further:
+  1. *Letting work go on without changing the record.* There is no "one more round" and no
+     "begin again": the owner saves a change (and raising 3 rounds to 5 gives five new ones,
+     not two more). Whether there should be such a button or call, and whose.
+  2. *After a round that ran over and was then answered*, the line stays stopped until the
+     owner saves a change, as the review loop stops for good at its minutes. Whether it
+     should go on instead.
+  3. *What else happens at a limit.* Nothing: no note to the agents at that moment, no turn
+     stopped, no task failed or held.
+  4. *A reviewer's question ends a round.* Counting by a message's kind would be one way to
+     change that.
+  5. *What is timed*: the wait for an answer. Not the builder's time, not the whole piece
+     of work.
+  6. *A piece of work.* The station knows none: a count is a line's, since the workflow was
+     saved, and a second piece of work on the same line goes on from the first one's count.
+
+Guarantee: where a project's workflow is held to, has a review line and names a number of
+review rounds or of minutes, no agent's message hands more work on for review along that
+line on this station once that many rounds have their answers, or once a round has waited
+longer than those minutes, except as the result of a task it was given, until the owner
+changes the workflow; and no agent can change a number or begin a count again by any call.
+
+Tests: `core/src/workflow.rs` (the count: what begins and ends a round, when a line is at a
+limit, the words of the refusal and the notice); `workflow.rs` in `crates/cli/tests`: the
+rounds on a station with stand-in agents (counted, the last answered, the next refused and
+not stored, the owner told once, what is still delivered, an agent's `workflow.set` denied,
+the same record changing nothing, a changed one beginning again); and, merge tier, the
+minutes (a station ended and started again with its clock two minutes on: the count is the
+one it had, the round is over, the owner is told once, the answer is delivered late and the
+line stays stopped). Each rule was taken out once and its test failed: the refusal; the
+minutes; the count begun again by a change; the count kept in memory only.
+
+Not verified: with real agents (what Claude Code or Codex does when a hand-over is refused
+at a limit, and whether they keep to rounds they are told are counted); a real minute
+waited out (the clock is moved); a second machine; Windows (the test that restarts a
+station is Unix's).
+
+### A project's workflow: shown as it is used (17 Dec 2026, from the review of 0.4.39)
+
+The review's F-01, agreed, and in the diagram's design as not built: "the stage a project is
+at, whose turn it is and the last verdict, shown as a strip", and "the lines in use lit as
+they are used".
+
+- **The station says it** in `workflow.get` (`live`, where the lines are held to): for each
+  line of the record, when a message last passed along it and from which end; for a review
+  line its round, since when it waits for its answer, whether it is at a limit, and the last
+  verdict (when, whose, and the first 240 characters of the stored message); and who was
+  last handed work along a line. Reading it writes nothing.
+- **What is seen is what the station holds agents to**: a message from one agent of the
+  project to another, along a line. What goes to and from the owner is not: a line with
+  `you` at an end is never lit.
+- **"Has the work" means the agent a message last went to along a line.** It is not a claim
+  that the agent is working; the pane's own state says that.
+- **A strip of words**, over the diagram and over Watch under the Workflow button: who has
+  the work and from whom, how long ago; each review line's round ("Round 2 of 3"), who is to
+  answer and for how many of its minutes; a line at its limit, and that a saved change
+  begins it again; the last verdict. The Workflow button says in its few words who has the
+  work, or that a line is stopped.
+- **On the drawing**: the line last used is green, and pulses for ten seconds after it is
+  used (not where the device asks for less motion: it is drawn thicker instead); the box
+  that has the work is marked; a line at its limit is red and dashed. In the list under the
+  picture, which is all of it on a phone, the line's row says its round, "waits for its
+  answer", "stopped at its limit" and "last used".
+- **Read only.** Nothing in the strip is pressed or typed in, and it changes nothing.
+- **An agent's words are text** (rule 6): a name and a verdict are put in as text. The test
+  sends a verdict that is an image tag with a script.
+- **Kept up to date by itself**: the station's event `workflow.passed` (to the owner's
+  decks) for a project on the deck's own station; and asked again every five seconds while
+  its Workflow button or its diagram is on the page (twenty where no line is held to), which
+  is what a project on another station gets. A diagram that is open is not drawn anew for it: only the strip and the marks
+  change, so a box being typed in keeps its keys.
+- **Not built:** a message drawn moving along its line; stalled hand-overs and waiting
+  requests on the strip; the stage of a piece of work; the rounds that are over, as a list;
+  a strip on a layout (its Workflow button says it in a few words); lines to and from the
+  owner.
+
+Tests: `workflow.rs` in `crates/cli/tests`, merge tier, in a real browser: the strip over
+Watch and over the diagram as stand-in agents write to each other, the lit line, the marked
+box, the rows, a line at its limit, a verdict of HTML shown as its letters, typing into the
+diagram while it is brought up to date, the dialog's sentence, a phone's width; with
+pictures. Not verified: a real phone; a project on another station; real agents.
 
 ## A pane's Chat header in a narrow pane (17 Dec 2026, the owner's report from a folding phone)
 
@@ -3263,11 +3402,11 @@ a keyboard stood in for by a shorter view; no device was measured).
 
 ### Not done from the review, and why
 
-- Agreed and not yet merged: a workflow shown live, and rounds and minutes kept by the
-  station rather than told to agents (built in a side branch on 17 Dec 2026 and held:
-  how a count starts again and how a limit is lifted are the owner's to say). Not built:
-  dialog close buttons and the side insets (needs a real phone). (Files, Watch and the
-  pane typed in are the section before this; a scrubbed diagnostic export is the next.)
+- Agreed and not yet built: dialog close buttons and the side insets (needs a real
+  phone). (Files, Watch and the pane typed in are the section before this; a scrubbed
+  diagnostic export is the next. A workflow shown as it is used, and its rounds and
+  minutes kept by the station rather than told to agents, are built too, the same day:
+  the two sections of "A project's workflow" on them, and what they leave open.)
 - Held for the owner: the one-line header and composer at rest; the terminal's command
   box; and the rows marked `needs owner` or `declined` in `ENHANCEMENTS.md`.
 

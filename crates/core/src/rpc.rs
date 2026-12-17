@@ -235,8 +235,10 @@ const READ_METHODS: &[&str] = &[
     // list: a pane's view, which an agent reads, has none of it.
     "pane.glance",
     // A project's workflow as its file has it, with its agents' names and
-    // roles (workflow.rs). Not on the agents' list: an agent is told what
-    // holds for it, in a note.
+    // roles, and as it is being used: the rounds counted, who was last
+    // handed work, the last verdict's first words (workflow.rs; the
+    // messages themselves are on this list too, `msg.recent`). Not on the
+    // agents' list: an agent is told what holds for it, in a note.
     "workflow.get",
 ];
 
@@ -606,8 +608,11 @@ mod roles_calls {
 
 /// A project's workflow (17 Dec 2026, the owner's request: "I should be
 /// able to set a role and workflow on how they should communicate"). It
-/// says which agent may write to which, so setting it is the owner's alone
-/// (rule 7): an agent that could set it could undo it. Reading it is for
+/// says which agent may write to which, and how many review rounds and
+/// minutes the station allows along a review line, so setting it is the
+/// owner's alone (rule 7): an agent that could set it could undo it, or
+/// raise its own limit. The count of rounds begins again only inside
+/// `workflow.set`; there is no other call about it. Reading it is for
 /// the owner and a read-only caller; an agent is told what holds for it and
 /// has no call about it by this name, and a station acting for itself has
 /// none.

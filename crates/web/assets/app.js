@@ -22,7 +22,7 @@ import { lookEditor } from './lookedit.js';
 import { phoneLook } from './phonelook.js';
 import { toolsPanel } from './tools.js';
 import { rolesPanel, rolePick, rolesKnown } from './roles.js';
-import { workflowButton, workflowChanged } from './workflow.js';
+import { workflowButton, workflowChanged, workflowPassed, workflowStrip } from './workflow.js';
 import { initFiles, openFiles, filesSync, filesBusy, downloadFile } from './files.js';
 import { initViews, isView, viewKind, cleanView, viewLabel, viewName, viewState, viewCell, viewIcon, viewsBeforeRender, viewsAfterRender, addPaneDialog, dotKeyDialog } from './viewpanes.js';
 import { perfPage, gather, anyTrouble, keyInfo, keySteps, signInWords, lanOf, TS_MACHINES, clockWords, refreshTook, refreshAsked, refreshCorrected } from './perf.js';
@@ -576,6 +576,9 @@ function panePatched(id, change) {
 }
 api.onEvent((ev) => {
   if (ev.kind === 'project.updated') workflowChanged(ev.station || api.station, ev.project);
+  // A message passed along a line of a project's workflow: its strip and
+  // its diagram are brought up to date, and nothing else is asked.
+  if (ev.kind === 'workflow.passed') { workflowPassed(workflowCtx, api.station, ev.project); return; }
   // This station's panes. A pane on another station hears of its resizes on
   // its own channel, through the gateway (term.js, onResized).
   if (ev.kind === 'pane.resized') {
@@ -3893,7 +3896,7 @@ function watchView(st, project, opts = {}) {
       tabOf('agents', 'Agents', h('span', { class: 'muted' }, agents.length), calls ? h('span', { class: 'watch-tab-calls' }, calls === 1 ? '1 needs you' : `${calls} need you`) : null),
       tabOf('talk', 'Conversation')),
     h('div', { class: 'watch-side' },
-      (b => (b ? h('div', { class: 'watch-workflow' }, b) : null))(workflowButton(workflowCtx, st, project, 'name')),
+      (b => (b ? h('div', { class: 'watch-workflow' }, b, workflowStrip(workflowCtx, st, project)) : null))(workflowButton(workflowCtx, st, project, 'name')),
       h('div', { class: 'watch-strip', role: 'list', 'aria-label': `Agents in ${project}` }, agents.length ? agents.map(row) : h('p', { class: 'muted watch-none' }, `No agent is running in ${where}.`)),
       agents.length ? h('div', { class: 'watch-open' }, agents.map(p => h('a', { class: 'btn', href: paneUrl(st, p.id), ...opens(p) }, 'Open ' + p.name))) : null),
     h('div', { class: 'watch-talk' },
