@@ -85,6 +85,9 @@ export function workflowPanel(ctx, st, project) {
     const says = (l) => `${l.from} ${KINDS.find(k => k[0] === l.kind)[2]} ${l.to}`;
 
     const svg = (tag, attrs) => { const el = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v); return el; };
+    // A running agent is the station's word (workflow.get), not this page's
+    // list of panes: a pane started a moment ago is in the first before
+    // the second, and its role could not be pressed.
     const picture = () => {
       const all = boxes(), { W, H } = size();
       const art = svg('svg', { class: 'workflow-lines', width: W, height: H, viewBox: `0 0 ${W} ${H}`, 'aria-hidden': 'true' });
@@ -107,7 +110,7 @@ export function workflowPanel(ctx, st, project) {
       const stage = h('div', { class: 'workflow-stage', style: { width: W + 'px', height: H + 'px' } }, art);
       const point = (e) => { const r = stage.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
       for (const n of all) {
-        const p = at(n), pane = panes.find(x => x.name === n), live = pane?.running && pane.pane ? ctx.findPane(st, pane.pane) : null;
+        const p = at(n), pane = panes.find(x => x.name === n), live = pane?.running && pane.pane ? { ...(ctx.findPane(st, pane.pane) || { agent: 'agent' }), id: pane.pane, name: pane.name, role: pane.role || undefined } : null;
         const box = h('div', { class: 'workflow-box' + (n === 'you' ? ' you' : '') + (armed === n ? ' armed' : '') + (w.writer === n ? ' writer' : ''), dataset: { box: n }, style: { left: p.x + 'px', top: p.y + 'px', width: BOX.w + 'px', height: BOX.h + 'px' }, tabIndex: 0, role: 'button',
           'aria-label': n === 'you' ? 'You, the owner. Press, then press an agent, to connect them' : `${n}${pane?.role ? ', ' + pane.role : ''}. Press, then press another box, to connect them`,
           onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (armed && armed !== n) join(armed, n); else { armed = armed === n ? null : n; draw(); } } } },
