@@ -551,14 +551,12 @@ impl Daemon {
                 text.push_str(&format!("\nBranch to integrate: {b}"));
             }
             let _ = self
-                .msg_send(
+                .msg_send_result(
                     caller,
                     requester,
-                    "result",
                     &text,
                     json!([{"file": file.display().to_string()}]),
-                    Some(task_id.clone()),
-                    Some(task_id.clone()),
+                    &task_id,
                 )
                 .await;
         }

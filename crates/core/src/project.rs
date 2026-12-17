@@ -332,6 +332,10 @@ pub struct ProjectFile {
     pub vault: VaultSettings,
     #[serde(default, rename = "layout", skip_serializing_if = "Vec::is_empty")]
     pub layouts: Vec<Layout>,
+    /// Who hands work to whom, and a few limits (workflow.rs). A file
+    /// without one behaves as before there was one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<crate::workflow::Workflow>,
 }
 
 impl ProjectFile {
@@ -347,7 +351,11 @@ impl ProjectFile {
         let sd = dir.join(".spandeck");
         std::fs::create_dir_all(&sd)?;
         let text = toml::to_string_pretty(self).map_err(|e| invalid(e.to_string()))?;
-        std::fs::write(sd.join("project.toml"), text)?;
+        // Written beside it and moved into place: the file is whole at
+        // every moment, whatever stops this station meanwhile.
+        let tmp = sd.join("project.toml.tmp");
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(&tmp, sd.join("project.toml"))?;
         Ok(())
     }
 
@@ -522,6 +530,7 @@ impl Daemon {
                     recall: Default::default(),
                     vault: Default::default(),
                     layouts: vec![],
+                    workflow: None,
                 };
                 file.save(&dir)?;
                 file

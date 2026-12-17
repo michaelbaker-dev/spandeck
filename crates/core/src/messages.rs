@@ -18,6 +18,21 @@ fn not_linked_text(own: &str, other: &str) -> String {
     format!("project {other} is not linked with {own}; only the owner can link two projects")
 }
 
+/// Why a message is being sent, where that changes what is asked of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Road {
+    /// A `send`, or a `reply` like any other.
+    Plain,
+    /// It answers a message the owner sent from the station it goes to, so
+    /// the route there is the owner's own doing and is not asked for again.
+    AnswersOwner,
+    /// It completes a task the sender was given: the result of
+    /// `task_result`, or a `reply` to the task's own message. Whoever gave
+    /// the work is owed its result, whatever a project's workflow says of
+    /// the way back (workflow.rs).
+    Completes,
+}
+
 fn not_linked(own: &str, other: &str) -> Error {
     Error::Denied(not_linked_text(own, other))
 }
@@ -270,13 +285,44 @@ impl Daemon {
         task: Option<String>,
         mark: Option<&SendMark>,
     ) -> Result<Value> {
-        self.msg_send_inner(caller, to, kind, body, refs, thread, task, mark, false)
-            .await
+        self.msg_send_inner(
+            caller,
+            to,
+            kind,
+            body,
+            refs,
+            thread,
+            task,
+            mark,
+            Road::Plain,
+        )
+        .await
     }
 
-    /// `answers_owner`: the message answers one the owner sent from the
-    /// station it goes to, so the route there is the owner's own doing
-    /// and is not asked for again.
+    /// The result of a task, sent to whoever asked for it (`task_result`).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn msg_send_result(
+        &self,
+        caller: &Caller,
+        to: &str,
+        body: &str,
+        refs: Value,
+        task: &str,
+    ) -> Result<Value> {
+        self.msg_send_inner(
+            caller,
+            to,
+            "result",
+            body,
+            refs,
+            Some(task.to_string()),
+            Some(task.to_string()),
+            None,
+            Road::Completes,
+        )
+        .await
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn msg_send_inner(
         &self,
@@ -288,7 +334,7 @@ impl Daemon {
         thread: Option<String>,
         task: Option<String>,
         mark: Option<&SendMark>,
-        answers_owner: bool,
+        road: Road,
     ) -> Result<Value> {
         // A station named by a name it had before is that station.
         let to = &self.address_now(to);
@@ -326,7 +372,7 @@ impl Daemon {
                 } else {
                     "you".to_string()
                 }
-            } else if agent && !answers_owner {
+            } else if agent && road != Road::AnswersOwner {
                 // An agent's first route to another station needs one approval.
                 self.ensure_route(caller, project.as_deref().unwrap_or("-"), &sender, dest)
                     .await?
@@ -360,6 +406,11 @@ impl Daemon {
                 if own != theirs && !self.linked(own, theirs, &self.station) {
                     return Err(not_linked(own, theirs));
                 }
+            }
+            // And, within its own project, the panes the owner's workflow
+            // gives it a line to (the owner's request, 17 Dec 2026).
+            if let (true, Some(from), false) = (agent, &caller.pane, road == Road::Completes) {
+                self.workflow_permits(from, &target)?;
             }
             // Mail is kept by name, and every project may have a pane of
             // this name: what was written as a bare name is stored as the
@@ -508,11 +559,24 @@ impl Daemon {
             "note"
         });
         self.mail().ack(id, now_ms());
+        // A task's own message, answered by the pane it was given to.
+        let completes = orig.kind == "task"
+            && caller.pane.as_ref().is_some_and(|p| {
+                self.pane_names(p)
+                    .iter()
+                    .any(|n| n == split_address(&orig.recipient).0)
+            });
         // What happened (7 Dec 2026): the owner wrote to a pane from
         // another station, and the pane's reply waited, saying nothing,
         // for the owner to allow a route to that station. The owner
         // opened that route by writing: the answer goes back unasked.
-        let answers_owner = matches!(split_address(&orig.sender), ("you", Some(_)));
+        let road = if matches!(split_address(&orig.sender), ("you", Some(_))) {
+            Road::AnswersOwner
+        } else if completes {
+            Road::Completes
+        } else {
+            Road::Plain
+        };
         self.msg_send_inner(
             caller,
             &orig.sender,
@@ -524,7 +588,7 @@ impl Daemon {
             Some(orig.thread.clone()),
             orig.task.clone(),
             mark,
-            answers_owner,
+            road,
         )
         .await
     }

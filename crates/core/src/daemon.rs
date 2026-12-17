@@ -3435,6 +3435,9 @@ impl Daemon {
         caps.push(crate::foldertrust::CAP);
         // A running pane can be given a role (`roles.give`).
         caps.push("role_give");
+        // A project's workflow: the `workflow.` calls, and its lines held
+        // to (workflow.rs).
+        caps.push(crate::workflow::CAP);
         // An update or install of an agent program is a job this station
         // keeps (`agents.status` rows carry `job` and `latest`), and
         // `agents.check` asks whether each is the newest.

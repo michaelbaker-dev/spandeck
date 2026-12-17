@@ -234,6 +234,10 @@ const READ_METHODS: &[&str] = &[
     // branch, its programs' processor and memory. Not on the agents'
     // list: a pane's view, which an agent reads, has none of it.
     "pane.glance",
+    // A project's workflow as its file has it, with its agents' names and
+    // roles (workflow.rs). Not on the agents' list: an agent is told what
+    // holds for it, in a note.
+    "workflow.get",
 ];
 
 /// Changes that are only worth making if they are stored: refused while
@@ -264,6 +268,8 @@ const NEEDS_DATABASE: &[&str] = &[
     "note.add",
     "roles.send",
     "roles.give",
+    // Each agent is told of the change in a note, which is stored.
+    "workflow.set",
 ];
 
 /// The owner's calls that change nothing but are not on the read-only list
@@ -590,6 +596,43 @@ mod roles_calls {
         ] {
             assert!(!reads(method), "{method}");
         }
+    }
+}
+
+/// A project's workflow (17 Dec 2026, the owner's request: "I should be
+/// able to set a role and workflow on how they should communicate"). It
+/// says which agent may write to which, so setting it is the owner's alone
+/// (rule 7): an agent that could set it could undo it. Reading it is for
+/// the owner and a read-only caller; an agent is told what holds for it and
+/// has no call about it by this name, and a station acting for itself has
+/// none.
+#[cfg(test)]
+mod workflow_calls {
+    use super::*;
+
+    #[test]
+    fn only_the_owner_sets_a_workflow_and_no_agent_reads_it() {
+        for who in [Authority::Agent, Authority::ReadOnly, Authority::Peer] {
+            assert!(!allowed(who, "workflow.set"), "{who:?}");
+        }
+        assert!(allowed(Authority::Owner, "workflow.set"));
+        assert!(allowed(Authority::Owner, "workflow.get"));
+        assert!(allowed(Authority::ReadOnly, "workflow.get"));
+        assert!(!allowed(Authority::Agent, "workflow.get"));
+        assert!(!allowed(Authority::Peer, "workflow.get"));
+        for list in [AGENT_METHODS, PEER_METHODS] {
+            assert!(!list.iter().any(|m| m.starts_with("workflow")));
+        }
+        // Reading it changes nothing; setting it is done once by its id,
+        // so that a second try does not tell the agents a second time.
+        let none = json!({});
+        assert!(reads("workflow.get") && repeatable("workflow.get", &none));
+        assert!(!reads("workflow.set"));
+        assert_eq!(
+            class("workflow.set", &none),
+            Class::Once(crate::rids::Mark::Before)
+        );
+        assert!(NEEDS_DATABASE.contains(&"workflow.set"));
     }
 }
 
@@ -921,6 +964,9 @@ const DONE_ONCE: &[&str] = &[
     "project.unlink",
     "project.layout.save",
     "project.layout.remove",
+    // It answers with the record and the names of the panes told: a second
+    // try must not tell them a second time.
+    "workflow.set",
     "deck.layout.save",
     "deck.layout.remove",
     "deck.pin",
@@ -2907,6 +2953,21 @@ impl Daemon {
             // The owner gives a running pane a role, or takes it away.
             "roles.give" => {
                 self.role_give(s(&params, "pane")?, opt(&params, "role").unwrap_or(""), by)
+                    .await?
+            }
+            // ------------------------------------------------------- workflow
+            // A project's workflow (workflow.rs). Setting it is the owner's
+            // alone, on no other list; reading it is on the read-only list
+            // and not on an agent's.
+            "workflow.get" => self.workflow_get(s(&params, "project")?)?,
+            "workflow.set" => {
+                // `null` takes it away. Saying nothing of it is not that.
+                let workflow: Option<crate::workflow::Workflow> = match params.get("workflow") {
+                    None => return Err(invalid("missing parameter: workflow")),
+                    Some(Value::Null) => None,
+                    Some(w) => Some(p(w)?),
+                };
+                self.workflow_set(s(&params, "project")?, workflow, by)
                     .await?
             }
             "roles.push" => {
