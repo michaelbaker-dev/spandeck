@@ -3396,9 +3396,10 @@ a phone on its side nothing could be reached: the pane's bar took 148 of 175px.
 
 - The page says how much room is in sight in two words: `tight` under 440px (a keyboard
   up, or a phone on its side) and `cramped` under 260px (both).
-- **Tight:** a conversation's bar is one row: back, state, name, the next pane that needs
-  you, the menu. Role, station, folder, chips, context ring and the Chat/Terminal switch
-  come back with the room; all of them are in the menu or the pane's page meanwhile.
+- **Tight:** a conversation's bar is one row: back, state, name, the Chat/Terminal switch,
+  the next pane that needs you, the menu. The switch steps aside only while the keyboard
+  is up (a phone on its side would have had no way to the terminal). Role, station,
+  folder, chips and the context ring come back with the room.
   Where the pane is 520px wide, the message box and its buttons are one row.
 - **Cramped, with a keyboard up:** the bar steps aside altogether, as a terminal's does.
 - **The message box** is as tall as what is written up to 240px and three tenths of the
@@ -3471,6 +3472,28 @@ a keyboard stood in for by a shorter view; no device was measured).
   narrow can be made wide, and a finger cannot do that.
 - **Not decided here (the owner's):** whether a computer's layout should go one at a
   time too; and where the mark for a short Watch lies.
+
+### Faults the tests found on the way to 0.4.40
+
+- **A phone's terminal and a full-screen program (a fault of 0.4.39).** The rule for a
+  narrow Chat header was written as "every bar that is not the phone's conversation". A
+  phone's pane shown as its terminal has such a bar and is not marked as a conversation,
+  so its bar wrapped; with that, a finger's drag over a full-screen program no longer
+  reached it in the test browser. The rule is now for a conversation that is a pane among
+  others. Found by bisecting the deck's files with `phonescroll.rs`; why a wrapped bar
+  has that effect was not established. A rule about one kind of bar names that kind, not
+  everything that is not another.
+- **A double tap on a picture.** "No first tap yet" was kept as time 0 and compared with
+  the clock, so a tap in a page's first 400 ms was taken for a second one. Asked only
+  when there was a first tap.
+- **Two rows of activity in one millisecond** were listed with the older edit first. An
+  edit's row that moves in time is put after every other row not later than now.
+- **A phone's sheet is the whole screen.** The rule that keeps a dialog inside the side
+  insets is for a dialog in the middle, not a sheet (it made a sheet 374px on a 390px
+  phone).
+- **An approval's card** keeps what is asked to a fifth of the room in sight and never
+  cuts its own answer row. (Still open: in a pane about 190px tall the answer row is
+  below the edge of the cards and is reached by scrolling them, or from Approvals.)
 
 ### Not done from the review, and why
 

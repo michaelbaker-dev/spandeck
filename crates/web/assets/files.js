@@ -133,7 +133,10 @@ export function zoomBox(img) {
     if (pts.size === 1) { const [p] = [...pts.values()]; from = { px: p.x, py: p.y, x, y, at: 0, still: false }; return; }
     if (e.type !== 'pointerup' || !was || !was.still || performance.now() - was.at > 350) return;
     // A second tap soon after the first: larger about that point, or back.
-    if (performance.now() - tapAt < 400) { tapAt = 0; const [cx, cy] = middle(e.clientX, e.clientY); if (s > 1) about(1, 0, 0); else about(2.5, cx, cy); } else tapAt = performance.now();
+    // (`tapAt` is 0 when there was no first tap. Compared with the clock
+    // alone, any tap in a page's first 400 ms counted as a second one: a
+    // test that got that far that fast failed about half its runs.)
+    if (tapAt && performance.now() - tapAt < 400) { tapAt = 0; const [cx, cy] = middle(e.clientX, e.clientY); if (s > 1) about(1, 0, 0); else about(2.5, cx, cy); } else tapAt = performance.now();
   };
   area.addEventListener('pointerup', up);
   area.addEventListener('pointercancel', up);

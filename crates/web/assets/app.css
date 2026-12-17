@@ -1725,8 +1725,14 @@ img.web-img:not([src]) { display: none; }
    phone): the name, role and folder keep a line of their own, and the
    Chat/Terminal switch and the buttons go under them. They were squeezed
    to a few letters, the role under the switch. */
-:not(.phone-chat) > .chat-bar { flex-wrap: wrap; row-gap: 4px; }
-:not(.phone-chat) > .chat-bar > .chat-title { flex: 1 1 11em; }
+/* (Only a conversation that is a pane among others. Written at first as
+   "every bar that is not the phone's conversation", it also took the bar
+   of a phone's pane shown as its terminal, which is not marked as a
+   conversation: that bar wrapped, and a finger's drag over a full-screen
+   program there no longer reached it. Released so in 0.4.39; found by
+   phonescroll's test, 17 Dec 2026.) */
+.chat-pane > .chat-bar { flex-wrap: wrap; row-gap: 4px; }
+.chat-pane > .chat-bar > .chat-title { flex: 1 1 11em; }
 .chat-title > .role-chip { align-self: flex-start; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: none; }
 /* A layout's head slides where its buttons are wider than the pane. */
 .lay-head { overflow-x: auto; scrollbar-width: none; } .lay-head::-webkit-scrollbar { display: none; } .lay-head > * { flex-shrink: 0; } .lay-head > .grow { flex-shrink: 1; }
@@ -1747,7 +1753,11 @@ path.wf-line, path.wf-hit { fill: none; }
    - the message box and its buttons are one row where the pane is wide
      enough for both. */
 #app.tight .chat-bar { flex-wrap: nowrap; row-gap: 0; }
-#app.tight .chat-bar > :not(.chat-back):not(.dot):not(.chat-title):not(.chat-next):not(.chat-more) { display: none; }
+#app.tight .chat-bar > :not(.chat-back):not(.dot):not(.chat-title):not(.chat-switch):not(.chat-next):not(.chat-more) { display: none; }
+/* (The Chat/Terminal switch stays while nothing is being typed: a phone on
+   its side had no other way to the terminal. It steps aside for the
+   keyboard only.) */
+#app.tight.kbd .chat-bar > .chat-switch { display: none; }
 #app.tight .chat-bar > .chat-title { flex: 1 1 0; min-width: 0; }
 #app.tight .chat-bar > .chat-title > :not(b) { display: none; }
 #app.tight .chat-bar > .chat-title > b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1768,8 +1778,13 @@ path.wf-line, path.wf-hit { fill: none; }
    reason is typed with little room, the message box waits out of sight
    (what was written in it is kept). Only 9px of the reason were in sight,
    and neither button. */
-.chat-cards > .approval.chat-card { flex: 0 1 auto; min-height: 0; overflow: hidden; }
-.approval.chat-card > .approval-what { flex: 0 1 auto; min-height: 2.6em; overflow: auto; overscroll-behavior: contain; }
+/* (What is asked is kept to a share of the room in sight, a fifth of it
+   or two lines, and scrolls; the card is then as tall as it needs and
+   never cuts its own answer row. A first form let the whole card shrink
+   and cut what ran over: in a pane 190px tall that hid Allow and Deny
+   altogether, where the cards above the message box had scrolled to them
+   before. Seen in the layout's own picture, 17 Dec 2026.) */
+.approval.chat-card > .approval-what { max-height: max(2.6em, calc(var(--vv-height, 100dvh) * 0.22)); overflow: auto; overscroll-behavior: contain; }
 .approval.chat-card > .approval-answer { flex: none; }
 #app.tight .chat-dock:has(.approval-answer :focus) > .chat-composer, #app.tight .chat-dock:has(.approval-answer :focus) > .chat-status { display: none; }
 #app.tight .chat-dock:has(.approval-answer :focus) { max-height: 100%; }
@@ -1830,4 +1845,7 @@ path.wf-line, path.wf-hit { fill: none; }
    94% of the window's width ran under them. A sheet's head already keeps
    clear (above). Nothing changes where there are no insets. Not seen on a
    device: a desktop browser has none. */
-.dialog { max-width: calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 16px); }
+/* (Not a sheet: a phone's sheet is the whole screen and keeps clear by its
+   own padding. Capped like the others it was 374px on a 390px phone, which
+   the test of the sub-agents' sheet caught.) */
+.dialog:not(.sheet) { max-width: calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 16px); }

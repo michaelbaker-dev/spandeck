@@ -45,7 +45,7 @@ Read `DECISIONS.md` before changing anything. It wins over every other document.
 
 ## Status
 
-Version 0.4.39. It is built on one Linux arm64 machine and tested there and in CI on
+Version 0.4.40. It is built on one Linux arm64 machine and tested there and in CI on
 macOS, Linux and Windows, and is in daily use on a fleet of Linux machines, Macs and one
 Windows 11 PC, mostly from a phone. Windows is new since 0.3.0 and its programs are not
 code-signed yet: where Smart App Control is on, Windows blocks them. It is young: see
@@ -923,7 +923,7 @@ is working. To keep it awake whenever spandeckd runs, add `stay_awake = true` to
   or Codex, refused a message, does the sensible thing next), dragging by finger on a
   phone or tablet, a project with more than a handful of agents, or a project on another
   station than the one the deck is opened at. **Its rounds and minutes, and the strip**
-  (since 0.4.39, not released): the count, the refusal at a limit, the notice, a new job
+  (new in 0.4.40): the count, the refusal at a limit, the notice, a new job
   starting the count again and the rounds you allow were run with stand-in agents on one
   station; the minutes by ending the station and starting it with its clock moved two
   minutes on, not by waiting a minute out; the strip, its two buttons and the lit line in
@@ -945,7 +945,7 @@ is working. To keep it awake whenever spandeckd runs, add `stay_awake = true` to
   app; a device that slept and woke; a real film; a site's protected video (expected
   black or silent); whether a station with loudspeakers stays quiet while a page
   plays; a station's processor during a long film.
-- **Since 0.4.39, not released** (what a review of 0.4.39 found; `DECISIONS.md` has the
+- **New in 0.4.40** (what a review of 0.4.39 found; `DECISIONS.md` has the
   list): every change was run in the automated tests on the building machine only. The
   screen sizes are a review's figures for a folding phone and a phone, in a desktop
   browser with a touch pointer switched on and the keyboard stood in for by a shorter
@@ -954,6 +954,9 @@ is working. To keep it awake whenever spandeckd runs, add `stay_awake = true` to
   real Codex. The count of running tasks was corrected from the two forms found in one
   real Claude Code session; other forms may exist. Not checked in a browser at all: the
   Workflow button's ellipsis in Watch, a browser pane's address box in a short bar.
+  A fault of 0.4.39 is fixed in the test browser only: on a phone's terminal a finger's
+  drag over a full-screen program (Claude Code, an editor) did not reach the program.
+  Whether a real phone showed that fault, or shows it gone, has not been seen.
   The station check as a text to share was made by test stations on the building machine
   (Linux), at the command line and in a desktop browser at a computer's and a phone's
   size. Not run: on a Mac or on Windows (where a path's shape has other folders), on a
