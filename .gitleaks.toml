@@ -17,4 +17,9 @@ regexes = [
   '''abcdefghijklmnopqrstuvwxyz0123456789''',
   '''github_pat_11ABCDEFG0abcdefghijkl_mnopqrstuvwxyz''',
   '''AKIAIOSFODNN7EXAMPLE''',
+  # Not keys: the names of models in a test's reply from a local model server,
+  # and the public half of the key that fixes the id of the browser's sound
+  # extension (a public key, in a file a browser reads).
+  '''"modelKey": "[a-z0-9./-]+"''',
+  '''"key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA''',
 ]
