@@ -308,6 +308,11 @@ const OWNER_READS: &[&str] = &[
     // A project's record (record.rs): it only reads, and is the owner's
     // alone, so it is on this list and on none of the three above.
     "project.record",
+    // The station check as a text to share (doctor_export.rs). It only
+    // reads. The owner's alone, though `station.doctor` is on the
+    // read-only list: what leaves the station in the owner's name is the
+    // owner's to ask for.
+    "station.doctor.export",
     // Nothing is kept of it: the recording is deleted and the text goes
     // back to the deck. Beside the others, so that a model that takes ten
     // seconds holds up nothing else the page asks of this station.
@@ -730,6 +735,33 @@ mod record_calls {
     }
 }
 
+/// The station check as a text to share (17 Dec 2026): what the owner
+/// publishes in an issue is the owner's to ask for. No agent, no station
+/// acting for itself and no read-only caller is handed it, though it holds
+/// less than `station.doctor`, which a read-only caller may read: a text
+/// that is made to leave the station leaves it in the owner's name only.
+#[cfg(test)]
+mod doctor_export_calls {
+    use super::*;
+
+    #[test]
+    fn only_the_owner_is_given_the_station_check_as_a_text_to_share() {
+        let m = "station.doctor.export";
+        assert!(allowed(Authority::Owner, m));
+        for who in [Authority::Agent, Authority::Peer, Authority::ReadOnly] {
+            assert!(!allowed(who, m), "{who:?}");
+        }
+        for list in [AGENT_METHODS, PEER_METHODS, READ_METHODS] {
+            assert!(!list.contains(&m));
+        }
+        // It changes nothing: asked beside a deck's other reads, and
+        // asked again when no answer came.
+        assert!(reads(m) && repeatable(m, &json!({})));
+        // From another station's deck it is the owner's forwarded request.
+        assert!(!not_forwarded(m));
+    }
+}
+
 /// A method that acts from the station the owner is using and is never
 /// passed on to another one.
 pub fn not_forwarded(method: &str) -> bool {
@@ -883,6 +915,8 @@ const REPEATABLE: &[&str] = &[
     "task.wait",
     "context.search",
     "project.record",
+    // The station check as a text: asked again, it is made again.
+    "station.doctor.export",
     "recall",
     "recall.local",
     "perf.get",
@@ -1473,19 +1507,21 @@ impl Daemon {
             // A peer's signed call only.
             "fleet.renamed" => self.fleet_renamed(caller, &params)?,
             "station.doctor" => {
-                let d = self.clone();
-                let mut checks = tokio::task::spawn_blocking(move || d.doctor())
-                    .await
-                    .map_err(|e| invalid(e.to_string()))?;
-                // `spandeck doctor` also asks whether a release can be
-                // downloaded here. Only when asked to: it goes outside.
-                if flag(&params, "reach") {
-                    let check = self.release_host_check().await;
-                    if let Some(all) = checks["checks"].as_array_mut() {
-                        all.push(check);
-                    }
-                }
-                checks
+                let checks = self.doctor_asked(flag(&params, "reach")).await?;
+                crate::doctor::doctor_json(&self.station, &checks)
+            }
+            // The same checks as a text the owner reads and then shares
+            // (doctor_export.rs): only this program's own words and
+            // numbers, so nothing private is in it. The owner's alone
+            // all the same: on no agent's list, no station's and not the
+            // read-only one. From another station's deck it arrives as
+            // the owner's forwarded request.
+            "station.doctor.export" => {
+                let checks = self.doctor_asked(flag(&params, "reach")).await?;
+                json!({
+                    "ok": crate::doctor_export::passes(&checks),
+                    "text": crate::doctor_export::text(&self.doctor_export_station(), &checks),
+                })
             }
             // A Control Deck says what happened on a device the station cannot
             // see, such as a phone. Kept in the ship's log for whoever debugs it.

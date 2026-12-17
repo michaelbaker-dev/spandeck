@@ -21,4 +21,7 @@ labels: bug
 
 ## Logs, as text
 
-<!-- `spandeck doctor`, and the lines that matter. Text, not a picture. -->
+<!-- `spandeck doctor --export` (in the deck: Check this station, then "Text to share…"): the
+     station check with every name, path, address and key left out. Read it before you paste it.
+     Not plain `spandeck doctor`, which names your station, your folders and your addresses.
+     Then the lines that matter, with anything private taken out by you. Text, not a picture. -->

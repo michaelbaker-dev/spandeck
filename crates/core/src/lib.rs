@@ -54,6 +54,7 @@ pub mod db;
 pub mod deck;
 pub mod discover;
 pub mod doctor;
+pub mod doctor_export;
 pub mod files;
 pub mod fleet;
 pub mod foldertrust;

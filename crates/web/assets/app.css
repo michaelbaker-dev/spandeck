@@ -1724,10 +1724,19 @@ path.wf-line, path.wf-hit { fill: none; }
 /* Station check: where its three columns have no room, what was found goes
    under the name (a 495px table stood in a 365px dialog). */
 .doctor-table td { overflow-wrap: anywhere; }
+/* Where there is room for three columns, a check's name is not broken inside
+   a word to make more of it for what was found ("dae/mon" at 1280px). */
+@media (min-width: 761px) { .doctor-table td:nth-child(2) { overflow-wrap: normal; } }
 @media (max-width: 760px) {
   .doctor-table, .doctor-table tbody { display: block; } .doctor-table tr { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
   .doctor-table td { border: 0; padding: 0; } .doctor-table td:nth-child(3) { grid-column: 1 / -1; }
 }
+/* The check as a text to share: read where it stands, at the dialog's own
+   width (its lines are folded, never slid), and no taller than leaves Copy
+   in sight. */
+.doctor-share { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px; } .doctor-share-says { margin: 0 0 8px; }
+.doctor-share > .row.end { margin-top: 8px; }
+.doctor-share-text { margin: 0; max-height: 46dvh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: var(--mono-px, calc(12px * var(--ui-scale)))/1.45 var(--mono-font); background: var(--well); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; -webkit-user-select: text; user-select: text; }
 /* The Workflow button is cut where its pane ends; the whole of what it
    says is in the diagram it opens. */
 .workflow-btn { min-width: 0; max-width: 100%; } .workflow-btn .workflow-says { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -309,6 +309,8 @@ From the Control Deck, right-click a station (or use the commands on any station
 | End every pane on a station | Close all panes here… | `spandeck pane close --all [--station NAME]` |
 | Take a station out of the fleet | Remove this station from the fleet… | `spandeck fleet --remove NAME [--stop]` |
 | Give a station another name | Rename… | `spandeck station rename NEW-NAME [--station NAME]` |
+| Check a station's setup | Check this station | `spandeck doctor` |
+| Get that check as a text you can share | Check this station, then Text to share… | `spandeck doctor --export` |
 
 **Renaming a station** keeps it running: every pane, agent and terminal stays open, and
 spandeck there restarts in place to take the name, as for an update. Layouts, pins, looks,
@@ -319,6 +321,19 @@ another station's, capitals aside. A station on a spandeck from before this list
 name as well, as a station that does not answer, until it is updated: the rename says
 which stations those are. Its HTTPS address is its Tailscale name and does not change.
 Editing `station =` in a station's `config.toml` and restarting it is the same rename.
+
+**The check as a text to share.** What `spandeck doctor` and "Check this station" say is
+for you: it names the station, your folders, your Tailscale account and address, and what
+a program printed. To report a problem, use `spandeck doctor --export`, or "Text to
+share…" in the Station check dialog, which shows the text with Copy under it. It has
+spandeck's version, the kind of machine, the day, and each check's state with a short
+reason from a fixed list and numbers (versions, days left, counts). It has no name of a
+station, user, project or pane, no path as it stands (`~/…/state`), no address, domain
+name or URL, no key or token, no variable's name or value, and nothing an agent, a
+session or a program said. It is put together from spandeck's own words and numbers, not
+made by taking things out of the check, and it says at its top what was left out. Read
+it before you share it all the same. The command ends with success when it has printed
+the text, whatever the checks found.
 
 A station that cannot reach GitHub is still updated: it asks the stations of your fleet,
 takes the release from the closest one that has it or can download it (checked against
@@ -809,6 +824,7 @@ is working. To keep it awake whenever spandeckd runs, add `stay_awake = true` to
 | Standing orders | Rules and guidance at five layers. Rules are enforced by hooks and shown as enforced only where the agent can really be blocked. |
 | API keys | Optional [AgentVault](https://github.com/michaelbaker-dev/agentvault) integration: agents use keys through the vault and never see them. See `docs/vault.md`. |
 | Usage | Model, tokens and context per pane; totals per station, project and model for today and all time; cost estimated from a public price list fetched daily. |
+| Station check | `spandeck doctor` and "Check this station" say what is set up and what is not. `spandeck doctor --export` and "Text to share…" give the same check as a text for an issue, with every name, path, address and key left out. |
 | Performance | One page for the fleet, the same from any station: a sentence per station, request and link timings, restarts and why, clocks that differ, and each machine's Tailscale key expiry with warnings at 14, 7, 3 and 1 day. |
 | Files | A file browser for every station: preview, upload, download, a trash, copies between stations. |
 | Tools and roles | Tools for agents installed and versioned across the fleet; a role library whose prompts you can read and change. |
@@ -899,6 +915,12 @@ is working. To keep it awake whenever spandeckd runs, add `stay_awake = true` to
   real Codex. The count of running tasks was corrected from the two forms found in one
   real Claude Code session; other forms may exist. Not checked in a browser at all: the
   Workflow button's ellipsis in Watch, a browser pane's address box in a short bar.
+  The station check as a text to share was made by test stations on the building machine
+  (Linux), at the command line and in a desktop browser at a computer's and a phone's
+  size. Not run: on a Mac or on Windows (where a path's shape has other folders), on a
+  station in daily use, for a station asked through another station's deck, or on a real
+  phone; and no text made by it has been put in an issue. A version or a path's shape is
+  kept by a rule, and the rules were tried on made-up values, not on every program's.
 - **Phone**: used daily on an iPhone and a folding phone; the automated tests run in a
   phone-sized desktop browser. Dictation with the 🎤 button has not been tried on any
   device.

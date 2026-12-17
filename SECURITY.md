@@ -483,6 +483,18 @@ days, not hours.
   its own), reach your files, make `ssh` forward anything, or make spandeck run
   anything. The two stations are not one fleet: neither holds the other's key.
 
+- **The station check as a text to share** (17 Dec 2026). `spandeck doctor` names your
+  station, your folders, your Tailscale account and address and what a program printed:
+  do not paste it into an issue. `spandeck doctor --export`, and "Text to share…" in the
+  deck's Station check, give the check for that purpose. It is put together only from
+  words that are in spandeck and from numbers; a version is kept when it has the shape of
+  one, and where a thing is only as a shape (`~/…/state`). Nothing is copied into it from
+  your settings, your files, a program's output, an agent or a session, so there is no
+  list of private things that could have missed one. It says at its top what was left
+  out. It is yours alone to ask for (`station.doctor.export`: no agent, no station
+  acting for itself, no read-only caller), and the deck shows it as text. Read it before
+  you share it: it does say which agent programs you have, their versions, and what is
+  not set up.
 - **Local models** (5 Dec 2026). A station asks its own machine's model-server ports
   (`127.0.0.1`, and the same ports at its own Tailscale address) for their list of
   models, and no other machine unless you name an address in `[local_models]`. No key

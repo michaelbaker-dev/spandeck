@@ -457,6 +457,203 @@ fn doctor_reports_on_the_station() {
     assert_eq!(d["ok"], json!(true));
 }
 
+/// The station check as a text to share (DECISIONS.md, 17 Dec 2026): done
+/// when a station whose name, folders, project, pane and a key are known
+/// makes the text, and none of them is in it, while spandeck's version and
+/// every check's name and state are. The check the owner reads does hold
+/// them (asked first, so that this test would notice if it stopped doing
+/// so and proved nothing). `spandeck doctor --export` prints the same text,
+/// and an agent is refused it (AGENTS.md, rule 7).
+#[test]
+fn the_station_check_as_a_text_to_share_has_nothing_of_the_owners_in_it() {
+    // Shaped like a key, and put together here: no file holds it whole.
+    let key = format!(
+        "{}{}0123456789",
+        ["sk", "ant", "api03", ""].join("-"),
+        "PLANTEDplanted".repeat(2)
+    );
+    let (station, project, pane_name) = ("quimby-bench", "acme-ledger", "ledger-scribe");
+    // A release host that does not answer, so that the command line's
+    // check has a line that warns, with an address in what the owner
+    // reads. A variable for panes whose value holds the key, and one whose
+    // name is the key: the check names what it left out.
+    let extra = format!(
+        "[update]\nurl = \"http://127.0.0.1:9\"\nin_place = false\n[pane_env]\nQUIMBY_PROXY = \"http://quimby:{key}@proxy.quimby.example:8080\"\n\"{key}\" = \"x\"\n"
+    );
+    let s = Station::start_with(station, &extra, &[]);
+    let repo = s.git_repo(project);
+    s.call("project.new", json!({"path": repo, "open": true}));
+    // An agent's own words, in a note and at the end of its turn.
+    let pane = s.fake(
+        json!({"steps": [
+            {"prompt": "what is the key"},
+            {"rpc": {"method": "note.add", "params": {"kind": "decision", "text": format!("the key is {key}")}}},
+            {"turn_end": format!("it is {key}, kept in {}", repo.display())}
+        ]}),
+        json!({"name": pane_name, "project": project, "cwd": repo}),
+    );
+    s.wait_state(&pane, "done");
+
+    let root = s.root.display().to_string();
+    let home = s.root.join("home").display().to_string();
+    let plain = s.call("station.doctor", json!({"reach": true}));
+    let checks = plain["checks"].as_array().unwrap();
+    let said: Vec<&str> = checks
+        .iter()
+        .flat_map(|c| [c["name"].as_str().unwrap(), c["detail"].as_str().unwrap()])
+        .collect();
+    let said = said.join("\n");
+    for (what, private) in [
+        ("the station's name", station),
+        ("its folders", root.as_str()),
+        ("the key", key.as_str()),
+        ("an address", "127.0.0.1:9"),
+    ] {
+        assert!(
+            said.contains(private),
+            "the check itself has {what}: {said}"
+        );
+    }
+
+    let shared = s.call("station.doctor.export", json!({"reach": true}));
+    let text = shared["text"].as_str().unwrap();
+    for (what, private) in [
+        ("the station's name", station),
+        ("the station's folder", root.as_str()),
+        ("the home folder", home.as_str()),
+        ("the project's name", project),
+        ("the pane's name", pane_name),
+        ("the key", key.as_str()),
+        ("a part of the key", "PLANTED"),
+        ("a variable's name", "QUIMBY"),
+        ("a user's name", "quimby"),
+        ("an address", "127.0.0.1"),
+        ("a URL", "http"),
+    ] {
+        assert!(!text.contains(private), "{what} is in the text:\n{text}");
+    }
+    // Nor anything of the machine the test runs on: where this program is
+    // (which a station knows as its own), and whose home that is in.
+    let exe = std::path::Path::new(SPANDECK).parent().unwrap();
+    assert!(!text.contains(&exe.display().to_string()), "{text}");
+    if let Some(mine) = std::env::var_os("HOME").filter(|h| h.len() > 1) {
+        assert!(!text.contains(&*mine.to_string_lossy()), "{text}");
+    }
+
+    // It says at its top what it is and what was left out,
+    assert!(
+        text.starts_with("spandeck station check, scrubbed for sharing\n"),
+        "{text}"
+    );
+    let top = text.split("\nspandeck   ").next().unwrap();
+    for left_out in [
+        "Left out, always:",
+        "names of this station",
+        "projects and panes",
+        "every other path",
+        "IP addresses",
+        "domain names and URLs",
+        "tokens, keys",
+        "environment variables",
+        "an agent, a session",
+        "Read it before you share it.",
+    ] {
+        assert!(
+            top.contains(left_out),
+            "{left_out:?} is not said in:\n{top}"
+        );
+    }
+    // and then what an issue needs: the version, the kind of machine,
+    let has = |line: &str| text.lines().any(|l| l.starts_with(line));
+    assert!(
+        has(&format!(
+            "spandeck   {} (protocol ",
+            env!("CARGO_PKG_VERSION")
+        )),
+        "{text}"
+    );
+    assert!(
+        has(&format!(
+            "machine    {}, {}",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        )),
+        "{text}"
+    );
+    // where the station keeps its state, as a shape (how much of it is
+    // usual folders differs from one kind of machine to the next),
+    let ends = |begins: &str, ends: &str| {
+        text.lines()
+            .any(|l| l.starts_with(begins) && l.ends_with(ends) && l.contains('…'))
+    };
+    assert!(
+        ends("state in   ", "/state") && ends("config in  ", "/config"),
+        "{text}"
+    );
+    // and every check by its name and its state, with a reason.
+    assert!(checks.len() > 8, "{plain}");
+    let state = |c: &serde_json::Value| match (c["ok"] == json!(true), c["required"] == json!(true))
+    {
+        (true, _) => "ok",
+        (false, true) => "FAIL",
+        (false, false) => "warn",
+    };
+    for c in checks {
+        let line = format!("{:<4} {} ", state(c), c["name"].as_str().unwrap());
+        let found = text.lines().find(|l| l.starts_with(&line));
+        assert!(
+            found.is_some_and(|l| l.len() > 30 && !l[30..].trim().is_empty()),
+            "no line {line:?} with a reason in:\n{text}"
+        );
+    }
+    // The two that are known to warn here, and why.
+    assert!(
+        has("warn release host") && has("warn pane environment"),
+        "{text}"
+    );
+    assert!(
+        text.contains("cannot be reached from this station")
+            && text.contains("some of [pane_env] could not be used"),
+        "{text}"
+    );
+    let warned = checks.iter().filter(|c| state(c) == "warn").count();
+    let failed = checks.iter().filter(|c| state(c) == "FAIL").count();
+    assert!(
+        has(&format!("result     {failed} failed, {warned} warned, ")),
+        "{text}"
+    );
+    assert_eq!(shared["ok"], plain["ok"]);
+
+    // `spandeck doctor --export` prints that text, and has succeeded when
+    // it has, whatever the checks found.
+    let out = s
+        .command(SPANDECK)
+        .args(["doctor", "--export"])
+        .stdout(std::process::Stdio::piped())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    // (But for the day, should the two be made either side of midnight.)
+    let but_the_day = |t: &str| -> Vec<String> {
+        t.trim_end()
+            .lines()
+            .filter(|l| !l.starts_with("made on "))
+            .map(String::from)
+            .collect()
+    };
+    assert_eq!(
+        but_the_day(&String::from_utf8_lossy(&out.stdout)),
+        but_the_day(text)
+    );
+
+    // An agent is not handed it, though it may read the station's name.
+    let refused = s
+        .call_as_pane(&pane, "station.doctor.export", json!({}))
+        .unwrap_err();
+    assert_eq!(refused.code, "denied", "{refused}");
+    assert!(s.call_as_pane(&pane, "station.info", json!({})).is_ok());
+}
+
 /// Asked for by the owner on 14 Nov 2026: each pane shows its agent's model,
 /// tokens, context and an estimated cost, with nothing typed in. The numbers
 /// follow the session file as it grows, are priced from the fetched list,

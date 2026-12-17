@@ -3436,6 +3436,9 @@ impl Daemon {
         caps.push(crate::foldertrust::CAP);
         // A running pane can be given a role (`roles.give`).
         caps.push("role_give");
+        // The station check as a text to share (`station.doctor.export`):
+        // a deck offers it only for a station that says so.
+        caps.push(crate::doctor_export::CAP);
         // A project's workflow: the `workflow.` calls, and its lines held
         // to (workflow.rs).
         caps.push(crate::workflow::CAP);

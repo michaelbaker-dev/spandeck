@@ -469,3 +469,104 @@ fn a_fingers_screen_wider_than_a_phone_and_three_places_that_did_not_fit() {
     );
     shot(&page, "perf-tap.png");
 }
+
+/// The station check as a text to share (DECISIONS.md, 17 Dec 2026), in
+/// the deck: done when the Station check dialog has a button that shows
+/// the text, to be read, with Copy under it; the text is the station's
+/// scrubbed one (its top says so, and the station's name and a key the
+/// check itself shows are not in it), put on the page as text; Copy puts
+/// exactly that on the clipboard; and on a phone the text is folded to the
+/// dialog's width with Copy in sight.
+#[test]
+#[ignore = "merge tier: a station and a browser"]
+fn the_station_check_shows_a_text_to_share_and_copies_it() {
+    // Shaped like a key, and put together here: no file holds it whole.
+    let key = format!(
+        "{}{}0123456789",
+        ["sk", "ant", "api03", ""].join("-"),
+        "PLANTEDplanted".repeat(2)
+    );
+    // A variable for panes whose name is the key: the check names it.
+    let s = Station::start_with(
+        "quimby-bench",
+        &format!("[pane_env]\n\"{key}\" = \"x\"\n"),
+        &[],
+    );
+    let page = Page::open(&s, 1280, 900);
+    page.goto("#/fleet");
+    page.wait(
+        "the station's menu",
+        "(b => !!b && (b.click(), true))(document.querySelector('.side-more'))",
+    );
+    page.wait("Check this station", "(i => !!i && (i.click(), true))([...document.querySelectorAll('.menu .menu-item')].find(i => i.textContent.includes('Check this station')))");
+    page.wait("the check", "!!document.querySelector('.doctor-table tr')");
+    // What the owner reads has the key and the station's name; nothing is
+    // made to share until it is asked for. And the dialog opens at its
+    // top: its one button is at its end, and it opened there (seen in
+    // this test's first picture).
+    let before = page.js("(d => [d.querySelector('.doctor-table').innerText.includes('PLANTED'), document.querySelector('.dialog-head').innerText.includes('quimby-bench'), !!d.querySelector('.doctor-share-make'), !d.querySelector('.doctor-share-text'), d.querySelector('.dialog-body').scrollTop === 0 && d.querySelector('.doctor-table tr').getBoundingClientRect().top >= d.querySelector('.dialog-body').getBoundingClientRect().top - 1])(document.querySelector('.dialog'))");
+    assert_eq!(before, json!([true, true, true, true, true]));
+    // On a wide screen a check's name is one line where it is one word
+    // ("daemon" stood as "dae" over "mon", seen in this test's picture).
+    let names = page.js("(rows => rows.filter(r => !r.cells[1].textContent.includes(' ') && !r.cells[1].textContent.includes('-')).every(r => r.cells[1].getClientRects().length && r.cells[1].firstChild.nodeType === 3 && (g => g.length === 1)((n => { const a = document.createRange(); a.selectNodeContents(n); return [...a.getClientRects()]; })(r.cells[1]))))([...document.querySelectorAll('.doctor-table tr')])");
+    assert_eq!(names, json!(true), "a one-word name is on one line");
+    shot(&page, "station-check-opened.png");
+    page.js(
+        "(document.querySelector('.doctor-share-make').scrollIntoView({ block: 'end' }), true)",
+    );
+    shot(&page, "station-check-share-offer.png");
+    // The clipboard a browser gives a page over https, which a test's
+    // page is not given: what is written to it is kept to be looked at.
+    page.js("(() => { window.__copied = null; Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (t) => { window.__copied = t; } } }); return true; })()");
+    page.js("(document.querySelector('.doctor-share-make').click(), true)");
+    let text = page.wait(
+        "the text to share",
+        "(p => p && p.textContent.length > 200 && p.textContent)(document.querySelector('.doctor-share-text'))",
+    );
+    let text = text.as_str().unwrap();
+    assert!(
+        text.starts_with("spandeck station check, scrubbed for sharing\n")
+            && text.contains("Left out, always:")
+            && text.contains(&format!("spandeck   {} (", env!("CARGO_PKG_VERSION")))
+            && text
+                .lines()
+                .any(|l| l.starts_with("warn pane environment ")),
+        "{text}"
+    );
+    for private in ["quimby", "PLANTED", key.as_str(), "127.0.0.1"] {
+        assert!(!text.contains(private), "{private} is in:\n{text}");
+    }
+    // As text: one text node, and no element made of it. Shown, and not
+    // yet copied: Copy is the owner's press, after reading.
+    let shown = page.js("(p => [p.childNodes.length === 1 && p.firstChild.nodeType === 3, p.children.length === 0, window.__copied === null, document.activeElement === document.querySelector('.doctor-share-copy')])(document.querySelector('.doctor-share-text'))");
+    assert_eq!(shown, json!([true, true, true, true]));
+    shot(&page, "station-check-share.png");
+    page.js(
+        "(p => (p.scrollTop = p.scrollHeight, true))(document.querySelector('.doctor-share-text'))",
+    );
+    shot(&page, "station-check-share-rows.png");
+    page.js("(document.querySelector('.doctor-share-copy').click(), true)");
+    let copied = page.wait(
+        "the text on the clipboard, and said",
+        "(window.__copied !== null && [...document.querySelectorAll('.toast')].some(t => t.textContent === 'Copied the text to share')) ? window.__copied === document.querySelector('.doctor-share-text').textContent : null",
+    );
+    assert_eq!(copied, json!(true));
+
+    // On a phone: folded to the dialog's width, and Copy can be reached.
+    size(&page, 365, 700, true);
+    let fits = page.wait(
+        "the text at a phone's width",
+        "(p => p && innerWidth === 365 && [p.scrollWidth <= p.clientWidth + 1, p.getBoundingClientRect().right <= innerWidth, p.getBoundingClientRect().left >= 0])(document.querySelector('.doctor-share-text'))",
+    );
+    assert_eq!(fits, json!([true, true, true]), "the text fits its dialog");
+    // (What said "Copied" stands over the foot of a phone's screen for a
+    // few seconds, as after any copy.)
+    page.wait("the notice gone", "!document.querySelector('.toast')");
+    let reach = page.js("(b => { b.scrollIntoView({ block: 'nearest' }); const r = b.getBoundingClientRect(); return [r.top >= 0, r.bottom <= innerHeight, r.left >= 0, r.right <= innerWidth, document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2) === b]; })(document.querySelector('.doctor-share-copy'))");
+    assert_eq!(
+        reach,
+        json!([true, true, true, true, true]),
+        "Copy is on the screen"
+    );
+    shot(&page, "station-check-share-phone.png");
+}

@@ -736,24 +736,49 @@ impl Daemon {
     }
 
     /// `spandeck doctor`: whether this station can download a release.
-    pub async fn release_host_check(&self) -> serde_json::Value {
+    /// What may be shared of it (doctor_export.rs) names no host: the
+    /// release host is the owner's to choose (`[update] url`).
+    pub async fn release_host_check(&self) -> crate::doctor_export::Check {
+        use crate::doctor_export::{Check, Figure, Shared};
+        let check = |ok: bool, detail: String, shared: Shared| Check {
+            name: "release host".to_string(),
+            ok,
+            required: false,
+            detail,
+            shared,
+        };
         let host = match ReleaseHost::new(self.cfg.update.url.as_deref(), Duration::from_secs(5)) {
             Ok(h) => h,
             Err(e) => {
-                return serde_json::json!({"name": "release host", "ok": false, "required": false, "detail": e})
+                return check(
+                    false,
+                    e,
+                    Shared::new(
+                        "release host",
+                        "the address set for it in the config cannot be used",
+                    ),
+                )
             }
         };
         let words = host.words();
-        let (ok, detail) = match host.latest().await {
-            Ok(tag) => (
+        match host.latest().await {
+            Ok(tag) => check(
                 true,
                 format!(
                     "{words} answers (newest release: {tag}): `spandeck update` downloads here"
                 ),
+                Shared::new("release host", "answers: `spandeck update` downloads here")
+                    .with_some("newest release", Figure::version(&tag)),
             ),
-            Err(_) => (false, self.through_the_fleet_words(&words)),
-        };
-        serde_json::json!({"name": "release host", "ok": ok, "required": false, "detail": detail})
+            Err(_) => check(
+                false,
+                self.through_the_fleet_words(&words),
+                Shared::new(
+                    "release host",
+                    "cannot be reached from this station: its updates come through the fleet, where a station of it can supply one",
+                ),
+            ),
+        }
     }
 }
 

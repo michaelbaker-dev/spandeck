@@ -6,6 +6,7 @@ use spandeck_agents::{install, AgentKind};
 use crate::agents::{Ended, Health};
 use crate::daemon::Daemon;
 use crate::db::Db;
+use crate::doctor_export::{Check, Figure, Shared, Station};
 
 impl Daemon {
     /// Has this user's crontab the line `spandeck link add` writes? Asked
@@ -22,10 +23,52 @@ impl Daemon {
             && listed.text.contains(crate::link::add::CRON_MARK)
     }
 
-    pub fn doctor(&self) -> Value {
-        let mut checks: Vec<Value> = vec![];
-        let mut add = |name: &str, ok: bool, required: bool, detail: String| {
-            checks.push(json!({"name": name, "ok": ok, "required": required, "detail": detail}));
+    /// The checks, for `station.doctor` and for the text to share.
+    /// `reach` also asks whether a release can be downloaded here: only
+    /// `spandeck doctor` at the command line says so, since it goes
+    /// outside, and never a page or a test that asks for the checks.
+    pub async fn doctor_asked(&self, reach: bool) -> crate::daemon::Result<Vec<Check>> {
+        let d = self.clone();
+        let mut checks = tokio::task::spawn_blocking(move || d.doctor_checks())
+            .await
+            .map_err(|e| crate::daemon::invalid(e.to_string()))?;
+        if reach {
+            checks.push(self.release_host_check().await);
+        }
+        Ok(checks)
+    }
+
+    /// What the text to share says of the station itself
+    /// (doctor_export.rs): versions, the kind of machine, and the shape of
+    /// its two folders.
+    pub fn doctor_export_station(&self) -> Station {
+        Station {
+            version: crate::daemon::VERSION,
+            protocol: crate::daemon::PROTOCOL,
+            schema: self.db.schema_version(),
+            newest_schema: Db::LATEST_SCHEMA,
+            os: std::env::consts::OS,
+            arch: std::env::consts::ARCH,
+            made_ms: crate::paths::now_ms(),
+            state_dir: Figure::place(&self.paths.state_dir, &self.home),
+            config_dir: Figure::place(&self.paths.config_dir, &self.home),
+        }
+    }
+
+    /// Every check. Each says what the owner reads (`detail`, free text)
+    /// and, apart from it, what may be shared: a reason in this program's
+    /// own words, and figures (doctor_export.rs). A new check must say
+    /// both, and the second never by way of the first.
+    pub fn doctor_checks(&self) -> Vec<Check> {
+        let mut checks: Vec<Check> = vec![];
+        let mut add = |name: &str, ok: bool, required: bool, detail: String, shared: Shared| {
+            checks.push(Check {
+                name: name.to_string(),
+                ok,
+                required,
+                detail,
+                shared,
+            });
         };
         add(
             "daemon",
@@ -36,6 +79,7 @@ impl Daemon {
                 crate::daemon::VERSION,
                 std::process::id()
             ),
+            Shared::new("daemon", "running"),
         );
         let schema = self.db.schema_version();
         add(
@@ -43,6 +87,16 @@ impl Daemon {
             schema == Db::LATEST_SCHEMA,
             true,
             format!("schema {schema} of {}", Db::LATEST_SCHEMA),
+            Shared::new(
+                "database",
+                if schema == Db::LATEST_SCHEMA {
+                    "its schema is the newest"
+                } else {
+                    "its schema is not the one this version works with"
+                },
+            )
+            .with("schema", Figure::number(schema.into()))
+            .with("newest", Figure::number(Db::LATEST_SCHEMA.into())),
         );
         if codex_sandbox_blocked(&self.home) {
             add(
@@ -50,6 +104,10 @@ impl Daemon {
                 false,
                 false,
                 "Codex cannot run commands here: this system blocks the sandbox Codex uses. Run `spandeck doctor --fix` once (it asks for your password)".into(),
+                Shared::new(
+                    "Codex sandbox",
+                    "this system blocks the sandbox Codex uses, and `spandeck doctor --fix` has not been run",
+                ),
             );
         }
         let service = service_installed(&self.home);
@@ -76,6 +134,18 @@ impl Daemon {
             } else {
                 "spandeckd does not start at login: after a reboot this station stays down until someone starts it. Run `spandeck service --install`".into()
             },
+            Shared::new(
+                "service",
+                if service {
+                    "starts at login"
+                } else if cron {
+                    "starts when the machine starts, from the user's crontab"
+                } else if by_link {
+                    "does not start by itself: a link starts it when it connects"
+                } else {
+                    "does not start at login (`spandeck service --install` was not run)"
+                },
+            ),
         );
         // Who writes into the agents' own settings under the home folder.
         let owns = self.owns_agent_home();
@@ -101,6 +171,16 @@ impl Daemon {
                     }
                 )
             },
+            Shared::new(
+                "agent settings",
+                if owns {
+                    "this station keeps spandeck's part of the agent settings in the home folder"
+                } else if without.is_some() {
+                    "not this station's to write (it is not the one that starts at login from the usual folder), and no Antigravity plugin is there: Antigravity panes start without spandeck's tools"
+                } else {
+                    "not this station's to write (it is not the one that starts at login from the usual folder)"
+                },
+            ),
         );
         // Asked without a terminal and given three seconds: on a Mac a
         // program asked its version from the daemon once never returned, and
@@ -110,17 +190,25 @@ impl Daemon {
             &["git".to_string(), "--version".to_string()],
             std::time::Duration::from_secs(3),
         );
-        let (git_ok, git_detail) = match git.ended {
-            Ended::Exited { ok: true } => {
-                (true, git.text.lines().next().unwrap_or("").trim().to_string())
-            }
+        let (git_ok, git_detail, git_shared) = match git.ended {
+            Ended::Exited { ok: true } => (
+                true,
+                git.text.lines().next().unwrap_or("").trim().to_string(),
+                Shared::new("git", "installed, and it answers").with_some(
+                    "version",
+                    spandeck_agents::catalogue::parse_version(&git.text)
+                        .and_then(|v| Figure::version(&v)),
+                ),
+            ),
             Ended::NotRun { missing: true } => (
                 false,
                 "git is not installed: worktrees, checkpoints and sign-offs need it".into(),
+                Shared::new("git", "not installed"),
             ),
             Ended::NoAnswer => (
                 true,
                 "git is installed but did not answer `git --version` within 3 seconds, so whether it works is not known".into(),
+                Shared::new("git", "installed, but it did not say its version within 3 seconds"),
             ),
             Ended::Exited { ok: false } | Ended::NotRun { .. } => (
                 false,
@@ -128,9 +216,10 @@ impl Daemon {
                     "git is installed but does not start: {}",
                     spandeck_agents::catalogue::error_line(&git.text).unwrap_or_default()
                 ),
+                Shared::new("git", "installed, but it does not start (its error is left out)"),
             ),
         };
-        add("git", git_ok, true, git_detail);
+        add("git", git_ok, true, git_detail, git_shared);
 
         let me = self.fleet.tailnet_self();
         // A machine with no Tailscale program at all, at a station that
@@ -162,17 +251,33 @@ impl Daemon {
                         .into()
                 }
             },
+            Shared::new(
+                "tailscale",
+                match &me {
+                    Some(_) => "signed in (the account and the address are left out)",
+                    None if not_used && links => {
+                        "not installed, and not needed: this station reaches others over links"
+                    }
+                    None if not_used => "not installed, and not needed: discovery is off",
+                    None => "not running, or not signed in",
+                },
+            ),
         );
         // This machine's Tailscale key: when it lapses the station drops off
         // the tailnet, and nothing else says so beforehand.
         if let Some(t) = self.tailnet.get() {
             let now = crate::paths::now_ms();
             if let Some(me) = t.devices.iter().find(|d| d.me) {
-                let (ok, detail) = match me.expires_ms {
-                    None => (true, "this machine's key never expires".to_string()),
+                let (ok, detail, shared) = match me.expires_ms {
+                    None => (
+                        true,
+                        "this machine's key never expires".to_string(),
+                        Shared::new("tailscale key", "this machine's key never expires"),
+                    ),
                     Some(e) if me.expired || e <= now => (
                         false,
                         format!("this machine's key expired on {} (UTC): sign in to Tailscale again here", crate::tailnet::utc_date(e)),
+                        Shared::new("tailscale key", "this machine's key has expired"),
                     ),
                     Some(e) => {
                         let days = crate::tailnet::days_left(e, now);
@@ -184,10 +289,12 @@ impl Daemon {
                                 crate::tailnet::utc_date(e),
                                 if days > 14 { "" } else { ": sign in to Tailscale again here, or choose \"Disable key expiry\" for it in Tailscale's admin console" }
                             ),
+                            Shared::new("tailscale key", "this machine's key expires")
+                                .with("days left", Figure::number(days)),
                         )
                     }
                 };
-                add("tailscale key", ok, false, detail);
+                add("tailscale key", ok, false, detail, shared);
             }
         }
         // Stations whose clocks are far from this one's: past two minutes
@@ -210,6 +317,19 @@ impl Daemon {
                 } else {
                     format!("{}'s clock is {words} {which} this station's: past 2 minutes, calls between them are refused", p.station)
                 },
+                // Which station is not said: its name is the owner's.
+                Shared::new(
+                    "clock (another station)",
+                    if c.refused() {
+                        "its clock is too far from this station's: calls between them are refused (the limit is 2 minutes)"
+                    } else {
+                        "its clock is far from this station's: past 2 minutes, calls between them are refused"
+                    },
+                )
+                .with(
+                    if c.diff_ms > 0 { "seconds ahead" } else { "seconds behind" },
+                    Figure::number((c.diff_ms / 1000).abs()),
+                ),
             );
         }
         let web = self.web_addrs.lock().unwrap().clone();
@@ -221,6 +341,12 @@ impl Daemon {
                 "the web listener is not running".into()
             } else {
                 format!("serving on {}", web.join(", "))
+            },
+            if web.is_empty() {
+                Shared::new("control deck", "the web listener is not running")
+            } else {
+                Shared::new("control deck", "serving, at addresses that are left out")
+                    .with("count", Figure::number(web.len() as i64))
             },
         );
         // The deck over HTTPS (https.rs): whether, until when, and if
@@ -259,15 +385,63 @@ impl Daemon {
                 "needs_operator" => format!("not on: {}. In the Control Deck, open this station's menu and choose \"Turn on secure access (HTTPS)\": it asks for your password on this machine once. The deck works over HTTP meanwhile", text("why")),
                 _ => format!("not on: {}. The deck works over HTTP meanwhile", text("why")),
             },
+            // The state is one of a fixed few (https.rs); why, as the
+            // station was told it, is left out.
+            Shared::new(
+                "secure deck (HTTPS)",
+                match text("state").as_str() {
+                    _ if no_need => "not on, and not needed: this machine has no Tailscale",
+                    "on" if days.is_some_and(|d| d < 0) => "on; its certificate has run out",
+                    "on" => "on",
+                    "off" => "turned off",
+                    "starting" => "being asked for",
+                    "needs_operator" => "not on: Tailscale gives this machine's certificate only to an administrator or to a user it was told to trust",
+                    "not_enabled" => "not on: HTTPS certificates are not switched on for the Tailscale network",
+                    "no_tailscale" => "not on: Tailscale is not answering on this machine",
+                    "error" => "not on: asking for its certificate failed (the error is left out)",
+                    _ => "not on",
+                },
+            )
+            .with_some(
+                "days left",
+                days.filter(|d| *d >= 0 && text("state") == "on")
+                    .map(Figure::number),
+            ),
         );
 
         // `[pane_env]`: by name. With none, no line.
         if let Some((ok, words)) = self.pane_env_words() {
-            add("pane environment", ok, false, words);
+            add(
+                "pane environment",
+                ok,
+                false,
+                words,
+                Shared::new(
+                    "pane environment",
+                    if ok {
+                        "[pane_env] is set for panes (its names and values are left out)"
+                    } else {
+                        "some of [pane_env] could not be used and was left out of panes (its names and values are left out)"
+                    },
+                ),
+            );
         }
         // What an agent has from the owner's shell (`shell_env`).
         if let Some((ok, words)) = self.shell_env_words() {
-            add("shell environment", ok, false, words);
+            add(
+                "shell environment",
+                ok,
+                false,
+                words,
+                Shared::new(
+                    "shell environment",
+                    if ok {
+                        "the shell answered: agents start with what it sets (which is left out)"
+                    } else {
+                        "the shell did not answer, or its answer could not be used: agents start with the station's own variables"
+                    },
+                ),
+            );
         }
 
         for kind in spandeck_agents::catalogue::all().iter().map(|p| p.kind) {
@@ -301,6 +475,31 @@ impl Daemon {
                         crate::agents::VERSION_LIMIT.as_secs()
                     ),
                 },
+                Shared::named(
+                    kind.display(),
+                    " installed",
+                    match (probe.health, &probe.version) {
+                        (Health::Ok, Some(_)) => "installed, and it answers",
+                        (Health::Ok, None) => {
+                            "installed, and it answers; its version could not be read"
+                        }
+                        (Health::Missing, _) => "not installed",
+                        (Health::Broken, _) => {
+                            "installed, but it does not start (its error is left out)"
+                        }
+                        (Health::NoAnswer, _) => {
+                            "installed, but it did not say its version in time"
+                        }
+                    },
+                )
+                .with_some(
+                    "version",
+                    probe.version.as_deref().and_then(Figure::version),
+                )
+                .with_some(
+                    "at",
+                    probe.path.as_ref().map(|p| Figure::place(p, &self.home)),
+                ),
             );
             // Antigravity has no hooks to install: what `integration
             // install` adds for it is allow rules for spandeck's mail
@@ -308,11 +507,20 @@ impl Daemon {
             // choice whether Antigravity asks.
             if kind == AgentKind::Antigravity {
                 if let Ok(st) = install::status(kind, &self.home) {
+                    let rules = st.installed;
                     add(
                         "Antigravity mail tools",
                         true,
                         false,
                         st.note.unwrap_or_default(),
+                        Shared::new(
+                            "Antigravity mail tools",
+                            if rules {
+                                "allow rules for spandeck's mail tools are in Antigravity's settings"
+                            } else {
+                                "no allow rules for spandeck's mail tools: Antigravity asks before each call"
+                            },
+                        ),
                     );
                 }
                 continue;
@@ -325,12 +533,34 @@ impl Daemon {
                     (false, _, _) if !owns => "not installed, and not this station's to install (see agent settings): Codex's state is read from its screen".to_string(),
                     (false, _, _) => "not installed: run `spandeck integration install codex`, then trust the hooks in Codex with /hooks".to_string(),
                 };
+                let shared = Shared::named(
+                    kind.display(),
+                    " hooks",
+                    match (st.installed, st.outdated, kind) {
+                        (true, true, _) => "installed, but out of date",
+                        (true, false, _) => "installed",
+                        (false, _, AgentKind::Claude) => {
+                            "not installed globally; panes spandeck starts are hooked at launch"
+                        }
+                        (false, _, _) if !owns => {
+                            "not installed, and not this station's to install (see agent settings)"
+                        }
+                        (false, _, _) => "not installed",
+                    },
+                )
+                .with_some(
+                    "hooks version",
+                    st.version
+                        .filter(|_| st.installed)
+                        .map(|v| Figure::number(v.into())),
+                );
                 add(
                     &format!("{} hooks", kind.display()),
                     st.installed && !st.outdated
                         || ((kind == AgentKind::Claude || !owns) && !st.installed),
                     false,
                     detail,
+                    shared,
                 );
             }
         }
@@ -341,24 +571,46 @@ impl Daemon {
             .as_array()
             .into_iter()
             .flatten()
-            .find(|c| c["ok"] == json!(false))
-            .and_then(|c| c["detail"].as_str())
-            .unwrap_or("");
-        let (ok, detail) = match vault["health"].as_str().unwrap_or("") {
-            "off" => (true, "turned off in the config".to_string()),
+            .find(|c| c["ok"] == json!(false));
+        let broken_words = broken.and_then(|c| c["detail"].as_str()).unwrap_or("");
+        let (ok, detail, why) = match vault["health"].as_str().unwrap_or("") {
+            "off" => (
+                true,
+                "turned off in the config".to_string(),
+                "turned off in the config",
+            ),
             "none" => (
                 true,
                 "no AgentVault found on your tailnet (spandeck works without one)".to_string(),
+                "no AgentVault was found (spandeck works without one)",
             ),
             "ok" => (
                 true,
                 format!("connected to {url}; agents can use your keys through it"),
+                "connected (where is left out)",
             ),
-            "not_connected" => (false, format!("AgentVault found at {url}, and this station is not connected to it: connect it in the Control Deck, under Vault")),
-            "problem" => (false, broken.to_string()),
-            _ => (true, "not checked yet".to_string()),
+            "not_connected" => (
+                false,
+                format!("AgentVault found at {url}, and this station is not connected to it: connect it in the Control Deck, under Vault"),
+                "an AgentVault was found, and this station is not connected to it",
+            ),
+            // Which link of the chain, by the id the vault's own check
+            // gives it (vault.rs); what it said is left out.
+            "problem" => (
+                false,
+                broken_words.to_string(),
+                match broken.and_then(|c| c["id"].as_str()).unwrap_or("") {
+                    "address" => "a problem: nothing answers at the vault's address, or the vault has moved",
+                    "lock" => "a problem: the vault is locked",
+                    "token" => "a problem: the vault does not take this station's token as it is",
+                    "keys" => "a problem: the vault's list of keys could not be read",
+                    "panes" => "a problem: panes lack what they need to reach the vault",
+                    _ => "a problem (which is left out)",
+                },
+            ),
+            _ => (true, "not checked yet".to_string(), "not checked yet"),
         };
-        add("vault", ok, false, detail);
+        add("vault", ok, false, detail, Shared::new("vault", why));
 
         let keep = self
             .cfg
@@ -382,13 +634,28 @@ impl Daemon {
             } else {
                 format!("{keep} not found: the station may sleep while agents work")
             },
+            Shared::new(
+                "keep-awake",
+                if found {
+                    "its program is there"
+                } else if self.cfg.keep_awake {
+                    "its program was not found: the station may sleep while agents work"
+                } else {
+                    "its program was not found, and keeping awake is turned off"
+                },
+            ),
         );
-
-        let ok = checks
-            .iter()
-            .all(|c| c["ok"] == json!(true) || c["required"] == json!(false));
-        json!({"ok": ok, "station": self.station, "checks": checks})
+        checks
     }
+}
+
+/// `station.doctor`'s answer: the checks as the owner reads them.
+pub fn doctor_json(station: &str, checks: &[Check]) -> Value {
+    json!({
+        "ok": crate::doctor_export::passes(checks),
+        "station": station,
+        "checks": checks.iter().map(Check::json).collect::<Vec<_>>(),
+    })
 }
 
 /// Whether this station is set to start spandeckd at login.

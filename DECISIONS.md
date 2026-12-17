@@ -3219,7 +3219,96 @@ a phone on its side nothing could be reached: the pane's bar took 148 of 175px.
 - Agreed and not yet built: Files taking the whole pane where there is no room for both;
   Watch as two tabs on a short screen; the pane being typed in filling a layout while a
   keyboard is up on a wide touch screen; a workflow shown live; rounds and minutes kept
-  by the station rather than told to agents; a scrubbed diagnostic export; dialog close
-  buttons and the side insets (needs a real phone).
+  by the station rather than told to agents; dialog close buttons and the side insets
+  (needs a real phone). (A scrubbed diagnostic export was on this list: it is the next
+  section.)
 - Held for the owner: the one-line header and composer at rest; the terminal's command
   box; and the rows marked `needs owner` or `declined` in `ENHANCEMENTS.md`.
+
+## The station check as a text to share (17 Dec 2026, from the review of 0.4.39: `ENHANCEMENTS.md`, F-10)
+
+The check was there (`spandeck doctor`, and "Check this station" in the deck). What it says
+is the owner's to read: it names the station, its folders, the Tailscale account and
+address, the vault's address, a variable's name, where each agent program is, and what a
+program printed when it failed. The bug template asked for it in an issue, on a public
+repository. What was missing is the same check as a text a person can read and then share.
+
+- **Where.** `spandeck doctor --export` prints it. In the deck, the Station check dialog
+  has "Text to share…": the text is shown, to be read, with Copy under it. (Two presses and
+  not one: the text is read before it is on a clipboard, and a browser lets a page copy
+  only as its owner presses.) Both are the station's `station.doctor.export`, so both say
+  the same; the command line's also has the release host's line, as `spandeck doctor` has.
+- **An allow-list, not a block-list.** The text is not the check with the private parts
+  taken out. Taking out needs a list of what to look for (a path, an address, a key's
+  shape), and whatever the list forgot is published, by somebody who was told it was safe.
+  So the text is built from the other end, and only three things can be in it:
+  - words that are in spandeck itself: a check's name, and a reason the check chooses from
+    the ones written beside it in the program;
+  - numbers the station counted or measured;
+  - a version, when it has the shape of one, and where a thing is, as a shape (below).
+  A check's own words (`detail`) are free text, and the text to share never reads them:
+  each check says both, apart (doctor_export.rs: `Shared`, whose words are the program's,
+  and `Figure`, which can be made from a number, a version or a path's shape and from no
+  other text). A check that is added must say both, or it does not compile. Where it was a
+  choice between leaving a fact out and guessing that it is safe, it is left out.
+- **What goes in:**
+  - spandeck's version, its protocol number, the database's schema and the newest;
+  - the kind of machine (`linux`, `macos`, `windows`; `x86_64`, `aarch64`), as the program
+    was built for it. Not the system's own version: that would be read from the machine;
+  - the day it was made (UTC);
+  - where the state and config folders are, as a shape;
+  - how many checks failed, warned and passed;
+  - each check: `ok`, `warn` or `FAIL`, its name, its reason, and its figures: the schema
+    numbers, a version of git and of each agent program, where an agent program is (as a
+    shape), the version of spandeck's hooks, days left on the Tailscale key and on the
+    HTTPS certificate, how many addresses the deck is served on, how many seconds another
+    station's clock is ahead or behind, the newest release the release host named.
+- **A version** is two to four numbers with dots between. An ending is kept only if it is
+  `alpha`, `beta`, `rc`, `pre`, `preview`, `dev` or `nightly` with a number; any other is a
+  word somebody chose, and is replaced by "(its ending is left out)". Four numbers that
+  could be an address are not a version.
+- **A path's shape.** The home folder is `~`. A folder is named only if it is on a fixed
+  list of usual ones (`bin`, `.local`, `state`, `usr`, `opt`, `Library`, `AppData`, `.nvm`
+  and the like), and a file only if it is an agent program's or git's own name; everything
+  else, however many folders, is one `…`. So `~/.local/state/spandeck`, `~/…/state`,
+  `/home/…/.local/bin/claude`. What is written is the list's word, never the path's.
+- **What never does:** the names of this station and of other stations (a clock that
+  differs is "another station"), of users and Tailscale accounts, of projects and panes;
+  the home folder and any path as it stands; IP and Tailscale addresses, domain names, the
+  deck's addresses and its HTTPS name, the vault's and the release host's addresses, any
+  URL; tokens, keys, and anything shaped like one; the names and the values of
+  environment variables (`[pane_env]`, the shell's); the process id; an expiry's date
+  (the days left are said); the reason HTTPS is off as the station was told it; and
+  everything an agent, a session, a program or another station said, a program's error
+  included ("it does not start (its error is left out)"). The ship's log, notices,
+  messages and history are not read at all.
+- **It says so itself.** The text begins by saying that it was scrubbed, what was left
+  out and what was kept, and "Read it before you share it." A reason is therefore short;
+  the station's own `spandeck doctor` says the rest to its owner.
+- **Whose it is.** `station.doctor.export` is the owner's: on no agent's list, no
+  station's and not the read-only list, though `station.doctor`, which says more, is on
+  the read-only one. What leaves the station in the owner's name is the owner's to ask
+  for. It only reads. From another station's deck it arrives as the owner's forwarded
+  request; a deck offers the button only for a station that says it has it (`caps`:
+  `doctor_export`). The deck puts the text on the page as text.
+- **The command succeeds when it has printed the text**, whatever the checks found
+  (`spandeck doctor` itself ends with 1 when a required check fails): a failed check is
+  when the text is wanted. `--export` and `--fix` are not given together.
+- **The bug template** asks for this text now, not for `spandeck doctor`.
+- **Tests.** A station whose name, folders, project, pane and a key-shaped value are
+  known (the key as a variable's name, which the check names, and in an agent's note and
+  last words): the check itself has the name, the folders, the key and an address; the
+  text has none of them, and has the version, the kind of machine and every check's name
+  and state with a reason; the command line prints the same; an agent is refused it. In a
+  browser: the button, the text as one text node, Copy, and a phone's width. Three of the
+  rules above by themselves (a version, a path's shape, the text never reading `detail`),
+  and the method lists.
+- **Two things of the dialog, found in this test's pictures.** It opened at its end: a
+  dialog gives the keys to its first button, and its first button is now its last line. It
+  opens at its top. And on a wide screen a check's name was broken inside a word ("dae"
+  over "mon") since what was found may break anywhere (the section before this): where
+  there is room for three columns, a name breaks only between its words.
+- **Not done.** The system's version (macOS 15, a distribution's name) is not in the text,
+  nor the count of panes or stations: nobody has needed them yet, and each is one more
+  thing to be sure of. A fact that turns out to be needed is added as a `Figure`, with its
+  rule.

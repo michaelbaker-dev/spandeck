@@ -1618,8 +1618,36 @@ async function doctorPanel(where) {
   const st = (typeof where === 'string' && where) || S.route.station || api.station;
   let d;
   try { d = await api.on(st, 'station.doctor'); } catch (e) { return toast(e.message, 'error'); }
-  dialog('Station check: ' + st, () => h('table', { class: 'table doctor-table' }, h('tbody', {}, d.checks.map(c => h('tr', {},
-    h('td', {}, h('span', { class: 'chip ' + (c.ok ? 'ok' : c.required ? 'bad' : 'warn') }, c.ok ? 'ok' : c.required ? 'fail' : 'warn')), h('td', {}, c.name), h('td', { class: 'muted' }, c.detail))))), { wide: true });
+  const made = dialog('Station check: ' + st, () => h('div', {}, h('table', { class: 'table doctor-table' }, h('tbody', {}, d.checks.map(c => h('tr', {},
+    h('td', {}, h('span', { class: 'chip ' + (c.ok ? 'ok' : c.required ? 'bad' : 'warn') }, c.ok ? 'ok' : c.required ? 'fail' : 'warn')), h('td', {}, c.name), h('td', { class: 'muted' }, c.detail))))),
+    hasCap(st, 'doctor_export') ? doctorShare(st) : null), { wide: true });
+  // A dialog gives the keys to its first button, which here is the last
+  // thing in it: the check is read from its top all the same.
+  made.body.scrollTop = 0;
+}
+
+// The check as a text to share, in a public issue for one (the station's
+// doctor_export.rs: its own words and numbers, with every name, path,
+// address and key left out). It is shown first, to be read; Copy is a
+// button of its own under it. The text is the station's, and is put on the
+// page as text.
+function doctorShare(st) {
+  const out = h('div', { class: 'doctor-share' });
+  const make = h('button', { type: 'button', class: 'doctor-share-make', onclick: async () => {
+    make.disabled = true;
+    let r;
+    try { r = await api.on(st, 'station.doctor.export'); } catch (e) { make.disabled = false; return toast(e.message, 'error'); }
+    const text = String(r?.text || '');
+    const pre = h('pre', { class: 'doctor-share-text', tabIndex: 0, 'aria-label': 'The check as a text to share' });
+    pre.textContent = text;
+    const copy = h('button', { type: 'button', class: 'primary doctor-share-copy', onclick: () => copyText(text, 'Copied the text to share') }, 'Copy');
+    out.replaceChildren(
+      h('p', { class: 'muted doctor-share-says' }, 'This is the check with every name, path, address and key left out, for an issue or a message. Read it before you share it.'),
+      pre, h('div', { class: 'row end' }, copy));
+    copy.focus();
+  } }, 'Text to share…');
+  out.append(h('p', { class: 'muted doctor-share-says' }, 'To report a problem: the check as a text with nothing private in it.'), h('div', { class: 'row end' }, make));
+  return out;
 }
 
 // ----------------------------------------------------------- agent setup

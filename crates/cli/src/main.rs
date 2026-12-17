@@ -58,6 +58,12 @@ enum Cmd {
         /// Fix what needs an administrator: asks for your password with sudo.
         #[arg(long)]
         fix: bool,
+        /// Print the check as a text to share, in a public issue for one:
+        /// versions, the kind of machine, each check's state and a short
+        /// reason. No name, path, address, key or program's own words is
+        /// in it, and it says so at its top. Read it before you share it.
+        #[arg(long, conflicts_with = "fix")]
+        export: bool,
     },
     /// Print the Control Deck address (with the localhost token).
     Cc {
@@ -938,7 +944,17 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
                 s.trim_end().to_string()
             });
         }
-        Cmd::Doctor { fix } => {
+        // The text to share is the station's own (`station.doctor.export`):
+        // this command prints it and adds nothing. It was printed, so the
+        // command succeeded, whatever the checks found: a failed check is
+        // when the text is wanted.
+        Cmd::Doctor { export: true, .. } => {
+            let v = c.call("station.doctor.export", json!({"reach": true}))?;
+            show(j, &v, |v| {
+                v["text"].as_str().unwrap_or("").trim_end().to_string()
+            });
+        }
+        Cmd::Doctor { fix, .. } => {
             if fix {
                 fix_with_sudo()?;
             }
