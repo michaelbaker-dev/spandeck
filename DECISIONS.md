@@ -2970,6 +2970,9 @@ The owner: "I want to add a new pane type, a web browser. This shows a browser i
 
 - **The address box keeps the keys** (the owner's report the same day, from an iPad: "When trying to enter a web url it keeps loosing focus"). The deck gives the keys to its current pane whenever it draws itself again, and on a busy fleet that is often. A box being typed in inside a browser pane (the address, an answer to the page) gets them back instead, until a tap elsewhere, Enter or Escape.
 
+- **What is typed in the address box stays** (the owner, 16 Dec 2026: "it highlights the text and next letter I press erases the url I started typing"). The box selects its whole text when the owner comes to it; given the keys back after the deck drew itself again, it is as it was left, with the place in it.
+- **The browser does not tell sites it is run by a test** (the owner's picture of Google's "Couldn't sign you in. This browser or app may not be secure", the same day). A person uses it, through the deck. It is started without the mark Chrome puts on a browser a program drives (`navigator.webdriver`), and what it says of itself beside its name agrees with the name: Chrome, not "HeadlessChrome". Whether Google then lets a sign-in through is Google's to decide, and was not tried: no account of the owner's is signed in by anyone but the owner.
+
 Guarantee: no agent and no other station can look at or act in a browser pane, and no file of the station other than one the owner sent to that pane is handed to a page.
 
 Tests: `webpane.rs` (merge tier; a station with no browser fetches a stand-in from a stand-in list on the pane's own button, is asked about the sandbox, and runs it without only then; and a real Chrome: the picture, mouse, typing, copy, a page's question, a file up and a file saved, back, the pane's text, an agent refused, the deck's pane and address box); `rpc.rs` (the lists); `browser.rs` (what is typed in the address box).

@@ -155,6 +155,20 @@ fn a_browser_pane_shows_a_page_of_its_station_and_is_used_as_a_browser() {
         .unwrap();
     assert_eq!(jpeg[..3], [0xff, 0xd8, 0xff], "the picture is a JPEG");
 
+    // The page is shown a browser a person uses, which it is: not one
+    // that says it is run by a test, nor one with no window (the owner's
+    // picture, 16 Dec 2026: Google's "Couldn't sign you in. This browser
+    // or app may not be secure").
+    let says = wait_for("what the browser says of itself", 10, || {
+        let v = s.call("browser.do", json!({"pane": w.pane, "do": "self"}));
+        v["text"].as_str().map(str::to_string)
+    });
+    assert!(says.starts_with("false|"), "navigator.webdriver: {says}");
+    assert!(
+        !says.contains("Headless") && says.contains("Google Chrome"),
+        "{says}"
+    );
+
     // The mouse and the keyboard.
     w.click(90, 88, 1);
     w.title("clicked 1");
@@ -272,6 +286,23 @@ fn a_browser_pane_shows_a_page_of_its_station_and_is_used_as_a_browser() {
         page.js("document.activeElement === document.querySelector('.web-url')"),
         true,
         "the address box kept the keys"
+    );
+    // And what was typed into it, with the place in it: the next letter
+    // goes after the others, not over them.
+    page.js("(u => { u.value = 'www.'; u.setSelectionRange(4, 4); u.dispatchEvent(new Event('input', { bubbles: true })); })(document.querySelector('.web-url'))");
+    s.call(
+        "pane.spawn",
+        json!({"program": "/bin/sh", "name": "a third"}),
+    );
+    page.wait(
+        "the deck to draw the third pane",
+        "[...document.querySelectorAll('.side-row')].some(r => /a third/.test(r.innerText))",
+    );
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    assert_eq!(
+        page.js("(u => [document.activeElement === u, u.value, u.selectionStart, u.selectionEnd])(document.querySelector('.web-url'))"),
+        json!([true, "www.", 4, 4]),
+        "what was typed in the address box stays, and is not selected to be typed over"
     );
     page.js(&format!(
         "(() => {{ const u = document.querySelector('.web-url'); u.value = '127.0.0.1:{port}/two.html'; u.form.requestSubmit(); }})()"

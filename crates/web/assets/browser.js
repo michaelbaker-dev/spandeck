@@ -37,7 +37,18 @@ export function browserFace(pane, env) {
   const url = h('input', { class: 'web-url', type: 'text', inputmode: 'url', autocapitalize: 'off', autocomplete: 'off', spellcheck: false, 'aria-label': 'Address', placeholder: 'An address, or words to search for' });
   const form = h('form', { class: 'web-go', onsubmit: (e) => { e.preventDefault(); const to = url.value.trim(); if (!to) return; act('navigate', { url: to }); keys.focus({ preventScroll: true }); } }, url);
   url.setAttribute('spellcheck', 'false');
-  url.addEventListener('focus', () => url.select());
+  // Come to by the owner, the address is selected whole, to be typed over.
+  // Given back after the deck drew itself again, it is as it was left: what
+  // was typed stays, and the place in it (the owner's report, 16 Dec 2026:
+  // "it highlights the text and next letter I press erases the url I started
+  // typing").
+  let givingBack = false, place = null;
+  const keepPlace = () => { if (document.activeElement === url) place = [url.selectionStart, url.selectionEnd]; };
+  for (const ev of ['input', 'keyup', 'pointerup', 'select']) url.addEventListener(ev, keepPlace);
+  url.addEventListener('focus', () => {
+    if (!givingBack) { url.select(); place = null; return; }
+    if (place) { try { url.setSelectionRange(place[0], place[1]); } catch (e) {} }
+  });
   // Where typing goes: a box nobody sees, so that a phone's keyboard, a
   // keyboard that composes letters and dictation all arrive as text.
   const keys = h('textarea', { class: 'web-keys', 'aria-label': 'Type into the page', autocapitalize: 'off', autocomplete: 'off', autocorrect: 'off', spellcheck: false, rows: 1 });
@@ -180,7 +191,10 @@ export function browserFace(pane, env) {
   const elsewhere = (e) => { if (held && e.target !== held) held = null; };
   document.addEventListener('pointerdown', elsewhere, true);
   v.focus = () => {
-    if (held && v.el.contains(held)) { if (document.activeElement !== held) held.focus({ preventScroll: true }); return; }
+    if (held && v.el.contains(held)) {
+      if (document.activeElement !== held) { givingBack = true; try { held.focus({ preventScroll: true }); } finally { givingBack = false; } }
+      return;
+    }
     if (!coarse()) keys.focus({ preventScroll: true });
   };
   v.insert = (text) => { if (text) send({ t: 'text', text }); };
@@ -245,7 +259,7 @@ export function browserFace(pane, env) {
     again.title = s.loading ? 'Stop loading' : 'Load this page again';
     again.setAttribute('aria-label', again.title);
     bar.classList.toggle('loading', !!s.loading);
-    if (document.activeElement !== url && url.value !== s.url) url.value = s.url === 'about:blank' ? '' : s.url;
+    if (document.activeElement !== url && held !== url && url.value !== s.url) url.value = s.url === 'about:blank' ? '' : s.url;
     url.title = s.title || '';
     if (s.error) words(s.error, /^(Downloading|Unpacking|Asking) /.test(s.error) ? null : 'Try again', retry, offer(s), s.fix === 'sandbox' ? s.fix_cmd : null); else msg.hidden = true;
     if (s.note && s.note.id !== v.noted) { v.noted = s.note.id; env.toast(s.note.text); }

@@ -876,6 +876,10 @@ fn start_chrome(
             "--disable-features=Translate",
             // No question from the system's own key store, on a machine
             // nobody may be sitting at.
+            // A person uses this browser, through the deck: it is not a
+            // test being run, and does not tell sites that it is one (some
+            // refuse a sign-in to a browser that says so).
+            "--disable-blink-features=AutomationControlled",
             "--password-store=basic",
             "--use-mock-keychain",
             "--window-size=1280,800",
@@ -1284,7 +1288,7 @@ impl Service {
                 .call(
                     s,
                     "Emulation.setUserAgentOverride",
-                    json!({"userAgent": agent}),
+                    json!({"userAgent": agent, "userAgentMetadata": agent_hints(&agent)}),
                 )
                 .await;
         }
@@ -1872,6 +1876,15 @@ impl Service {
                         let text: String = text.chars().take(1 << 20).collect();
                         return json!({"ok": true, "text": text});
                     }
+                    // What the page is told of the browser (a test's question).
+                    "self" => {
+                        let text = cdp
+                            .call(s, "Runtime.evaluate", json!({"expression": "[navigator.webdriver, navigator.userAgent, (navigator.userAgentData ? navigator.userAgentData.brands.map(b => b.brand).join(',') : 'Google Chrome (no hints on this page)')].join('|')", "returnByValue": true}))
+                            .await
+                            .ok()
+                            .and_then(|v| v["result"]["value"].as_str().map(str::to_string));
+                        return json!({"ok": true, "text": text});
+                    }
                     other => return json!({"ok": false, "error": format!("unknown: {other}")}),
                 }
             }
@@ -2056,6 +2069,36 @@ pub fn address(typed: &str) -> String {
 
 /// `spandeck browser-service`: the station's browser, for as long as a
 /// pane has a page of it.
+/// What a Chrome says of itself beside its name (its "client hints"), made
+/// to agree with the name it gives: its version, and the machine's kind.
+/// Left to itself a Chrome with no window gives "HeadlessChrome" here.
+fn agent_hints(agent: &str) -> Value {
+    let full = agent
+        .split("Chrome/")
+        .nth(1)
+        .and_then(|v| v.split_whitespace().next())
+        .unwrap_or("0.0.0.0");
+    let major = full.split('.').next().unwrap_or("0");
+    let brands = |v: &str| {
+        json!([
+            {"brand": "Chromium", "version": v},
+            {"brand": "Google Chrome", "version": v},
+            {"brand": "Not=A?Brand", "version": if v == major { "24" } else { "24.0.0.0" }},
+        ])
+    };
+    json!({
+        "brands": brands(major),
+        "fullVersionList": brands(full),
+        "fullVersion": full,
+        "platform": match std::env::consts::OS { "macos" => "macOS", "windows" => "Windows", _ => "Linux" },
+        "platformVersion": "",
+        "architecture": if std::env::consts::ARCH == "aarch64" { "arm" } else { "x86" },
+        "bitness": "64",
+        "model": "",
+        "mobile": false,
+    })
+}
+
 /// The program this service is, as it was on disk when the service started.
 static BORN: std::sync::OnceLock<Option<(PathBuf, u64, std::time::SystemTime)>> =
     std::sync::OnceLock::new();
