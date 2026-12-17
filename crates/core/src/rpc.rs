@@ -263,6 +263,7 @@ const NEEDS_DATABASE: &[&str] = &[
     "recipe.cancel",
     "note.add",
     "roles.send",
+    "roles.give",
 ];
 
 /// The owner's calls that change nothing but are not on the read-only list
@@ -566,6 +567,7 @@ mod roles_calls {
             "roles.reset",
             "roles.remove",
             "roles.send",
+            "roles.give",
         ] {
             for authority in [Authority::Agent, Authority::ReadOnly, Authority::Peer] {
                 assert!(!allowed(authority, method), "{authority:?} {method}");
@@ -579,7 +581,13 @@ mod roles_calls {
         assert!(allowed(Authority::Agent, "role"));
         assert!(!allowed(Authority::Peer, "role"));
         assert!(!allowed(Authority::ReadOnly, "role"));
-        for method in ["roles.set", "roles.reset", "roles.remove", "roles.send"] {
+        for method in [
+            "roles.set",
+            "roles.reset",
+            "roles.remove",
+            "roles.send",
+            "roles.give",
+        ] {
             assert!(!reads(method), "{method}");
         }
     }
@@ -2894,6 +2902,11 @@ impl Daemon {
             // The owner asks for a pane to be sent its role again.
             "roles.send" => {
                 self.role_send(s(&params, "pane")?, by, crate::roledoc::Send::Again)
+                    .await?
+            }
+            // The owner gives a running pane a role, or takes it away.
+            "roles.give" => {
+                self.role_give(s(&params, "pane")?, opt(&params, "role").unwrap_or(""), by)
                     .await?
             }
             "roles.push" => {

@@ -21,7 +21,7 @@ import { lookState, setDoc, pageLook, paneLook, applyPage, applyChatFrame, apply
 import { lookEditor } from './lookedit.js';
 import { phoneLook } from './phonelook.js';
 import { toolsPanel } from './tools.js';
-import { rolesPanel, rolePick } from './roles.js';
+import { rolesPanel, rolePick, rolesKnown } from './roles.js';
 import { initFiles, openFiles, filesSync, filesBusy, downloadFile } from './files.js';
 import { initViews, isView, viewKind, cleanView, viewLabel, viewName, viewState, viewCell, viewIcon, viewsBeforeRender, viewsAfterRender, addPaneDialog, dotKeyDialog } from './viewpanes.js';
 import { perfPage, gather, anyTrouble, keyInfo, keySteps, signInWords, lanOf, TS_MACHINES, clockWords, refreshTook, refreshAsked, refreshCorrected } from './perf.js';
@@ -781,6 +781,32 @@ function reattach(st, id) { for (const t of S.terms.values()) if (t.station === 
 // The file explorer (files.js), opened at a pane's folder on its station.
 const filesFor = (st, p) => openFiles(st, p);
 
+// A pane's role, given while it runs (roles.give): the role library as a
+// menu, at the chip that says the role. The pane is sent the role, marked
+// as taking the place of the one before, and the project's other agents
+// are told in a line who is now what.
+const canGiveRole = (st, p) => !p.exited && !p.browser && p.agent !== 'shell' && hasCap(st, 'role_give') && hasCap(api.station, 'roles');
+async function roleMenu(e, st, p) {
+  e.preventDefault?.();
+  const r = e.currentTarget?.getBoundingClientRect?.(), x = r && r.width ? r.left : e.clientX, y = r && r.width ? r.bottom + 2 : e.clientY;
+  const roles = await rolesKnown(api);
+  const said = (v) => toast(!v.changed ? `${p.name} already has that role.`
+    : `${p.name} ${v.role ? 'is now the ' + v.role : 'has no role now'}${v.sent ? ' and was told' : ''}${v.told?.length ? `; ${v.told.join(', ')} ${v.told.length === 1 ? 'was' : 'were'} told too` : ''}.`);
+  const give = (role) => rpc(st, 'roles.give', { pane: p.id, role }).then(said);
+  const fresh = (role) => confirmBox(`Start ${p.name} afresh as the ${role}?`, `The agent is started again in this pane with an empty conversation, and sent the ${role} role as the first thing it reads. Nothing from the conversation it has now is carried over; that one stays in the archive.`, 'Start afresh',
+    () => rpc(st, 'pane.set', { pane: p.id, role }).then(() => rpc(st, 'pane.restart', { pane: p.id, fresh: true })).then(() => { reattach(st, p.id); toast(`${p.name} was started afresh as the ${role}.`); }));
+  showMenu(x, y, [
+    { title: `Role for ${p.name}` },
+    ...roles.map(x => ({ label: (p.role === x.name ? '✓ ' : '') + x.name, hint: x.kind === 'visit' ? 'one review' : x.source === 'own' ? 'yours' : undefined, action: () => give(x.name) })),
+    !roles.some(x => x.name === p.role) && p.role ? { note: `${p.role} is not in the role library: nothing is sent for it.` } : null,
+    { label: (p.role ? '' : '✓ ') + 'No role', action: () => give('') },
+    '-',
+    p.role && roles.some(x => x.name === p.role) ? { label: `Start afresh as the ${p.role}…`, action: () => fresh(p.role) } : null,
+    p.role ? { label: 'Send its role again', action: () => rpc(st, 'roles.send', { pane: p.id }).then(v => toast(v.sent ? `Sent ${p.name} its role (${v.role}).` : `Nothing was sent to ${p.name}: ${v.why}`, v.sent ? 'info' : 'error')) } : null,
+    { label: 'Read or change the prompts…', action: openRoles },
+  ]);
+}
+
 function paneMenu(e, st, p, where, term) {
   const s = stateOf(p), agent = p.agent !== 'shell', alive = !p.exited;
   const act = (m, extra) => () => rpc(st, m, { pane: p.id, ...extra }).then((r) => {
@@ -843,6 +869,7 @@ function paneMenu(e, st, p, where, term) {
     !p.browser && { label: 'Send it a message', action: () => messageDialog(st, p) },
     // Its role's prompt, again (after a compaction, or after the owner
     // changed the role): only where the station sends roles.
+    canGiveRole(st, p) && { label: 'Role…', hint: p.role || 'none', action: () => roleMenu(e, st, p) },
     agent && alive && p.role && hasCap(st, 'roles') && { label: 'Send its role again', hint: p.role, action: () => rpc(st, 'roles.send', { pane: p.id })
       .then(r => toast(r.sent ? `Sent ${p.name} its role (${r.role}, the ${r.text} text)` : `Nothing was sent to ${p.name}: ${r.why}`, r.sent ? 'info' : 'error')) },
     { label: 'Rename', action: () => renameDialog(st, p) },
@@ -1065,11 +1092,16 @@ function newProjectDialog(st) {
     const addRow = (n = '', a = 'claude', r = '') => rows.append(h('div', { class: 'slot' },
       h('input', { placeholder: 'pane name', value: n, 'aria-label': 'Pane name' }),
       h('select', { 'aria-label': 'Agent' }, AGENT_CHOICES.map(([x, label]) => h('option', { value: x, selected: x === a }, label))),
-      h('input', { placeholder: 'role (optional)', value: r, 'aria-label': 'Role' }),
+      roleSelect(r),
       h('button', { type: 'button', class: 'icon-btn', title: 'Remove', onclick: (e) => e.target.closest('.slot').remove() }, '✕')));
-    addRow('dev', 'claude', 'author');
+    // A role is one of the role library's, by name: a name it does not have
+    // sends nothing, so none can be typed.
+    let known = [];
+    const roleSelect = (r) => h('select', { 'aria-label': 'Role' }, h('option', { value: '' }, '(no role)'), known.map(x => h('option', { value: x.name, selected: x.name === r }, x.title === x.name ? x.name : `${x.title} (${x.name})`)));
+    if (hasCap(st, 'roles')) rolesKnown(api).then((r) => { known = r; rows.querySelectorAll('select[aria-label="Role"]').forEach(el => el.replaceWith(roleSelect(el.value))); }, () => {});
+    addRow('dev', 'claude', '');
     const submit = async () => {
-      const panes = [...rows.children].map(r => { const [n, a, ro] = r.querySelectorAll('input,select'); return { name: n.value.trim(), agent: a.value, role: ro.value.trim() || undefined }; }).filter(p => p.name);
+      const panes = [...rows.children].map(r => { const [n, a, ro] = r.querySelectorAll('input,select'); return { name: n.value.trim(), agent: a.value, role: ro.value || undefined }; }).filter(p => p.name);
       const v = await rpc(st, 'project.new', { path: path.value.trim(), name: name.value.trim() || undefined, panes, open: true });
       close();
       toast(`Project ${v.name} is open`);
@@ -3476,7 +3508,7 @@ function getTerm(st, p, where, mode) {
   let t = S.terms.get(key);
   if (!t) {
     const lost = where !== 'phone-fit' ? null : () => { const k = `${st}/${p.id}`; phoneFit.delete(k); phoneAuto.delete(k); phoneBefore.delete(k); phoneMine.delete(k); phoneTaken.add(k); update(); };
-    t = new PaneTerm(api, st, p, { mode, typeWhileWatching: where === 'phone', natural: where === 'phone', flow: where === 'phone' || where === 'phone-fit', onLost: lost, face: !p.browser && (where === 'leaf' || where === 'zoom') ? (term) => chatToggle(st, term.pane) : null, agentsOf: (pane) => agentRows(st, pane), onMenu: (e, term) => paneMenu(e, st, term.pane, where, term), onUsage: (term) => usageDialog(st, term.pane), onFiles: (term) => (hasCap(st, 'files') ? () => filesFor(st, term.pane) : null), onFocus: (term) => { S.focused = `${st}/${term.pane.id}`; }, onAttached: (term) => keyboardBack(st, term), onPaste: (term) => pasteInto(term) });
+    t = new PaneTerm(api, st, p, { mode, typeWhileWatching: where === 'phone', natural: where === 'phone', flow: where === 'phone' || where === 'phone-fit', onLost: lost, face: !p.browser && (where === 'leaf' || where === 'zoom') ? (term) => chatToggle(st, term.pane) : null, agentsOf: (pane) => agentRows(st, pane), onMenu: (e, term) => paneMenu(e, st, term.pane, where, term), onRole: (pane, e) => (e ? roleMenu(e, st, pane) : canGiveRole(st, pane)), onUsage: (term) => usageDialog(st, term.pane), onFiles: (term) => (hasCap(st, 'files') ? () => filesFor(st, term.pane) : null), onFocus: (term) => { S.focused = `${st}/${term.pane.id}`; }, onAttached: (term) => keyboardBack(st, term), onPaste: (term) => pasteInto(term) });
     S.terms.set(key, t);
     t._fresh = true;
     t.setLink(linkPaneWords(api.link()));
@@ -3719,6 +3751,8 @@ function watchView(st, project, opts = {}) {
     return h('a', { class: `watch-agent ${s} c${nth.get(p.id) % 4}` + (p.project !== project ? ' guest' : ''), href: paneUrl(st, p.id), role: 'listitem', dataset: opts.at ? { agent: p.id } : { pane: p.id }, 'aria-label': `Open ${paneSays(p)}`, ...opens(p), oncontextmenu: (e) => { e.preventDefault(); paneMenu(e, st, p, 'tile'); } },
       h('div', { class: 'watch-agent-head' }, dot(p), h('b', { class: 'watch-agent-name' }, p.name),
         h('span', { class: 'muted small' }, `${p.agent_name || p.agent} · ${STATE_LABEL[s] || s} ${ago(p.state_since_ms)}`),
+        canGiveRole(st, p) ? h('button', { type: 'button', class: 'chip role-chip' + (p.role ? '' : ' none'), 'aria-haspopup': 'menu', 'aria-label': p.role ? `Role of ${p.name}: ${p.role}. Change it` : `${p.name} has no role. Give it one`, onclick: (e) => { e.preventDefault(); e.stopPropagation(); roleMenu(e, st, p); } }, (p.role || 'role') + ' ▾')
+          : p.role ? h('span', { class: 'chip' }, p.role) : null,
         p.project !== project ? h('span', { class: 'chip guest', title: `This agent is in ${p.project}, which is linked with ${project}` }, 'from ' + p.project) : null),
       does || cost ? h('div', { class: 'watch-does small' + (s === 'needs_you' || s === 'error' ? ' attn' : ' muted') }, h('span', { class: 'watch-does-text' }, does), cost ? h('span', { class: 'watch-cost', title: usageTitle(u) }, does ? ' · ' + cost : cost) : null) : null);
   };
@@ -4468,7 +4502,7 @@ function layoutView(key) {
     lay.project ? linkedChip(lay.station, (S.projects.get(lay.station) || []).find(pr => pr.name === lay.project)) : null,
     hiddenStrip(ctx),
     h('span', { class: 'grow' }),
-    h('button', { class: 'add-pane', title: 'Add a pane to this layout: an agent, a shell, Files or Watch', onclick: () => addPaneDialog(lay) }, '＋ Add pane'),
+    h('button', { class: 'add-pane', title: 'Add a pane to this layout: an agent, a shell, a web browser, Files or Watch', onclick: () => addPaneDialog(lay) }, '＋ Add pane'),
     h('button', { class: 'toggle' + (ctx.arrange ? ' on' : ''), 'aria-pressed': String(ctx.arrange), title: 'Move panes around by dragging them', onclick: () => { arranging = ctx.arrange ? null : lay.key; render(); } }, ctx.arrange ? 'Done arranging' : 'Arrange'),
     h('button', { class: 'toggle' + (c.lines ? ' on' : ''), 'aria-pressed': String(!!c.lines), title: 'Draw lines between panes whose agents are talking', onclick: () => { c.lines = !c.lines; saveLayout(lay); render(); } }, c.lines ? 'Lines: on' : 'Lines: off'),
     h('button', { class: 'icon-btn', title: 'Layout menu', 'aria-label': 'Layout menu', onclick: (e) => layMenu(e, lay) }, '⋮'));
@@ -5681,6 +5715,7 @@ initFiles({
 initChips({ api, hasCap, isPhone, vault: (st) => S.fleet.stations.find(s => s.station === st)?.vault || null, openVault: vaultPanel, openAgents: agentsPanel, openInbox: inboxPanel });
 initChat({
   files: (st, p) => (hasCap(st, 'files') ? () => filesFor(st, p) : null),
+  role: (st, p, e) => (e ? roleMenu(e, st, p) : canGiveRole(st, p)),
   api, hasCap, isPhone, update, go, paneUrl, rpc, findPane, paneMenu, stationColour, usage: usageDialog, online, onlineStations, panesOf, freeName, lastSessionNote, pref, setPref,
   AGENTS: AGENT_CHOICES,
   approvals: () => S.approvals,

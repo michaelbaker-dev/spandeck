@@ -1176,7 +1176,10 @@ export class PaneTerm {
       // What kind of pane this is, in a word: its terminal (its other face says Chat).
       kindTag(p.browser ? 'web' : 'term'),
       p.agent !== 'shell' ? h('span', { class: 'chip' }, p.agent_name) : null,
-      p.role ? h('span', { class: 'chip' }, p.role) : null,
+      // Its role: a button where the owner can give it another (app.js).
+      this.opts.onRole && this.opts.onRole(p, null)
+        ? h('button', { type: 'button', class: 'chip role-chip' + (p.role ? '' : ' none'), 'aria-haspopup': 'menu', 'aria-label': p.role ? `Role of ${p.name}: ${p.role}. Change it` : `${p.name} has no role. Give it one`, title: p.role ? 'Its role in the project. Press to give it another.' : 'It has no role. Press to give it one.', onclick: (e) => { e.stopPropagation(); this.opts.onRole(this.pane || p, e); } }, (p.role || 'role') + ' ▾')
+        : p.role ? h('span', { class: 'chip' }, p.role) : null,
       this.guest ? h('span', { class: 'chip guest', title: `A guest in this layout: this pane is ${this.guest}` }, this.guest) : null,
       h('span', { class: 'strip-activity' }, activity),
       // The folder its program was started in; a long path loses its beginning.

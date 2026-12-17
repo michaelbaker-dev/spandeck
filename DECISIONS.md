@@ -2995,3 +2995,20 @@ The owner, of a film playing in a pane: "thats working, but I cant hear the audi
 - **Tests.** `webpane.rs`, merge tier: a station's whole Chrome plays a page's note and moving bar; in a browser showing the deck the sound button is pressed; the pane is then a stream that plays and has the note in it; turned off, it is pictures and the station sends nothing. Made to fail once (a silent page). `browser.rs`: the addresses put into the station's half.
 - **Not built:** sound on a Windows station (there are no browser panes there); a stream through an SSH link; turning itself on when a page plays; a setting for the hold.
 - **Not verified:** see README, "Not verified".
+
+### A role for a pane that is running (17 Dec 2026, the owner's request)
+
+The owner: "I want to add these after also, I should be able to set a role and workflow on how they should communicate", and "I WANT to do this right from the layout window or watch window".
+
+- **A pane that is running is given a role** (`roles.give`), from the chip that says its role: on its header in Chat and in Terminal, on its row in Watch, and in its menu. Before this a role was given only when a pane was started.
+- **The new role says it takes the place of the old.** A conversation under way has the earlier role in it; the message's second line says which holds. Tools surveyed (Dec 2026) have no way to give a running agent another role, and agents are known to drift back to what they were told first, so the menu also offers the pane started afresh in its role, with an empty conversation.
+- **The project's other agents are told, in a line.** What they were sent names the roles as they were then.
+- **A name the role library does not have is refused**, where `pane.set` took any word: it would send nothing.
+- **The owner's only**, as every `roles.` call but an agent's own `role` is.
+- **A new project's panes take their role from the library too**: the box where a role was typed (and began with "author", which is no role) is a list.
+- **Not built yet, of the same request**: a project's workflow (who hands work to whom, review rounds, the owner's sign-off) drawn as a diagram and held to by the station; the role sent again by itself after an agent shortens its conversation; `spandeck roles give` on the command line.
+
+### A web browser where a pane is added, and a setting that can be read (17 Dec 2026, found by the owner)
+
+- **"Add a pane" in a layout offers a web browser**, beside an agent and a shell: one that is open, or a new one. It offered none; a browser pane could be made only from "New pane".
+- **The station's "Web browser…" setting draws each choice as a card**, its dot beside its words. A box in a dialog is as wide as the dialog unless told otherwise, and the dot was: the words were pushed out of the dialog. This was not looked at in a browser when it was built; a test now opens both dialogs in one and measures where the words are, and saves pictures of them when asked.

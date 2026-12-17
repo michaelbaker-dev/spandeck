@@ -153,6 +153,28 @@ Send a pane its role's prompt again, filled as of now.
 `{sent: false, why}` when the pane has no role, runs no agent, has ended, or its role's name is
 not in the library.
 
+### `roles.give {pane, role}`
+
+Give a pane that is running a role, or with an empty `role` take its role away. The owner's only.
+The pane is sent the role's prompt with one line under its first: "This is your role from now
+on. It replaces any role you were given before in this conversation." The project's other
+agents that are running are each sent one line from the owner ("the pane `codex` is now this
+project's critic (it was its builder)"), since the prompt they were sent names the roles as they
+were.
+
+```json
+{"pane": "p01…", "name": "codex", "role": "critic", "was": null, "changed": true, "sent": true, "told": ["dev"]}
+```
+
+`{changed: false}` and nothing sent when the pane already has that role. `invalid` for a role
+the library does not have, a pane that runs no agent, and one that has ended. A station that
+has the call says so with the ability `role_give`.
+
+In the deck it is the chip that says a pane's role (or "role" where it has none): on its
+header, in Chat and in Terminal, and on its row in Watch; and **Role…** in a pane's menu. The
+menu also starts the pane afresh in its role (`pane.set {role}`, then `pane.restart {fresh}`: a
+new conversation is sent its role as any pane started with one is).
+
 ## When a prompt is sent without being asked
 
 A pane is sent its role once, when it is started with one: `pane.spawn` with `role`, a
@@ -169,7 +191,8 @@ then the filled prompt; for a pane of the pair recipe, the recipe's own line aft
   to) is.
 - **A pair's panes are sent theirs by the recipe**, which waits for a brief; from then they are
   as any other pane.
-- `pane.set {role}` changes a pane's role and sends nothing: `roles.send` does.
+- `pane.set {role}` changes a pane's role and sends nothing: `roles.send` does, and `roles.give`
+  does both and tells the others.
 
 ## The agent's call
 

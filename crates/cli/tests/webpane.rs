@@ -108,8 +108,6 @@ fn site() -> u16 {
                 "/two.html" => ("text/html", "<!doctype html><title>Page two</title>two"),
                 "/notes.txt" => ("text/plain", "these are the notes\n"),
                 "/tone.html" => ("text/html", TONE),
-                "/film.html" => ("text/html", "<!doctype html><title>film</title><body style='margin:0;background:#222;color:#fff;font:20px sans-serif'><button id=go style='position:absolute;left:20px;top:20px;width:200px;height:60px'>Play</button><p style='position:absolute;left:20px;top:560px'>Words under the film that do not move. Lorem ipsum dolor sit amet.</p><script>go.onclick=async()=>{const c=document.createElement('canvas');c.width=640;c.height=360;const x=c.getContext('2d');let n=0,on=true;(function d(){x.fillStyle='hsl('+(n*3%360)+',60%,40%)';x.fillRect(0,0,640,360);x.fillStyle='#fff';x.fillRect((n++*7)%640,0,30,360);if(on)requestAnimationFrame(d)})();const a=new AudioContext(),o=a.createOscillator(),dst=a.createMediaStreamDestination();o.frequency.value=440;o.connect(dst);o.start();const st=c.captureStream(30);st.addTrack(dst.stream.getAudioTracks()[0]);const r=new MediaRecorder(st,{mimeType:'video/webm'}),parts=[];r.ondataavailable=e=>parts.push(e.data);r.start();await new Promise(z=>setTimeout(z,2500));r.stop();await new Promise(z=>r.onstop=z);on=false;const v=document.createElement('video');v.src=URL.createObjectURL(new Blob(parts,{type:'video/webm'}));v.loop=true;v.style='position:absolute;left:20px;top:100px;width:800px;height:450px';document.body.append(v);await v.play();document.title='film playing'}</script>"),
-                "/size.html" => ("text/html", "<!doctype html><title>size</title><body style='margin:0;background:#024;color:#fff;font:30px sans-serif'><p id=p></p><script>let n=0,k=0;const say=()=>{document.title=innerWidth+'x'+innerHeight+'@'+devicePixelRatio+' resizes '+n;p.textContent=document.title+' '+(k++)};addEventListener('resize',()=>{n++;say()});setInterval(say,100);say()</script>"),
                 _ => ("text/html", PAGE),
             };
             let _ = write!(
@@ -595,6 +593,98 @@ fn zip_of(files: &[(&str, u32, &[u8])]) -> Vec<u8> {
 /// a stand-in for Chrome in it. That one says, as a real one does on some
 /// systems, that it has no sandbox to use; the pane asks, and on the
 /// owner's word it is started without.
+/// Two things the owner found by looking (17 Dec 2026): "Add a pane" in a
+/// layout offered no web browser, and the station's "Web browser…" setting
+/// drew each choice's words pushed out of the dialog. With
+/// `SPANDECK_SHOTS=<folder>` the two dialogs are saved as pictures.
+#[test]
+#[ignore = "merge tier: a station, its Chrome and a browser"]
+fn the_deck_offers_a_web_browser_in_a_layout_and_its_setting_can_be_read() {
+    let Some(chrome) = chrome() else {
+        eprintln!("no Chrome on this machine: nothing checked");
+        return;
+    };
+    let s = Station::start_with(
+        "web",
+        &format!(
+            "browser = {:?}\nbrowser_sandbox = false\n",
+            chrome.to_str().unwrap()
+        ),
+        &[],
+    );
+    let page = Page::open(&s, 1200, 900);
+    let shot = |name: &str| {
+        let Ok(dir) = std::env::var("SPANDECK_SHOTS") else {
+            return;
+        };
+        use base64::Engine as _;
+        let v = page.protocol("Page.captureScreenshot", json!({"format": "png"}));
+        let png = base64::engine::general_purpose::STANDARD
+            .decode(v["data"].as_str().unwrap())
+            .unwrap();
+        std::fs::write(std::path::Path::new(&dir).join(name), png).unwrap();
+    };
+    let press = |what: &str, sel: &str, text: &str| {
+        page.wait(
+            what,
+            &format!("(() => {{ const b = [...document.querySelectorAll({sel:?})].find(b => !{text:?} || b.innerText.trim() === {text:?}); if (!b) return false; b.click(); return true; }})()"),
+        );
+    };
+
+    // The setting: every choice's words are in the dialog, beside its dot.
+    press(
+        "the station's menu",
+        "button[aria-label='More for web']",
+        "",
+    );
+    press("Web browser… in it", ".menu-item", "Web browser…");
+    let v = page.wait(
+        "the choices of the setting",
+        "(() => { const d = document.querySelector('.browser-setup'); const picks = d ? [...d.querySelectorAll('label.pick')] : []; if (!picks.length) return false; const box = d.closest('dialog, .dialog, .modal') || d.parentElement; const b = box.getBoundingClientRect(); return picks.map(l => { const i = l.querySelector('input').getBoundingClientRect(), t = l.querySelector('span').getBoundingClientRect(); return { gap: Math.round(t.left - i.right), inside: t.left >= b.left && t.right <= b.right + 1, words: l.querySelector('span').innerText }; }); })()",
+    );
+    shot("browser-setting.png");
+    for pick in v.as_array().unwrap() {
+        assert!(
+            pick["inside"] == true && pick["gap"].as_i64().unwrap() < 40,
+            "a choice's words are beside its dot and inside the dialog: {v}"
+        );
+    }
+    assert!(
+        v[0]["words"].as_str().unwrap().starts_with("Automatic"),
+        "{v}"
+    );
+    press("Done", ".browser-setup button.primary", "Done");
+
+    // A layout: Add pane offers a web browser, and opens one into it.
+    press(
+        "a new global layout",
+        "button[aria-label='New global layout']",
+        "",
+    );
+    press("Create", "form button.primary", "Create");
+    press("Add pane", "button.add-pane", "");
+    page.wait(
+        "a web browser among the kinds",
+        "(() => { const i = document.querySelector(\"input[name='pane-kind'][value='web']\"); if (!i || i.disabled) return false; i.click(); return true; })()",
+    );
+    shot("add-a-pane.png");
+    press("Next", "form.add-pane button.primary", "Next");
+    press(
+        "a new browser pane",
+        ".add-new button.add-start",
+        "Open a new browser pane…",
+    );
+    page.wait(
+        "the new pane's dialog, at Web browser",
+        "(() => { const s = [...document.querySelectorAll('select')].find(s => [...s.options].some(o => o.value === 'browser')); return !!s && s.value === 'browser'; })()",
+    );
+    press("Start", "form button.primary", "");
+    page.wait(
+        "the browser pane in the layout",
+        "!!document.querySelector('.pane.web-pane') && location.hash.includes('/l/')",
+    );
+}
+
 #[test]
 #[ignore = "merge tier: a station and a stand-in for the place browsers come from"]
 fn a_station_with_no_browser_fetches_one_when_the_owner_says_so() {

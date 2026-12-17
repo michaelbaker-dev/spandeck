@@ -3433,6 +3433,8 @@ impl Daemon {
         // The folder-trust tick, the one tap and the list: a deck offers
         // them only for a station that says so.
         caps.push(crate::foldertrust::CAP);
+        // A running pane can be given a role (`roles.give`).
+        caps.push("role_give");
         // An update or install of an agent program is a job this station
         // keeps (`agents.status` rows carry `job` and `latest`), and
         // `agents.check` asks whether each is the newest.

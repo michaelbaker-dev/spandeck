@@ -46,6 +46,8 @@ const MAX_ROLES: usize = 64;
 
 /// The line a role's message begins with.
 pub const HEADER: &str = "Your role in this project, from the owner:";
+/// The line under it when a pane that is running is given a role.
+pub const REPLACES: &str = "This is your role from now on. It replaces any role you were given before in this conversation.";
 /// What `{{budget}}` becomes for a role that has none.
 const NO_BUDGET: &str = "No budget was set. Say so when a stage is taking long.";
 
@@ -501,6 +503,9 @@ pub enum Send {
     Recipe,
     /// The owner asked (`roles.send`).
     Again,
+    /// The owner gave a running pane this role (`roles.give`): it takes
+    /// the place of whatever the pane was told it was before.
+    Given,
 }
 
 /// A role's prompt as it is sent to one pane.
@@ -900,11 +905,24 @@ impl Daemon {
         if !meta.agent.is_agent() {
             return none("this pane runs no agent");
         }
-        let Some(filled) = self.role_message(&meta) else {
+        let Some(mut filled) = self.role_message(&meta) else {
             return none(&format!(
                 "there is no role called {role} in the role library, so there is nothing to send"
             ));
         };
+        if why == Send::Given {
+            // A conversation already under way has an earlier role in it,
+            // or none: the new one says which of the two holds.
+            filled.text = filled.text.replacen(
+                HEADER,
+                &format!(
+                    "{HEADER}
+
+{REPLACES}"
+                ),
+                1,
+            );
+        }
         if why == Send::Start {
             if self.recipe_sends_role(&meta) {
                 return none("its recipe sends it");
@@ -959,6 +977,121 @@ impl Daemon {
                 Err(e)
             }
         }
+    }
+
+    /// The owner gives a pane that is running a role, or takes its role
+    /// away (`role` empty). The pane is sent the new role, marked as taking
+    /// the place of the old; the project's other agents are told in a line
+    /// who is now what, since what they were sent names the roles as they
+    /// were. A name the library does not have is refused: it would send
+    /// nothing, and the pane would carry a role that means nothing.
+    pub(crate) async fn role_give(&self, pane: &str, role: &str, by: &str) -> Result<Value> {
+        let entry = self.pane(pane)?;
+        let before = entry.meta();
+        if before.exit.is_some() {
+            return Err(Error::Invalid("the pane's program has ended".into()));
+        }
+        if !before.agent.is_agent() {
+            return Err(Error::Invalid(
+                "a role is for a pane that runs an agent: this one runs none".into(),
+            ));
+        }
+        let role = role.trim();
+        if !role.is_empty() && self.roles_doc().role(role).is_none() {
+            return Err(Error::Invalid(format!(
+                "there is no role called {role} in the role library"
+            )));
+        }
+        let was = before.role.clone();
+        if was.as_deref().unwrap_or("") == role {
+            return Ok(
+                json!({"pane": before.id, "name": before.name, "role": was, "changed": false, "sent": false, "told": []}),
+            );
+        }
+        {
+            let mut m = entry.meta.lock().unwrap();
+            m.role = (!role.is_empty()).then(|| role.to_string());
+            m.role_sent_ms = 0;
+        }
+        self.save_pane(&entry);
+        self.pane_saved(&before.id);
+        self.emit("pane.updated", Some(&before.id), None, json!({}));
+        let owner = Caller {
+            who: by.to_string(),
+            ..Caller::owner()
+        };
+        let sent = if role.is_empty() {
+            let text = format!(
+                "From the owner: you have no role in this project from now on. What you were told as its {} no longer holds.",
+                was.as_deref().unwrap_or("role")
+            );
+            self.msg_send(
+                &owner,
+                &self.sender_name_of(&before.id),
+                "note",
+                &text,
+                json!([]),
+                None,
+                None,
+            )
+            .await
+            .is_ok()
+        } else {
+            self.role_send(pane, by, Send::Given).await?["sent"] == true
+        };
+        // The others, each in a line. One that cannot be told is not a
+        // reason to undo what the owner set.
+        let mut told = vec![];
+        if let Some(project) = &before.project {
+            let line = match (role.is_empty(), &was) {
+                (true, _) => format!(
+                    "From the owner: the pane `{}` has no role in this project now.",
+                    before.name
+                ),
+                (false, Some(w)) => format!(
+                    "From the owner: the pane `{}` is now this project's {role} (it was its {w}).",
+                    before.name
+                ),
+                (false, None) => format!(
+                    "From the owner: the pane `{}` is now this project's {role}.",
+                    before.name
+                ),
+            };
+            let others: Vec<(String, String)> = self
+                .list_panes()
+                .iter()
+                .filter_map(|p| {
+                    let m = p.meta.lock().unwrap();
+                    (m.project.as_deref() == Some(project.as_str())
+                        && m.exit.is_none()
+                        && m.agent.is_agent()
+                        && m.id != before.id)
+                        .then(|| (m.id.clone(), m.name.clone()))
+                })
+                .collect();
+            for (id, name) in others {
+                let to = self.sender_name_of(&id);
+                if self
+                    .msg_send(&owner, &to, "note", &line, json!([]), None, None)
+                    .await
+                    .is_ok()
+                {
+                    told.push(name);
+                }
+            }
+        }
+        self.record(
+            "role.given",
+            Some(&before.id),
+            before.project.as_deref(),
+            None,
+            Some(by),
+            json!({"name": before.name, "role": role, "was": was, "told": told}),
+        );
+        Ok(json!({
+            "pane": before.id, "name": before.name, "role": (!role.is_empty()).then_some(role),
+            "was": was, "changed": true, "sent": sent, "told": told,
+        }))
     }
 
     /// A pane was started with a role it has not been sent: send it, off

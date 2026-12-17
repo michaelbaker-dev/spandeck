@@ -121,6 +121,128 @@ fn an_agent_reads_only_its_own_role_and_changes_none() {
     assert_eq!(refused["sent"], json!(false), "{refused}");
 }
 
+/// The owner's request of 17 Dec 2026: "I want to add these after also, I
+/// should be able to set a role": a pane that is running is given a role.
+/// It is sent the role, marked as taking the place of what it was told
+/// before; the project's other agents are told in a line who is now what;
+/// a role the library does not have is refused; an agent gives none.
+#[test]
+fn a_pane_that_is_running_is_given_a_role_and_the_others_are_told() {
+    let a = Station::start("alpha");
+    let script = json!({"steps": [], "on_input": [{"turn_end": "ok"}]});
+    let dev = a.fake(script.clone(), json!({"name": "dev", "project": "demo"}));
+    let codex = a.fake(script.clone(), json!({"name": "codex", "project": "demo"}));
+    let elsewhere = a.fake(script, json!({"name": "other"}));
+    assert!(sent(&a).is_empty(), "nobody was started with a role");
+
+    let v = a.call("roles.give", json!({"pane": codex, "role": "critic"}));
+    assert_eq!(v["changed"], json!(true), "{v}");
+    assert_eq!(v["sent"], json!(true), "{v}");
+    assert_eq!(v["told"], json!(["dev"]), "the project's other agent: {v}");
+    // (A pane of a project is written to as project/name.)
+    let role_sent = || -> Vec<String> {
+        sent(&a)
+            .into_iter()
+            .filter(|(t, _)| t.ends_with("codex"))
+            .map(|(_, b)| b)
+            .collect()
+    };
+    let to_codex = role_sent();
+    assert_eq!(to_codex.len(), 1, "{:?}", sent(&a));
+    assert!(
+        to_codex[0].contains("It replaces any role you were given before"),
+        "{}",
+        to_codex[0]
+    );
+    let notes = |to: &str| -> Vec<String> {
+        a.call("msg.recent", json!({"limit": 200}))
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| {
+                m["to"]
+                    .as_str()
+                    .is_some_and(|t| t.replace("@alpha", "").ends_with(to))
+            })
+            .filter_map(|m| m["body"].as_str().map(str::to_string))
+            .filter(|b| b.starts_with("From the owner: the pane"))
+            .collect()
+    };
+    assert_eq!(
+        notes("dev"),
+        vec!["From the owner: the pane `codex` is now this project's critic.".to_string()]
+    );
+    assert!(
+        notes("other").is_empty(),
+        "a pane of no project is not told"
+    );
+    assert_eq!(
+        a.call("pane.get", json!({"pane": codex}))["role"],
+        json!("critic")
+    );
+
+    // The same role again changes and sends nothing.
+    let same = a.call("roles.give", json!({"pane": codex, "role": "critic"}));
+    assert_eq!(same["changed"], json!(false), "{same}");
+    assert_eq!(role_sent().len(), 1);
+
+    // Another role says what it was; no role takes it away.
+    let v = a.call("roles.give", json!({"pane": codex, "role": "builder"}));
+    assert_eq!(v["was"], json!("critic"), "{v}");
+    assert!(notes("dev").contains(
+        &"From the owner: the pane `codex` is now this project's builder (it was its critic)."
+            .to_string()
+    ));
+    let v = a.call("roles.give", json!({"pane": codex, "role": ""}));
+    assert!(v["role"].is_null(), "{v}");
+    assert!(a.call("pane.get", json!({"pane": codex}))["role"].is_null());
+
+    // Refused: a name the library does not have, and an agent's own call.
+    let e = a
+        .try_call("roles.give", json!({"pane": dev, "role": "made-up"}))
+        .unwrap_err();
+    assert!(e.to_string().contains("no role called made-up"), "{e}");
+    assert!(a.call("pane.get", json!({"pane": dev}))["role"].is_null());
+    assert!(a
+        .call_as_pane(&dev, "roles.give", json!({"pane": dev, "role": "critic"}))
+        .is_err());
+    let _ = elsewhere;
+}
+
+/// The same, where the owner asked for it (17 Dec 2026: "I WANT to do this
+/// right from the layout window or watch window"): the role is a chip on
+/// the pane's header, pressed for the role library; a role picked there is
+/// given, and the chip says it.
+#[test]
+#[ignore = "merge tier: a station and a browser"]
+fn a_role_is_given_from_the_chip_on_a_panes_header() {
+    let a = Station::start("alpha");
+    let script = json!({"steps": [], "on_input": [{"turn_end": "ok"}]});
+    let codex = a.fake(script, json!({"name": "codex", "project": "demo"}));
+    let page = common::browser::Page::open(&a, 1200, 800);
+    page.goto(&format!("#/s/alpha/p/{codex}"));
+    let chip = "document.querySelector('button.role-chip')";
+    page.wait(
+        "a chip that says it has no role",
+        &format!("(() => {{ const c = {chip}; if (!c || c.innerText.trim() !== 'role ▾') return false; c.click(); return true; }})()"),
+    );
+    page.wait(
+        "the role library as a menu",
+        "(() => { const b = [...document.querySelectorAll('.menu .menu-item')].find(b => b.innerText.trim().startsWith('critic')); if (!b) return false; b.click(); return true; })()",
+    );
+    page.wait(
+        "the chip to say critic",
+        &format!(
+            "(() => {{ const c = {chip}; return !!c && c.innerText.trim() === 'critic ▾'; }})()"
+        ),
+    );
+    assert_eq!(
+        a.call("pane.get", json!({"pane": codex}))["role"],
+        json!("critic")
+    );
+    assert_eq!(sent(&a).len(), 1, "it was sent the role: {:?}", sent(&a));
+}
+
 /// The owner's request: a pane started with a role is sent that role's
 /// prompt, filled, once, as a message from the owner; restarted into its
 /// conversation it is not sent it again; `roles.send` sends it again; the

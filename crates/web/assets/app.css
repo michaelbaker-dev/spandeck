@@ -106,6 +106,10 @@ button.big { padding: 10px 14px; font-size: calc(15px * var(--ui-scale)); } butt
 input, select, textarea { width: 100%; } textarea { resize: vertical; }
 
 .chip { border: 1px solid var(--line); border-radius: 10px; padding: 0 7px; font-size: calc(11px * var(--ui-scale)); color: var(--muted); white-space: nowrap; }
+/* A pane's role, where it can be changed: a chip that is a button. */
+button.role-chip { font: inherit; font-size: calc(11px * var(--ui-scale)); background: none; cursor: pointer; color: var(--violet); border-color: var(--violet); line-height: inherit; min-height: 0; }
+button.role-chip.none { color: var(--muted); border-color: var(--line); border-style: dashed; }
+button.role-chip:hover { background: var(--panel2); }
 .chip.ok { color: var(--green); border-color: var(--green-line); } .chip.warn { color: var(--amber); border-color: var(--amber-line); }
 .chip.bad { color: var(--red); border-color: var(--red-line); } .chip.needs { color: var(--on-amber); background: var(--amber); border-color: var(--amber); font-weight: 600; }
 
@@ -1618,6 +1622,14 @@ img.web-img:not([src]) { display: none; }
 .web-msg:not([hidden]) { display: flex; flex-direction: column; justify-content: center; align-items: center; }
 .web-cmd { max-width: 620px; margin-top: 18px; text-align: left; } .web-cmd p { margin: 0 0 6px; max-width: none; }
 .web-cmd pre, .browser-setup pre { margin: 0 0 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); white-space: pre-wrap; overflow-wrap: anywhere; font-size: calc(12px * var(--ui-scale)); user-select: all; -webkit-user-select: all; }
-.browser-setup { display: flex; flex-direction: column; gap: 14px; min-width: min(560px, 86vw); }
-.browser-setup label.pick { display: flex; gap: 8px; align-items: baseline; padding: 3px 0; } .browser-setup .pick small { display: block; }
+.browser-setup { display: flex; flex-direction: column; gap: 14px; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+/* A choice is a card, as a pane's kind is (.kind-card): the dot at its left
+   and its words beside it. A box in a dialog is as wide as the dialog unless
+   it is told otherwise, which pushed the words out of sight. */
+.browser-setup label.pick { display: flex; gap: 10px; align-items: center; min-height: 44px; padding: 7px 10px; margin: 0 0 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel2); cursor: pointer; }
+.browser-setup label.pick:has(input:checked) { border-color: var(--blue); background: var(--sel-bg); }
+.browser-setup .pick input { flex: none; width: auto; margin: 0; }
+.browser-setup .pick > span { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.browser-setup .pick small { display: block; }
+.browser-setup .row { flex-wrap: wrap; } .browser-setup .row .muted { flex: 1 1 220px; min-width: 0; }
 .browser-setup h4 { margin: 0 0 4px; }

@@ -504,7 +504,7 @@ class Conv {
     const state = stateOf(p);
     const pct = [p.usage ? 1 : 0, p.usage?.context_pct ?? null, p.usage?.context_tokens ?? null];
     const files = env.files ? env.files(this.st, p) : null;
-    const sig = JSON.stringify([phone, tint, !!files, title, sub, p.cwd || '', state, p.needs_reason, face, this.available, this.available === false ? this.reason : '', next.length, next[0] && keyOf(next[0].st, next[0].p), this.where, p.name, pct, p.rapid?.says, chipsSig(this.st, p), this.subsSig()]);
+    const sig = JSON.stringify([phone, tint, !!files, title, sub, p.cwd || '', state, p.needs_reason, face, this.available, this.available === false ? this.reason : '', next.length, next[0] && keyOf(next[0].st, next[0].p), this.where, p.name, pct, p.rapid?.says, chipsSig(this.st, p), this.subsSig(), p.role || '', !!(env.role && env.role(this.st, p, null))]);
     if (sig === this.barSig) return;
     this.barSig = sig;
     const pick = (to) => h('button', { type: 'button', class: face === to ? 'on' : '', 'aria-pressed': String(face === to), onclick: (e) => { e.currentTarget.blur(); if (face !== to) setFace(this.st, p, to); } }, to === 'chat' ? 'Chat' : 'Terminal');
@@ -519,6 +519,10 @@ class Conv {
       phone ? h('a', { class: 'btn chat-back', href: '#/fleet', 'aria-label': 'Back to the list' }, '‹') : null,
       h('span', { class: 'dot ' + state, title: p.needs_reason || STATE_LABEL[state] || state }),
       h('div', { class: 'chat-title', title: `${p.name} · ${p.address}` }, h('b', {}, title),
+        // Its role, where the owner can give it another (app.js, roleMenu).
+        env.role && env.role(this.st, p, null)
+          ? h('button', { type: 'button', class: 'chip role-chip' + (p.role ? '' : ' none'), 'aria-haspopup': 'menu', 'aria-label': p.role ? `Role of ${p.name}: ${p.role}. Change it` : `${p.name} has no role. Give it one`, title: p.role ? 'Its role in the project. Press to give it another.' : 'It has no role. Press to give it one.', onclick: (e) => { e.stopPropagation(); env.role(this.st, this.p, e); } }, (p.role || 'role') + ' ▾')
+          : null,
         tint ? h('span', { class: 'chat-sub' }, h('b', { class: 'st-name' }, this.st), h('span', { class: 'muted' }, sub.split(' · ').filter(x => x !== this.st).map(x => ' · ' + x).join('')))
           : h('span', { class: 'muted' }, sub),
         // The folder its program was started in. A long path loses its

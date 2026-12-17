@@ -324,6 +324,9 @@ export function addPaneDialog(lay) {
   const fleet = env.stations().filter(s => s.state !== 'not_linked');
   const behind = (lay.project ? fleet.filter(s => s.station === lay.station) : fleet).filter(s => !(s.caps || []).includes(CAP)).map(s => s.station);
   const noViews = lay.project && behind.length ? `${lay.station} runs an older spandeck, which cannot keep this in a layout. Update it first.` : '';
+  // A web browser is offered where a station that answers can show one.
+  const webStations = () => env.stations().filter(s => s.state === 'online' && (s.caps || []).includes('browser'));
+  const noWeb = webStations().length ? '' : 'No station that answers can show a web browser. Update it, then set one up under its menu: Web browser…';
   let kind = 'agent';
   dialog(`Add a pane to ${lay.name}`, (close, body) => {
     const show = (el) => { body.replaceChildren(el); (el.querySelector('input:checked') || el.querySelector('input, select, button'))?.focus(); };
@@ -337,11 +340,13 @@ export function addPaneDialog(lay) {
         h('span', { class: 'kind-card-tags' }, tags.map(kindTag)),
         h('span', { class: 'kind-card-text' }, h('b', {}, title), h('small', { class: 'muted' }, off || says)));
       if (noViews && (kind === 'files' || kind === 'watch')) kind = 'agent';
+      if (noWeb && kind === 'web') kind = 'agent';
       return h('form', { class: 'add-pane', onsubmit: (e) => { e.preventDefault(); show(details[kind]()); } },
         h('p', { class: 'muted' }, `${where} · the pane goes beside the one you are in`),
         h('fieldset', { class: 'kind-group' }, h('legend', {}, 'Runs a program'),
           card('agent', ['chat', 'term'], 'An agent', 'Claude Code, Codex and the others. Shown as Chat or as its terminal, one tap apart.'),
-          card('shell', ['term'], 'A shell', lay.project ? 'A terminal in the project\'s folder.' : 'A terminal on a station.')),
+          card('shell', ['term'], 'A shell', lay.project ? 'A terminal in the project\'s folder.' : 'A terminal on a station.'),
+          card('web', ['web'], 'A web browser', 'A browser that runs on a station and is shown here: a page you are building, or any site.', noWeb)),
         h('fieldset', { class: 'kind-group' }, h('legend', {}, 'Shows something, and runs nothing'),
           card('files', ['files'], 'Files', `The file browser, opened at a folder ${lay.project ? 'of this project' : 'of a station'}. Drag in and out as in the panel.`, noViews),
           card('watch', ['watch'], 'Watch', 'Every agent of a project: what it is doing, who needs you, who is talking to whom.', noViews)),
@@ -350,9 +355,11 @@ export function addPaneDialog(lay) {
     };
 
     // A pane that runs a program: one that is running, or a new one.
-    const program = (shell) => () => {
-      const running = env.stations().filter(s => s.state === 'online').flatMap(s => env.panesOf(s.station).filter(p => !p.exited && (p.agent === 'shell') === shell && !env.has(lay, s.station, p)).map(p => ({ st: s.station, p })));
-      const stations = env.stations().filter(s => s.state === 'online');
+    const program = (what) => () => {
+      const shell = what === 'shell', web = what === 'web';
+      const is = (p) => (p.browser ? 'web' : p.agent === 'shell' ? 'shell' : 'agent') === what;
+      const running = env.stations().filter(s => s.state === 'online').flatMap(s => env.panesOf(s.station).filter(p => !p.exited && is(p) && !env.has(lay, s.station, p)).map(p => ({ st: s.station, p })));
+      const stations = web ? webStations() : env.stations().filter(s => s.state === 'online');
       const st0 = lay.station || env.api.station;
       const station = stationPick(stations, stations.some(s => s.station === st0) ? st0 : stations[0]?.station, 'Station to start it on');
       const start = () => {
@@ -363,20 +370,21 @@ export function addPaneDialog(lay) {
           const p = env.findPane(st, id);
           if (p) env.addToLayout(lay, st, p, 'row');
           env.go(env.layUrl(lay));
-        }, { agent: shell ? 'shell' : undefined });
+        }, { agent: shell ? 'shell' : web ? 'browser' : undefined });
       };
       return h('div', { class: 'add-pane' },
-        h('h3', {}, shell ? 'A shell that is running' : 'An agent that is running'),
+        h('h3', {}, shell ? 'A shell that is running' : web ? 'A browser pane that is open' : 'An agent that is running'),
         running.length ? h('div', { class: 'list' }, running.map(({ st, p }) => h('button', { type: 'button', class: 'list-row', onclick: () => { close(); env.addToLayout(lay, st, p, 'row'); env.go(env.layUrl(lay)); } },
           dot(p), env.paneMark(p), h('b', {}, p.name), h('span', { class: 'muted' }, `${st}${p.project ? ' · ' + p.project : ''}`))))
-          : h('p', { class: 'muted' }, shell ? 'Every running shell is already in this layout.' : 'Every running agent is already in this layout.'),
+          : h('p', { class: 'muted' }, shell ? 'Every running shell is already in this layout.' : web ? 'Every open browser pane is already in this layout.' : 'Every running agent is already in this layout.'),
         h('h3', {}, 'Or a new one'),
-        h('div', { class: 'row add-new' }, stations.length > 1 || !lay.station ? station : null, h('button', { type: 'button', class: 'add-start', onclick: start }, shell ? 'Start a new shell…' : 'Start a new agent…')),
+        h('div', { class: 'row add-new' }, stations.length > 1 || !lay.station ? station : null, h('button', { type: 'button', class: 'add-start', onclick: start }, shell ? 'Start a new shell…' : web ? 'Open a new browser pane…' : 'Start a new agent…')),
         foot(true, null));
     };
     const details = {
-      agent: program(false),
-      shell: program(true),
+      agent: program('agent'),
+      shell: program('shell'),
+      web: program('web'),
       files: () => {
         const f = filesFields(lay, lay.station || env.api.station, '');
         const add = h('button', { class: 'primary', type: 'submit', disabled: f.none }, 'Add');

@@ -129,7 +129,7 @@ narrow one it slides sideways):
 | **Performance** | A sentence per station, timings, restarts, clocks that differ, Tailscale key expiry. |
 | **Agent setup** | MCP servers, skills, default model and effort, set once for every station. |
 | **Tools** | Tools for agents (a browser, an MCP server of your own): installed by each station they are chosen for, pinned to a version, rolled out one station first or to the fleet. Also `spandeck tools`; the calls are in [docs/tools-api.md](docs/tools-api.md). |
-| **Roles** | The role library: what a builder, a critic, a user or a short-visit reviewer (architect, performance, accessibility, security) is asked to be. View and change each prompt; a pane started with a role is sent it once. Also `spandeck roles`; [docs/roles-api.md](docs/roles-api.md). |
+| **Roles** | The role library: what a builder, a critic, a user or a short-visit reviewer (architect, performance, accessibility, security) is asked to be. View and change each prompt; a pane started with a role is sent it once, and one that is running is given a role from the chip that says its role (on its header, and on its row in Watch): it is sent the new role and the project's other agents are told. Also `spandeck roles`; [docs/roles-api.md](docs/roles-api.md). |
 | **Appearance** | Themes for the whole deck, a layout or one pane: colours, fonts, borders. Seven are built in; your own are kept on every station. |
 | **Stop all** | Stops every running agent turn on the fleet, and says for each station whether it was requested, confirmed or unreachable. |
 
@@ -157,7 +157,7 @@ opened over plain http, say), **Paste** shows a box: paste into it with the devi
 Paste or Ctrl-V and the text goes to the pane at once. That is also how a sign-in code
 gets into an agent's terminal.
 
-**A web browser in a pane.** **+ Pane → Web browser** opens a browser that runs on the
+**A web browser in a pane.** **+ Pane → Web browser** (or **Add pane** in a layout) opens a browser that runs on the
 station and is shown in the deck: a pane like any other, alone or in a layout, on a
 phone too. So a page only that station can reach (a dev server on `localhost`, a site on
 its network) is in front of you wherever you are. It has an address box (an address, or
@@ -249,8 +249,8 @@ arranged. They are saved in the project file, so they are the same on every devi
   size it had. It keeps running while hidden. **Show only this** hides all the others;
   **Show all** brings them back. What is hidden is saved with the layout.
 - A pane in a layout that is not running shows a button to start the project's panes.
-- **Add pane** asks first what kind of pane: an agent or a shell, which run a program,
-  or **Files** or **Watch**, which show something and run nothing. A Files pane is the
+- **Add pane** asks first what kind of pane: an agent, a shell or a web browser, which
+  run a program, or **Files** or **Watch**, which show something and run nothing. A Files pane is the
   file browser at a folder of a station (the project's folder unless you say another):
   everything the Files panel does works in it, and the two share one clipboard. It
   opens at the same folder on every device; where you browse to in it is kept by the
@@ -847,6 +847,9 @@ is working. To keep it awake whenever spandeckd runs, add `stay_awake = true` to
   (it needs a password to run): it has not been seen to give a browser its sandbox. Not run: a packaged Chrome with its sandbox, a Mac station, a real phone or
   iPad (their keyboard and pinch), sites that need sign-in beyond the one the owner
   tried, and long films. Not built on Windows.
+- **A role given to a running pane**: run in the automated tests (the station's call, and the
+  chip pressed in a real browser, with a stand-in agent). Not seen with a real Claude Code or
+  Codex: whether an agent in a long conversation keeps to a role it is given part-way.
 - **Sound in a browser pane**: the design was tried between real machines before it
   was built (a Linux station and a Mac station, each sending; Chrome, Safari on a Mac
   and Safari on a phone, each playing), and there the sound and the picture arrived
