@@ -1588,7 +1588,7 @@ button.side-row.st-quiet { width: 100%; margin-top: 2px; background: none; borde
 .web-screen { position: relative; flex: 1; min-height: 0; overflow: hidden; background: var(--well); touch-action: none; cursor: default; }
 .web-screen.focused { box-shadow: inset 0 0 0 var(--focus-w) var(--focus); }
 .web-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; object-position: left top; user-select: none; -webkit-user-drag: none; }
-.web-img:not([src]) { display: none; }
+img.web-img:not([src]) { display: none; }
 .web-video { background: var(--well); pointer-events: none; }
 .web-video[hidden] { display: none; }
 .web-loud.on { color: var(--blue); }

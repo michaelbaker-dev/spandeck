@@ -432,7 +432,9 @@ fn a_browser_pane_plays_its_page_with_its_sound() {
     press();
     page.wait(
         "the page as a stream that plays",
-        "(v => !!v && !v.hidden && v.videoWidth > 100 && v.currentTime > 0.5 && !v.paused)(document.querySelector('.web-video'))",
+        // Seen, not only played (the owner, 17 Dec 2026: "the audio starts
+        // and I can hear it fine but the video stops").
+        "(v => !!v && !v.hidden && v.videoWidth > 100 && v.currentTime > 0.5 && !v.paused && v.getBoundingClientRect().width > 300 && getComputedStyle(v).display !== 'none')(document.querySelector('.web-video'))",
     );
     assert_eq!(w.frame()["sounding"], true);
     // What arrives has the page's note in it.
