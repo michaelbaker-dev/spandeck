@@ -1804,3 +1804,9 @@ path.wf-line, path.wf-hit { fill: none; }
   .chat-cwd.opens, .strip-cwd.opens { padding-block: 8px; }
   .lay-head button, .lay-head .btn { min-height: 40px; }
 }
+/* A dialog in the middle of the screen keeps clear of the screen's side
+   insets (a phone on its side has one at each end, as wide as its notch):
+   94% of the window's width ran under them. A sheet's head already keeps
+   clear (above). Nothing changes where there are no insets. Not seen on a
+   device: a desktop browser has none. */
+.dialog { max-width: calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 16px); }

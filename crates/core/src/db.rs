@@ -301,8 +301,15 @@ impl Best {
                 // editing one file). Done here, by the one writer, so that
                 // two edits waiting together are folded too.
                 if kind == ACTIVITY && text.starts_with(EDITED) {
+                    // (Its new time is after every other row's that is not
+                    // later than now: an edit in the same millisecond as
+                    // another file's row was listed under that row, which
+                    // was made after it, and the newest edit was second.
+                    // Seen as a test that failed one run in ten, 17 Dec
+                    // 2026.)
                     let folded = c.execute(
-                        "UPDATE notes SET ts=?1 WHERE id=(SELECT id FROM notes WHERE project=?2 AND kind=?3
+                        "UPDATE notes SET ts=MAX(?1, (SELECT COALESCE(MAX(ts), 0) FROM notes WHERE project=?2 AND kind=?3
+                           AND ts<=?1 AND text<>?5) + 1) WHERE id=(SELECT id FROM notes WHERE project=?2 AND kind=?3
                            AND author IS ?4 AND text=?5 AND ts>=?6 ORDER BY id DESC LIMIT 1)",
                         params![*ts as i64, project, kind, author, text, ts.saturating_sub(ACTIVITY_FOLD_MS) as i64],
                     )?;
