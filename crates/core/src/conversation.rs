@@ -730,6 +730,32 @@ impl Daemon {
         kids
     }
 
+    /// Codex's own list of models on this station, from the file Codex
+    /// keeps it in (agents: codexmodels.rs; DECISIONS.md, 17 Dec 2026).
+    /// Read when a Codex pane's model is asked for; the file is read again
+    /// only when its size or the time it was written changed. Empty when
+    /// there is no list that can be used.
+    fn codex_models(&self) -> std::sync::Arc<Vec<spandeck_agents::codexmodels::Listed>> {
+        use spandeck_agents::codexmodels::{self, Listed};
+        type Stamp = (std::path::PathBuf, u64, Option<std::time::SystemTime>);
+        type Read = Option<(Stamp, std::sync::Arc<Vec<Listed>>)>;
+        static READ: std::sync::Mutex<Read> = std::sync::Mutex::new(None);
+        let path = codexmodels::file(&self.home);
+        let Ok(file) = std::fs::metadata(&path) else {
+            return Default::default();
+        };
+        let stamp = (path, file.len(), file.modified().ok());
+        let mut read = READ.lock().unwrap();
+        match read.as_ref() {
+            Some((had, list)) if *had == stamp => list.clone(),
+            _ => {
+                let list = std::sync::Arc::new(codexmodels::read(&stamp.0));
+                *read = Some((stamp, list.clone()));
+                list
+            }
+        }
+    }
+
     /// What the deck's model chip shows and offers: the model in use (as
     /// the agent's own session data last said), the effort (as its hooks
     /// last said), and what its program takes as a typed command
@@ -801,6 +827,17 @@ impl Daemon {
                 effort = (Some(level), chosen.at_ms, "chosen");
             }
         }
+        // Codex's models are its own list's, where the station has one;
+        // the levels offered are then the ones the list gives the model
+        // in use, where it gives any.
+        let listed = match meta.agent {
+            spandeck_agents::AgentKind::Codex => self.codex_models(),
+            _ => Default::default(),
+        };
+        let in_use = usage["model"]
+            .as_str()
+            .and_then(|now| listed.iter().find(|m| m.id == now))
+            .filter(|m| !m.efforts.is_empty());
         json!({
             "model": usage["model"], "effort": effort.0,
             "effort_from": effort.0.as_ref().map(|_| effort.2),
@@ -816,9 +853,17 @@ impl Daemon {
             // this station can reach (localmodels.rs).
             "models": match meta.agent {
                 spandeck_agents::AgentKind::OpenCode => self.opencode_model_choices(),
+                _ if !listed.is_empty() => listed.iter().map(|m| json!({"id": m.id, "name": m.name, "says": m.says, "efforts": m.efforts})).collect(),
                 _ => menu.models.iter().map(|m| json!({"id": m.id, "name": m.name, "says": m.says})).collect::<Vec<_>>(),
             },
-            "efforts": if menu.effort_cmd.is_some() { menu.efforts } else { &[] },
+            // The program's own list, read on this station: a model is in
+            // use when it is that very name, and each has its own levels.
+            "models_from": (!listed.is_empty()).then_some("program"),
+            "efforts": match in_use {
+                Some(m) => json!(m.efforts),
+                None if menu.effort_cmd.is_some() => json!(menu.efforts),
+                None => json!([]),
+            },
             "can_set": menu.model_cmd.is_some(),
             "saves": menu.saves,
             // Its own list of models has a key for "this session only".
@@ -828,7 +873,9 @@ impl Daemon {
                 // What the pane was last started with, for it alone.
                 "args": meta.model_args,
             },
-            "picker": menu.picker, "note": menu.note, "source": menu.source,
+            "picker": menu.picker,
+            "note": if listed.is_empty() { menu.note } else { spandeck_agents::codexmodels::NOTE },
+            "source": menu.source,
         })
     }
 
@@ -919,7 +966,19 @@ impl Daemon {
         }
         let command = match (word("model"), word("effort")) {
             (Some(model), None) => spandeck_agents::models::model_command(meta.agent, model),
-            (None, Some(level)) => spandeck_agents::models::effort_command(meta.agent, level),
+            // (A level Codex's own list names for one of its models is one
+            // of its levels too.)
+            (None, Some(level)) => {
+                let listed: Vec<String> = match meta.agent {
+                    spandeck_agents::AgentKind::Codex => self
+                        .codex_models()
+                        .iter()
+                        .flat_map(|m| m.efforts.iter().cloned())
+                        .collect(),
+                    _ => vec![],
+                };
+                spandeck_agents::models::effort_command_among(meta.agent, level, &listed)
+            }
             _ => Err("give a model or an effort, one at a time".to_string()),
         }
         .map_err(invalid)?;
@@ -938,8 +997,17 @@ impl Daemon {
         }
         // The program may ask before it switches ("Switch model?"): the
         // owner chose this in the sheet, so that question, when it
-        // follows this command, is answered (modelswitch.rs).
-        if word("model").is_some() {
+        // follows this command, is answered (modelswitch.rs). Only Claude
+        // Code asks it, and only its screen is read for it: nothing is
+        // waited for in a pane of another program (17 Dec 2026: a level
+        // chosen for Codex straight after a model was refused, as if
+        // Codex were about to ask).
+        if word("model").is_some()
+            && matches!(
+                meta.agent,
+                spandeck_agents::AgentKind::Claude | spandeck_agents::AgentKind::Fake
+            )
+        {
             self.model_typed(&p.id);
         }
         Ok(json!({"ok": true, "sent": true, "command": command}))

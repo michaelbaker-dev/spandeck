@@ -511,8 +511,10 @@ false).
 |---|---|
 | `model` | The model behind the agent's latest reply, from its session data (as `usage.model` in the pane list), or `null`. |
 | `effort` | What the agent's hooks last said (Claude Code: `effort.level`), or `null`. |
-| `models` | What the station's adapter lists for this program (`crates/agents/src/models.rs`): never the whole truth, so always offer a field for another name. May be empty. |
-| `efforts` | The levels `pane.model {effort}` takes; empty when the program has no such typed command. |
+| `models` | What the station's adapter lists for this program (`crates/agents/src/models.rs`): never the whole truth, so always offer a field for another name. May be empty. For Codex (17 Dec 2026) they are the models of Codex's own list on that station, when it has one: each also has `efforts`, the levels that list gives it (may be empty). `name` and `says` are another program's words: insert them as text. |
+| `models_from` | `"program"` when `models` is the program's own list read on the station (Codex's `models_cache.json`: `crates/agents/src/codexmodels.rs`); else absent or `null`. A model of such a list is the one in use only when `model` is exactly its `id`. |
+| `efforts` | The levels to offer: those the program's own list gives the model in use, where it gives any, else the adapter's. Empty when the program has no such typed command. For a model just sent with `pane.model` and not yet answered on, offer that model's own `efforts`. |
+| `note` | A sentence for the owner; for Codex it says where its models are to be found, or that the list is Codex's own. |
 | `can_set` | `pane.model {model}` types a command. `false`: the program chooses its model only in a picker. |
 | `picker` | The command that opens that picker in its terminal (`agents.command {pane, command}`, then show the terminal), or `null`. Never send keys into a picker. |
 
@@ -650,7 +652,8 @@ is, and `live.model` gives at most one of `set` and `chosen` beside `model`:
   effort command, and the flag the pane was started with; `effort_from` says which
   (`hooks`, `said`, `chosen`). `null` until one of them has spoken: a pane just started has
   none until its first hook that carries one. `model` is one
-word (letters, digits and `. _ : / @ [ ] -`, 120 at most); `effort` is one of `efforts`.
+word (letters, digits and `. _ : / @ [ ] -`, 120 at most); `effort` is one of `efforts`,
+or one of any listed model's own `efforts`.
 `invalid`: anything else, both at once, a shell, or a program that takes no such command
 (the message names its picker). Nothing says the program took it: `live.model` follows
 what the agent then reports.

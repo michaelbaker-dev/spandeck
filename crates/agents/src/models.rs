@@ -122,9 +122,10 @@ const CLAUDE: Menu = Menu {
 /// `codex-rs/tui/src/slash_command.rs` lists `Model` under
 /// `supports_inline_args`, and a word after the model's name that is not a
 /// setting is refused ("Unexpected argument"). No model is listed here: the
-/// catalogue is the program's (`codex debug models`), and was not read on
-/// this machine. The levels are the usual three; the program names the
-/// ones a model takes when it refuses one, and that was not read either.
+/// list is the program's, and changes with its releases and the owner's
+/// account. Since 17 Dec 2026 the station reads it from the file Codex
+/// keeps it in (`codexmodels.rs`), with the levels each model takes; the
+/// three levels here are what is offered where that file gives none.
 const CODEX: Menu = Menu {
     models: &[],
     efforts: &["low", "medium", "high"],
@@ -220,11 +221,31 @@ pub fn model_command(agent: AgentKind, model: &str) -> Result<String, String> {
     }
 }
 
+/// An effort level as a program's own list of models may name one: a
+/// short lowercase word, and nothing that could be more than a level when
+/// it is typed.
+pub fn level_ok(level: &str) -> bool {
+    !level.is_empty() && level.len() <= 16 && level.bytes().all(|b| b.is_ascii_lowercase())
+}
+
 /// The line that sets how hard it thinks.
 pub fn effort_command(agent: AgentKind, level: &str) -> Result<String, String> {
+    effort_command_among(agent, level, &[])
+}
+
+/// The same, for a program whose own list of models names levels beyond
+/// the ones written here (`listed`: Codex's, `codexmodels.rs`): one of
+/// those is typed too, when it is a level and nothing else.
+pub fn effort_command_among(
+    agent: AgentKind,
+    level: &str,
+    listed: &[String],
+) -> Result<String, String> {
     let menu = menu(agent).ok_or("this pane runs no agent with such a setting")?;
+    let known =
+        menu.efforts.contains(&level) || (level_ok(level) && listed.iter().any(|l| l == level));
     match menu.effort_cmd {
-        Some(cmd) if menu.efforts.contains(&level) => Ok(format!("{cmd}{level}")),
+        Some(cmd) if known => Ok(format!("{cmd}{level}")),
         _ => Err(format!(
             "{} has no effort level \"{level}\" that can be typed as a command",
             agent.display()
@@ -518,6 +539,22 @@ mod tests {
             effort_command(AgentKind::Codex, "high").unwrap(),
             "/model --reasoning=high"
         );
+        // A level Codex's own list names for a model (17 Dec 2026) is
+        // typed as well; one that is more than a level never is, and no
+        // list gives a program a command it does not have.
+        let listed = ["xhigh".to_string(), "high /clear".to_string()];
+        assert!(effort_command(AgentKind::Codex, "xhigh").is_err());
+        assert_eq!(
+            effort_command_among(AgentKind::Codex, "xhigh", &listed).unwrap(),
+            "/model --reasoning=xhigh"
+        );
+        for bad in ["high /clear", "minimal", "", "XHIGH"] {
+            assert!(
+                effort_command_among(AgentKind::Codex, bad, &listed).is_err(),
+                "{bad:?}"
+            );
+        }
+        assert!(effort_command_among(AgentKind::OpenCode, "xhigh", &listed).is_err());
         // OpenCode: a picker for both. Antigravity: a picker for the model
         // (a name typed after `/model` could be taken for a prompt), and a
         // typed command for the effort.

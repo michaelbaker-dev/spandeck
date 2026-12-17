@@ -2207,7 +2207,12 @@ class Conv {
       if (r && r.restarted) said(`${this.p.name} was started again on ${what}, for this pane alone, and resumes its conversation.`);
       else if (r && r.session_only) said(`${this.p.name} is on ${r.picked} for this session only. The chip follows what it reports.`);
       else if (r && r.sent && r.why) said(`Not changed to ${what}: ${r.why}.`, true);
-      else if (r && r.sent) said(`Sent ${r.command} to ${this.p.name}. The chip follows what it reports.`);
+      else if (r && r.sent) {
+        // (Until the agent answers on it, the sheet offers the levels of
+        // the model that was sent, where the program's own list has them.)
+        if (params.model) this.modelPicked = { id: params.model, was: String(this.live?.model?.model || '') };
+        said(`Sent ${r.command} to ${this.p.name}. The chip follows what it reports.`);
+      }
       else if (r && r.busy && !late) { this.modelQueued = params; said(`${this.p.name} is in the middle of a turn: ${what} will be sent when this turn ends, while this page stays open.`); }
       else said(`Not changed to ${what}: ${this.p.name} is ${r?.why || 'not ready'}.`, true);
     }).catch((e) => said(`Not changed to ${what}: ${e.message}`, true));
@@ -2219,10 +2224,18 @@ class Conv {
     // program's word when the agent has not answered on it yet.)
     const current = String(M.chosen || M.set || M.model || this.p.usage?.model || '');
     const models = Array.isArray(M.models) ? M.models.filter(m => m && typeof m.id === 'string') : [];
-    const efforts = Array.isArray(M.efforts) ? M.efforts.filter(e => typeof e === 'string') : [];
+    const words = (a) => (Array.isArray(a) ? a.filter(e => typeof e === 'string' && e) : []);
     // An alias is ticked when the model in use is of its family
     // ("fable" for claude-fable-5-2); "default" is a way back, not a model.
-    const is = (m) => m.id !== 'default' && current !== '' && (current === m.id || modelShort(current).toLowerCase().split(/[-. ]/).includes(m.id));
+    // A name from the program's own list on its station (Codex's) is
+    // ticked only when it is the very model in use.
+    const own = M.models_from === 'program';
+    const is = (m) => m.id !== 'default' && current !== '' && (current === m.id || (!own && modelShort(current).toLowerCase().split(/[-. ]/).includes(m.id)));
+    // The levels are the ones the station gives for the model in use; and,
+    // after a model was sent from here and before the agent has answered on
+    // it, the ones that list gives the model that was sent.
+    const sent = this.modelPicked && this.modelPicked.was === String(M.model || '') && this.modelPicked.id !== current ? models.find(m => m.id === this.modelPicked.id && words(m.efforts).length) : null;
+    const efforts = sent ? words(sent.efforts) : words(M.efforts);
     const box = dialog('Model', (close, body) => {
       const go = (params) => { close(); this.setModel(params); };
       // Said before anything is typed: what the program's own command
@@ -2261,7 +2274,8 @@ class Conv {
         !M.can_set && M.picker ? h('button', { type: 'button', class: 'primary model-picker', onclick: toPicker }, `Open its picker in the terminal (${M.picker})`) : null,
         efforts.length ? h('div', { class: 'model-effort' }, h('h3', {}, 'Effort'),
           h('div', { class: 'chat-switch effort-switch', role: 'radiogroup', 'aria-label': 'Effort' },
-            efforts.map(e => h('button', { type: 'button', class: M.effort === e ? 'on' : '', role: 'radio', 'aria-checked': String(M.effort === e), dataset: { effort: e }, onclick: () => pick({ effort: e }) }, cap1(e))))) : null,
+            efforts.map(e => h('button', { type: 'button', class: M.effort === e ? 'on' : '', role: 'radio', 'aria-checked': String(M.effort === e), dataset: { effort: e }, onclick: () => pick({ effort: e }) }, cap1(e)))),
+          sent ? h('p', { class: 'muted small model-levels' }, `The levels of ${String(sent.name || sent.id)}, which was sent from here: ${name} has not answered on it yet.`) : null) : null,
         M.note ? h('p', { class: 'muted small' }, String(M.note)) : null,
         h('p', { class: 'muted small' }, `spandeck types ${name}'s own command into the pane, as you would, and only while it is idle.`));
     });

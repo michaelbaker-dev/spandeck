@@ -7,7 +7,8 @@
 //! the screen. `catalogue` says how each program is installed and updated.
 //!
 //! This crate is pure: no daemon state, no I/O beyond config-file edits in
-//! `install` and reading the agents' saved conversations in `sessions`. The
+//! `install`, reading the agents' saved conversations in `sessions` and
+//! reading Codex's own list of models in `codexmodels`. The
 //! daemon feeds it vendor payloads and gets normalized events and
 //! vendor-shaped replies back.
 
@@ -15,6 +16,7 @@ pub mod antigravity;
 pub mod catalogue;
 pub mod claude;
 pub mod codex;
+pub mod codexmodels;
 pub mod detect;
 pub mod event;
 pub mod foldertrust;

@@ -42,11 +42,15 @@ pub fn claude_projects_dir(home: &Path) -> PathBuf {
         .join("projects")
 }
 
+/// Codex's own folder: `CODEX_HOME` as the station has it, else `.codex`
+/// in the home.
+pub fn codex_home(home: &Path) -> PathBuf {
+    env_dir("CODEX_HOME").unwrap_or_else(|| home.join(".codex"))
+}
+
 /// Where Codex keeps its conversations.
 pub fn codex_sessions_dir(home: &Path) -> PathBuf {
-    env_dir("CODEX_HOME")
-        .unwrap_or_else(|| home.join(".codex"))
-        .join("sessions")
+    codex_home(home).join("sessions")
 }
 
 fn env_dir(var: &str) -> Option<PathBuf> {

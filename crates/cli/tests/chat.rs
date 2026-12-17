@@ -49,6 +49,43 @@ fn hookless_codex() -> Value {
         "on_input": [{"codex_reply": "counted what you asked"}]})
 }
 
+/// A Codex whose hooks run, and which names the model of each of its
+/// turns in its session file as the real one does (`turn_context`).
+fn codex_on(model: &str) -> Value {
+    json!({"codex": true, "steps": [], "on_input": [
+        {"transcript": {"type": "turn_context", "payload": {"model": model}}},
+        {"codex_reply": "counted what you asked"},
+        {"turn_end": "ok"}]})
+}
+
+/// Codex's own list of models, where the station's Codex keeps it: the
+/// key names are those of codex-cli 0.178.0's file, the values made up.
+/// One model is not for listing, one has a name that is more than a name,
+/// and one's display name is markup.
+fn codex_list(s: &Station) {
+    let model = |slug: &str, name: &str, place: i64, visibility: &str, levels: &[&str]| {
+        json!({"slug": slug, "display_name": name, "description": format!("What {slug} is for."),
+            "default_reasoning_level": "medium", "visibility": visibility, "priority": place,
+            "supported_reasoning_levels": levels.iter().map(|l| json!({"effort": l, "description": "made up"})).collect::<Vec<_>>(),
+            "model_messages": {"instructions_template": "NOT-FOR-THE-DECK"}, "context_window": 272000})
+    };
+    let dir = s.root.join("home/.codex");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("models_cache.json"),
+        json!({"fetched_at": "2026-12-17T00:00:00Z", "etag": "NOT-FOR-THE-DECK", "client_version": "0.178.0",
+            "identity": "NOT-FOR-THE-DECK", "models": [
+            model("gpt-9.1-codex-mini", "GPT-9.1 Codex Mini", 4, "list", &["medium", "high"]),
+            model("gpt-9.1-inside", "Inside", 0, "hide", &["low"]),
+            model("gpt-9.2-codex", "GPT-9.2 Codex", 1, "list", &["low", "medium", "high", "xhigh"]),
+            model("gpt-9; /clear", "More than a name", 2, "list", &["low"]),
+            model("gpt-9", "<img src=x onerror=\"document.title='markup'\">", 7, "list", &[]),
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+}
+
 fn send(s: &Station, pane: &str, text: &str) {
     s.call(
         "pane.paste",
@@ -859,9 +896,130 @@ fn a_panes_tasks_its_model_and_its_cleared_notes_are_the_owners() {
         (&json!([]), &json!([]), &json!(true)),
         "{c}"
     );
+    // With no list of Codex's own on the station: no model is listed, the
+    // usual three levels, and the note says where its models are.
+    let m = &c["model"];
+    assert_eq!(
+        (&m["models"], &m["models_from"], &m["efforts"]),
+        (&json!([]), &Value::Null, &json!(["low", "medium", "high"])),
+        "{m}"
+    );
+    assert!(
+        m["note"]
+            .as_str()
+            .unwrap()
+            .contains("listed by /model in its terminal"),
+        "{m}"
+    );
+    assert_eq!(
+        s.try_call("pane.model", json!({"pane": codex, "effort": "xhigh"}))
+            .unwrap_err()
+            .code,
+        "invalid"
+    );
     let sent = s.call("pane.model", json!({"pane": codex, "effort": "high"}));
     assert_eq!(sent["command"], json!("/model --reasoning=high"), "{sent}");
     s.wait_text(&codex, "[fake] got: /model --reasoning=high");
+    // The owner's report of 17 Dec 2026: "Codex's Model sheet listed no
+    // models". Codex keeps its list in a file on the station: the models
+    // it lists itself are offered, in its order, and nothing else of the
+    // file; the levels are those of the model in use; a level the list
+    // names is typed, and one it does not is refused as before.
+    codex_list(&s);
+    // (Its model is not known yet: the usual levels.)
+    let m = &live(&codex)["model"];
+    assert_eq!(
+        (&m["models"][0]["id"], &m["models_from"], &m["efforts"]),
+        (
+            &json!("gpt-9.2-codex"),
+            &json!("program"),
+            &json!(["low", "medium", "high"])
+        ),
+        "{m}"
+    );
+    let codex = pane(
+        &s,
+        "codex",
+        "mini",
+        &folder(&s, "tarn"),
+        codex_on("gpt-9.1-codex-mini"),
+    );
+    s.wait_text(&codex, "[fake] session");
+    send(&s, &codex, "How many otters?");
+    let c = wait_for_or(
+        "Codex's model in use",
+        15,
+        || format!("{}\n{}", live(&codex), s.pane(&codex)),
+        || {
+            let c = live(&codex);
+            (c["model"]["model"] == json!("gpt-9.1-codex-mini")
+                && c["state"] != json!("working")
+                && s.text(&codex).contains("[fake] turn done"))
+            .then_some(c)
+        },
+    );
+    let m = &c["model"];
+    assert_eq!(
+        m["models"],
+        json!([
+            {"id": "gpt-9.2-codex", "name": "GPT-9.2 Codex", "says": "What gpt-9.2-codex is for.",
+                "efforts": ["low", "medium", "high", "xhigh"]},
+            {"id": "gpt-9.1-codex-mini", "name": "GPT-9.1 Codex Mini", "says": "What gpt-9.1-codex-mini is for.",
+                "efforts": ["medium", "high"]},
+            {"id": "gpt-9", "name": "<img src=x onerror=\"document.title='markup'\">", "says": "What gpt-9 is for.",
+                "efforts": []},
+        ]),
+        "{m}"
+    );
+    assert_eq!(
+        (&m["models_from"], &m["efforts"], &m["can_set"]),
+        (&json!("program"), &json!(["medium", "high"]), &json!(true)),
+        "{m}"
+    );
+    assert!(
+        m["note"].as_str().unwrap().contains("Codex's own list")
+            && !c.to_string().contains("NOT-FOR-THE-DECK"),
+        "{c}"
+    );
+    // A model of the list, and straight after it a level the list gives:
+    // each is Codex's own command, and the second does not wait for a
+    // question only Claude Code asks.
+    let sent = s.call(
+        "pane.model",
+        json!({"pane": codex, "model": "gpt-9.2-codex"}),
+    );
+    assert_eq!(
+        (&sent["sent"], &sent["command"]),
+        (&json!(true), &json!("/model gpt-9.2-codex")),
+        "{sent}"
+    );
+    s.wait_text(&codex, "[fake] got: /model gpt-9.2-codex");
+    wait_for("its turn over", 5, || {
+        (s.text(&codex).matches("[fake] turn done").count() == 2
+            && live(&codex)["state"] != json!("working"))
+        .then_some(())
+    });
+    let sent = s.call("pane.model", json!({"pane": codex, "effort": "xhigh"}));
+    assert_eq!(
+        (&sent["sent"], &sent["command"]),
+        (&json!(true), &json!("/model --reasoning=xhigh")),
+        "{sent}"
+    );
+    s.wait_text(&codex, "[fake] got: /model --reasoning=xhigh");
+    assert_eq!(
+        s.try_call("pane.model", json!({"pane": codex, "effort": "max"}))
+            .unwrap_err()
+            .code,
+        "invalid"
+    );
+    // The file gone again (or no longer a list): as it was before.
+    std::fs::write(s.root.join("home/.codex/models_cache.json"), "{").unwrap();
+    let m = &live(&codex)["model"];
+    assert_eq!(
+        (&m["models"], &m["models_from"], &m["efforts"]),
+        (&json!([]), &Value::Null, &json!(["low", "medium", "high"])),
+        "{m}"
+    );
     let oc = pane(
         &s,
         "opencode",
@@ -3613,6 +3771,146 @@ mod in_a_browser {
                 && last[1] == json!("alert"),
             "{last}"
         );
+        page.js("document.querySelector('.dialog .icon-btn').click()");
+
+        // The owner's report of 17 Dec 2026: "Codex's Model sheet listed
+        // no models". With no list of Codex's own on the station (and on a
+        // station from before, which sends none) the sheet is as it was:
+        // no model, "Other…", the usual levels and where its models are.
+        let codex = pane(
+            &s,
+            "codex",
+            "mini",
+            &folder(&s, "tarn"),
+            codex_on("gpt-9.1-codex-mini"),
+        );
+        s.wait_text(&codex, "[fake] session");
+        send(&s, &codex, "How many otters?");
+        s.wait_state(&codex, "done");
+        page.goto(&format!("#/s/alpha/p/{codex}"));
+        page.wait("Codex's chip", &format!("location.hash.endsWith('{codex}') && (c => c && !c.hidden && c.innerText === 'gpt-9.1-codex-mini')({chip})"));
+        let read = "[[...d.querySelectorAll('.model-opt')].map(o => [o.dataset.model, o.querySelector('b').innerText, o.querySelector('.ask-label .muted').innerText, o.getAttribute('aria-checked'), o.querySelector('.model-tick').innerText]), [...d.querySelectorAll('.effort-switch button')].map(b => [b.innerText, b.getAttribute('aria-checked')]), !!d.querySelector('.model-other'), [...d.querySelectorAll('p.muted')].map(p => p.innerText).join(' | '), d.querySelectorAll('img').length, document.title]";
+        page.js(&format!("{chip}.click()"));
+        let bare = page.wait(
+            "Codex's sheet with no list",
+            &format!(
+                "(d => d && {read})(document.querySelector('.dialog.chat-sheet .model-sheet'))"
+            ),
+        );
+        assert_eq!(
+            (&bare[0], &bare[1], &bare[2]),
+            (
+                &json!([]),
+                &json!([["Low", "false"], ["Medium", "false"], ["High", "false"]]),
+                &json!(true)
+            ),
+            "{bare}"
+        );
+        assert!(
+            bare[3]
+                .as_str()
+                .unwrap()
+                .contains("Its models are listed by /model in its terminal"),
+            "{bare}"
+        );
+        page.js("document.querySelector('.dialog .icon-btn').click()");
+        // With Codex's list on the station: its models, in its order, the
+        // tick on the very one in use, the levels that one takes, "Other…"
+        // as before, and where the list is from. A name that is markup is
+        // text. (The sheet is drawn from the conversation's last answer:
+        // it is opened until that has the list.)
+        codex_list(&s);
+        let sheet = page.wait("Codex's sheet with its list", &format!("(() => {{ if (!document.querySelector('.dialog .model-sheet')) {chip}.click(); const d = document.querySelector('.dialog.chat-sheet .model-sheet'); if (d && d.querySelector('.model-opt')) return {read}; const x = document.querySelector('.dialog .icon-btn'); if (x) x.click(); return false; }})()"));
+        assert_eq!(
+            sheet[0],
+            json!([
+                [
+                    "gpt-9.2-codex",
+                    "GPT-9.2 Codex",
+                    "What gpt-9.2-codex is for.",
+                    "false",
+                    ""
+                ],
+                [
+                    "gpt-9.1-codex-mini",
+                    "GPT-9.1 Codex Mini",
+                    "What gpt-9.1-codex-mini is for.",
+                    "true",
+                    "✓"
+                ],
+                [
+                    "gpt-9",
+                    "<img src=x onerror=\"document.title='markup'\">",
+                    "What gpt-9 is for.",
+                    "false",
+                    ""
+                ]
+            ]),
+            "{sheet}"
+        );
+        assert_eq!(
+            (&sheet[1], &sheet[2], &sheet[4]),
+            (
+                &json!([["Medium", "false"], ["High", "false"]]),
+                &json!(true),
+                &json!(0)
+            ),
+            "{sheet}"
+        );
+        let says = sheet[3].as_str().unwrap();
+        assert!(
+            says.contains(
+                "These are the models in Codex's own list, as it last saved it on this station"
+            ) && !says.contains("listed by /model")
+                && sheet[5] != json!("markup"),
+            "{sheet}"
+        );
+        // A row sends what "Other…" sends for the same name: Codex's own
+        // command, typed into the pane.
+        let typed = |line: &str| {
+            s.text(&codex)
+                .matches(&format!("[fake] got: {line}"))
+                .count()
+        };
+        page.js(
+            "document.querySelector('.dialog .model-opt[data-model=\"gpt-9.2-codex\"]').click()",
+        );
+        page.wait("it is said", "[...document.querySelectorAll('.toast')].some(t => t.innerText.startsWith('Sent /model gpt-9.2-codex to mini.'))");
+        wait_for("the row's command typed", 10, || {
+            (typed("/model gpt-9.2-codex") == 1).then_some(())
+        });
+        s.wait_state(&codex, "done");
+        // Codex has not answered on it: the tick stays on what it last
+        // reported, and the levels are those of the model that was sent.
+        page.js(&format!("{chip}.click()"));
+        let after = page.wait("the sheet after a model was sent", &format!("(d => d && d.querySelector('.model-levels') && [{read}, d.querySelector('.model-levels').innerText])(document.querySelector('.dialog.chat-sheet .model-sheet'))"));
+        assert_eq!(
+            (&after[0][0][0][3], &after[0][0][1][3], &after[0][1]),
+            (
+                &json!("false"),
+                &json!("true"),
+                &json!([
+                    ["Low", "false"],
+                    ["Medium", "false"],
+                    ["High", "false"],
+                    ["Xhigh", "false"]
+                ])
+            ),
+            "{after}"
+        );
+        assert_eq!(after[1], json!("The levels of GPT-9.2 Codex, which was sent from here: Codex has not answered on it yet."));
+        page.js("(i => { i.value = 'gpt-9.2-codex'; return true; })(document.querySelector('.dialog .model-other'))");
+        page.js("document.querySelector('.dialog .model-set').click()");
+        wait_for("the same command from Other", 10, || {
+            (typed("/model gpt-9.2-codex") == 2).then_some(())
+        });
+        s.wait_state(&codex, "done");
+        // A level the list gives that model, beyond the usual three,
+        // straight after the model: Codex asks nothing before it
+        // switches, so nothing is waited for.
+        page.js(&format!("{chip}.click()"));
+        page.wait("the level", "(b => b && (b.click(), true))(document.querySelector('.dialog .effort-switch [data-effort=\"xhigh\"]'))");
+        s.wait_text(&codex, "[fake] got: /model --reasoning=xhigh");
     }
 
     /// The owner, 17 Nov 2026: "Can you make any picker in a nice window,
