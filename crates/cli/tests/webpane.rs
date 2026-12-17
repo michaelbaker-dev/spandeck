@@ -481,11 +481,32 @@ fn a_station_with_no_browser_fetches_one_when_the_owner_says_so() {
         v["fix"] == "sandbox"
     });
     assert!(
-        v["error"]
+        v["error"].as_str().unwrap().contains("cannot be turned on"),
+        "{v}"
+    );
+    // The station's setting (its menu in the deck) says the same: the one
+    // it fetched is the one its panes use, and its sandbox was refused. A
+    // program that is not a browser the station lists cannot be chosen.
+    let setup = s.call("browser.setup", json!({}));
+    assert_eq!(setup["using"], setup["own"]);
+    assert!(
+        setup["own"]
             .as_str()
             .unwrap()
-            .contains("cannot use its sandbox"),
-        "{v}"
+            .ends_with("1.2.3/chrome-test/chrome"),
+        "{setup}"
+    );
+    assert_eq!(setup["sandbox"], "refused");
+    assert_eq!(setup["sandbox_off"], false);
+    assert!(s
+        .try_call("browser.setup", json!({"set": {"browser": "/bin/sh"}}))
+        .is_err());
+    let own = setup["own"].clone();
+    let chose = s.call("browser.setup", json!({"set": {"browser": own}}));
+    assert_eq!(chose["choice"], chose["own"]);
+    assert_eq!(
+        s.call("browser.setup", json!({"set": {"browser": "auto"}}))["choice"],
+        Value::Null
     );
     let home = s.root.join("state/browser/chrome");
     assert_eq!(
@@ -516,4 +537,9 @@ fn a_station_with_no_browser_fetches_one_when_the_owner_says_so() {
         "{args}"
     );
     assert!(s.root.join("state/browser/no-sandbox").exists());
+    assert_eq!(s.call("browser.setup", json!({}))["sandbox_off"], true);
+    // And the barrier is asked for again from the setting.
+    let again = s.call("browser.setup", json!({"set": {"sandbox": true}}));
+    assert_eq!(again["sandbox_off"], false);
+    assert!(!s.root.join("state/browser/no-sandbox").exists());
 }

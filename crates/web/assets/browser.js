@@ -211,14 +211,19 @@ export function browserFace(pane, env) {
 
   // ---- what the station says the pane shows
   let said = '';
-  const words = (text, button, onclick, more) => {
+  const words = (text, button, onclick, more, cmd) => {
     // Said once: a button made again every second is one a tap can miss.
-    const key = text + '\n' + (button || '') + '\n' + (more ? more[0] : '');
+    const key = text + '\n' + (button || '') + '\n' + (more ? more[0] : '') + '\n' + (cmd || '');
     if (!msg.hidden && said === key) return;
     said = key;
     msg.replaceChildren(h('p', {}, text), h('div', { class: 'web-msg-row' },
       more ? h('button', { type: 'button', class: 'primary', onclick: more[1] }, more[0]) : null,
-      button ? h('button', { type: 'button', onclick }, button) : null));
+      button ? h('button', { type: 'button', onclick }, button) : null),
+      // What keeps the barrier instead: one command, an administrator's.
+      cmd ? h('div', { class: 'web-cmd' },
+        h('p', { class: 'muted' }, 'To keep the barrier instead, an administrator runs this once in a terminal on the station (it asks for the password), and then you press Try again:'),
+        h('pre', {}, cmd),
+        h('button', { type: 'button', onclick: () => env.copy?.(cmd) }, 'Copy the command')) : null);
     msg.hidden = false;
   };
   // What the station offers for a browser it does not have: it is done
@@ -242,7 +247,7 @@ export function browserFace(pane, env) {
     bar.classList.toggle('loading', !!s.loading);
     if (document.activeElement !== url && url.value !== s.url) url.value = s.url === 'about:blank' ? '' : s.url;
     url.title = s.title || '';
-    if (s.error) words(s.error, /^(Downloading|Unpacking|Asking) /.test(s.error) ? null : 'Try again', retry, offer(s)); else msg.hidden = true;
+    if (s.error) words(s.error, /^(Downloading|Unpacking|Asking) /.test(s.error) ? null : 'Try again', retry, offer(s), s.fix === 'sandbox' ? s.fix_cmd : null); else msg.hidden = true;
     if (s.note && s.note.id !== v.noted) { v.noted = s.note.id; env.toast(s.note.text); }
     saved(s.saved);
     question(s.dialog || (s.chooser ? { kind: 'file', ...s.chooser } : null));

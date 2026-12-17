@@ -1354,6 +1354,60 @@ function twinsLine() {
 
 // Rename a station. It keeps running: the dialog says what follows it to
 // the new name and what does not, and the station says no in a sentence.
+// A station's web browser (browser.rs): which of the browsers the machine
+// has its browser panes are made of, a download where it has none, and how
+// its sandbox stands. The owner's alone, as a browser pane is.
+function browserDialog(st) {
+  let timer = null;
+  const d = dialog(`Web browser on ${st}`, (close) => {
+    const body = h('div', { class: 'browser-setup' }, h('p', { class: 'muted' }, 'Asking the station…'));
+    const set = (what) => api.on(st, 'browser.setup', { set: what }).then(draw, (e) => toast(e.message));
+    const draw = (v) => {
+      clearTimeout(timer);
+      const name = (path) => (v.found.find(f => f.path === path) || {}).name || (path === v.own ? 'Chrome for Testing (downloaded by spandeck)' : path);
+      const auto = !v.choice;
+      const pick = (value, label, note, on) => h('label', { class: 'pick' },
+        h('input', { type: 'radio', name: 'which', checked: on, onchange: () => set({ browser: value }) }),
+        h('span', {}, label, note ? h('small', { class: 'muted mono' }, note) : null));
+      const all = [...v.found.map(f => [f.path, f.name]), ...(v.own ? [[v.own, 'Chrome for Testing (downloaded by spandeck)']] : [])];
+      const sandbox = v.sandbox_off ? ['Off', v.sandbox_off_in_config ? 'config.toml on the station says `browser_sandbox = false`.' : 'You chose to run the browser without it on this station.']
+        : v.sandbox === 'on' ? ['On', 'The browser last started with its safety barrier.']
+        : v.sandbox === 'refused' ? ['Cannot be turned on', 'This system allows it only to a browser an administrator has set up.']
+        : ['Not tried yet', 'It is known once a browser pane has been opened.'];
+      body.replaceChildren(
+        h('div', {},
+          h('h4', {}, 'Which browser'),
+          h('p', { class: 'muted' }, v.using ? ['Browser panes on ', h('b', {}, st), ' use ', h('b', {}, name(v.using)), '.'] : `${st} has no browser a pane can be made of yet.`),
+          pick('auto', 'Automatic', v.named ? `config.toml names ${v.named}` : 'An installed Chrome, Chromium, Edge or Brave; else the one spandeck downloaded.', auto),
+          all.map(([path, label]) => pick(path, label, path, v.choice === path)),
+          v.fetching ? h('p', {}, v.fetching)
+            : v.can_download ? h('div', { class: 'row' },
+              h('button', { type: 'button', onclick: () => set({ download: true }) }, v.own ? 'Download the newest again' : 'Download one'),
+              h('span', { class: 'muted small' }, 'Chrome for Testing, from Google, about 200 MB, into spandeck\'s own folder on the station.'))
+            : h('p', { class: 'muted' }, 'There is none to download for this kind of machine.'),
+          v.fetch_failed ? h('p', { class: 'warn-text' }, `The download failed: ${v.fetch_failed}`) : null,
+          h('p', { class: 'muted small' }, 'Only Chrome and browsers made from it can be shown in a pane: Safari and Firefox give another program no way to show their pages and pass on what you do.')),
+        h('div', {},
+          h('h4', {}, `Safety barrier (sandbox): ${sandbox[0]}`),
+          h('p', { class: 'muted' }, sandbox[1], ' It is what keeps a harmful page inside the browser, away from the files and programs of the station.'),
+          v.sandbox_off
+            ? (v.sandbox_off_in_config ? null : h('button', { type: 'button', onclick: () => set({ sandbox: true, apply: true }) }, 'Use the barrier again'))
+            : v.sandbox === 'refused' ? h('button', { type: 'button', onclick: () => set({ sandbox: false, apply: true }) }, 'Run it without its sandbox') : null,
+          !v.sandbox_off && v.sandbox !== 'on' && v.sandbox_cmd ? [
+            h('p', { class: 'muted' }, 'To have the barrier on this system, an administrator runs this once in a terminal on the station (it asks for the password):'),
+            h('pre', {}, v.sandbox_cmd),
+            h('button', { type: 'button', onclick: () => copyText(v.sandbox_cmd) }, 'Copy the command')] : null),
+        h('div', { class: 'row end' },
+          v.running ? h('button', { type: 'button', title: 'The browser that runs is ended and every browser pane opens its page again, in the browser chosen. What was typed into a page is lost.', onclick: () => set({ apply: true }).then(() => toast(`The browser on ${st} was started again.`)) }, `Use it now (${v.pages} ${v.pages === 1 ? 'page is' : 'pages are'} opened again)`) : null,
+          h('button', { type: 'button', class: 'primary', onclick: () => { clearTimeout(timer); close(); } }, 'Done')));
+      if (v.fetching) timer = setTimeout(() => { if (body.isConnected) api.on(st, 'browser.setup', { set: {} }).then(draw, () => {}); }, 1000);
+    };
+    api.on(st, 'browser.setup', {}).then(draw, (e) => body.replaceChildren(h('p', { class: 'warn-text' }, e.message)));
+    return body;
+  });
+  return d;
+}
+
 function renameStationDialog(s) {
   const st = s.station;
   const input = h('input', { class: 'rename-name', autocapitalize: 'none', autocorrect: 'off', spellcheck: false, autocomplete: 'off', maxLength: 64, value: st, 'aria-label': `New name for ${st}` });
@@ -2581,6 +2635,7 @@ function stationMenu(e, s) {
     up && { label: 'New pane here…', action: () => newPaneDialog(s.station) },
     up && { label: 'New project here…', action: () => newProjectDialog(s.station) },
     up && { label: 'Check this station', action: () => doctorPanel(s.station) },
+    up && hasCap(s.station, 'browser') && { label: 'Web browser…', action: () => browserDialog(s.station) },
     hopOrigin(s) && { label: `Open ${s.station}'s own Control Deck`, action: () => hopOpen(s) },
     up && s.https && { label: s.https.on ? 'Secure access (HTTPS)…' : s.https.state === 'needs_operator' ? 'Turn on secure access (HTTPS)…' : 'Secure access (HTTPS)…', action: () => fo.httpsDialog(s) },
     { label: 'Agent programs and versions…', action: agentsPanel },

@@ -1699,6 +1699,11 @@ impl Daemon {
             }
             // A browser pane (browser.rs): what it shows, and what the
             // owner does in it. The owner's alone: on no other list.
+            // A station's browser, as its owner set it (its menu in the deck).
+            "browser.setup" => match params.get("set") {
+                Some(set) => self.browser_setup_set(set).await?,
+                None => self.browser_setup().await?,
+            },
             "browser.frame" => self.browser_call(None, &params).await?,
             "browser.do" => {
                 let act = s(&params, "do")?.to_string();
@@ -3664,7 +3669,7 @@ mod tests {
         assert!(allowed(Authority::Owner, "station.rename"));
         // A browser pane (browser.rs) is looked at and used by the owner
         // alone: it holds the owner's sign-ins to web sites.
-        for m in ["browser.frame", "browser.do"] {
+        for m in ["browser.frame", "browser.do", "browser.setup"] {
             assert!(allowed(Authority::Owner, m), "{m}");
             assert!(
                 !allowed(Authority::Agent, m) && !allowed(Authority::Peer, m),

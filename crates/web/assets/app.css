@@ -1610,3 +1610,8 @@ button.side-row.st-quiet { width: 100%; margin-top: 2px; background: none; borde
 #app.kbd .phone-web > .row { display: none; }
 .web-msg-row { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
 .web-msg:not([hidden]) { display: flex; flex-direction: column; justify-content: center; align-items: center; }
+.web-cmd { max-width: 620px; margin-top: 18px; text-align: left; } .web-cmd p { margin: 0 0 6px; max-width: none; }
+.web-cmd pre, .browser-setup pre { margin: 0 0 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); white-space: pre-wrap; overflow-wrap: anywhere; font-size: calc(12px * var(--ui-scale)); user-select: all; -webkit-user-select: all; }
+.browser-setup { display: flex; flex-direction: column; gap: 14px; min-width: min(560px, 86vw); }
+.browser-setup label.pick { display: flex; gap: 8px; align-items: baseline; padding: 3px 0; } .browser-setup .pick small { display: block; }
+.browser-setup h4 { margin: 0 0 4px; }

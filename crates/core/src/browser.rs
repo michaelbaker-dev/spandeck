@@ -91,12 +91,136 @@ pub fn socket(paths: &Paths) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// A browser being fetched for this station on the word of its setting in
+/// the deck: how far it is, and why the last one failed.
+static FETCHING: Mutex<Option<String>> = Mutex::new(None);
+static FETCH_FAILED: Mutex<Option<String>> = Mutex::new(None);
+
 /// A pane's program: what is run, its arguments and what is added to its environment.
 type Program = (String, Vec<String>, Vec<(String, String)>);
 
 impl Daemon {
     pub fn browser_can(&self) -> bool {
         sys::PIPED_CHILD
+    }
+
+    fn browser_dir(&self) -> PathBuf {
+        self.paths.state_dir.join("browser")
+    }
+
+    /// One request of this station's to its browser service, which may not
+    /// be running.
+    async fn browser_tell(&self, req: Value) -> Option<Value> {
+        let stream = sys::local::connect_async(&socket(&self.paths)).await.ok()?;
+        let (r, mut w) = tokio::io::split(stream);
+        let mut line = serde_json::to_vec(&req).ok()?;
+        line.push(b'\n');
+        let asked = async {
+            w.write_all(&line).await?;
+            let mut answer = String::new();
+            BufReader::new(r).read_line(&mut answer).await?;
+            Ok::<_, std::io::Error>(answer)
+        };
+        let answer = tokio::time::timeout(CALL, asked).await.ok()?.ok()?;
+        serde_json::from_str(&answer).ok()
+    }
+
+    /// The station's browser, for its owner: which browsers the machine
+    /// has, which one its panes are made of and why, and how its sandbox
+    /// stands.
+    pub(crate) async fn browser_setup(&self) -> Result<Value> {
+        let dir = self.browser_dir();
+        let found = installed_browsers(&self.home);
+        let own = own_chrome(&dir);
+        let choice = chosen(&dir);
+        let named = self.cfg.browser.as_ref().map(PathBuf::from);
+        let using = choice
+            .clone()
+            .or_else(|| named.clone().filter(|p| p.is_file()))
+            .or_else(|| found.first().map(|(_, p)| p.clone()))
+            .or_else(|| own.clone());
+        let off = !self.cfg.browser_sandbox || dir.join("no-sandbox").exists();
+        let tried = std::fs::read_to_string(dir.join("sandbox-state")).unwrap_or_default();
+        let running = self.browser_tell(json!({"do": "status"})).await;
+        Ok(json!({
+            "can": self.browser_can(),
+            "found": found.iter().map(|(name, p)| json!({"name": name, "path": p})).collect::<Vec<_>>(),
+            "own": own,
+            "choice": choice,
+            "named": named,
+            "using": using,
+            "can_download": platform().is_some(),
+            "fetching": FETCHING.lock().unwrap().clone(),
+            "sandbox_off": off,
+            "sandbox_off_in_config": !self.cfg.browser_sandbox,
+            // What the last try showed: "on", "off", "refused", or nothing yet.
+            "sandbox": tried.trim(),
+            "sandbox_cmd": using.as_ref().and_then(|p| sandbox_cmd(p, &dir)),
+            "running": running.as_ref().is_some_and(|r| r["running"] == true),
+            "pages": running.as_ref().and_then(|r| r["pages"].as_u64()).unwrap_or(0),
+        }))
+    }
+
+    /// The owner's choices for this station's browser.
+    pub(crate) async fn browser_setup_set(&self, params: &Value) -> Result<Value> {
+        let dir = self.browser_dir();
+        std::fs::create_dir_all(&dir)?;
+        let _ = sys::private_dir(&dir);
+        if let Some(which) = params.get("browser").and_then(Value::as_str) {
+            if which.is_empty() || which == "auto" {
+                let _ = std::fs::remove_file(dir.join("choice"));
+            } else {
+                // One of those this station lists, and no other program.
+                let known = installed_browsers(&self.home)
+                    .into_iter()
+                    .map(|(_, p)| p)
+                    .chain(own_chrome(&dir))
+                    .any(|p| p == Path::new(which));
+                if !known {
+                    return Err(invalid(
+                        "that is not one of the browsers this station lists",
+                    ));
+                }
+                std::fs::write(dir.join("choice"), which)?;
+            }
+        }
+        if let Some(on) = params.get("sandbox").and_then(Value::as_bool) {
+            if on {
+                let _ = std::fs::remove_file(dir.join("no-sandbox"));
+            } else {
+                std::fs::write(
+                    dir.join("no-sandbox"),
+                    "the owner's choice, made in the deck\n",
+                )?;
+            }
+            let _ = std::fs::remove_file(dir.join("sandbox-state"));
+        }
+        if params.get("download") == Some(&json!(true)) {
+            if platform().is_none() {
+                return Err(invalid(
+                    "there is no browser to download for this kind of machine",
+                ));
+            }
+            let mut fetching = FETCHING.lock().unwrap();
+            if fetching.is_none() {
+                *fetching = Some("Asking where a browser is to be had…".to_string());
+                let dir = dir.clone();
+                tokio::spawn(async move {
+                    let tell = Arc::new(|words: String| *FETCHING.lock().unwrap() = Some(words));
+                    let done = fetch_chrome(&dir, tell).await;
+                    *FETCHING.lock().unwrap() = None;
+                    *FETCH_FAILED.lock().unwrap() = done.err();
+                });
+            }
+        }
+        // Used from now: the browser that runs is ended, and every pane
+        // opens its page again in the one chosen.
+        if params.get("apply") == Some(&json!(true)) {
+            let _ = self.browser_tell(json!({"do": "apply"})).await;
+        }
+        let mut view = self.browser_setup().await?;
+        view["fetch_failed"] = json!(FETCH_FAILED.lock().unwrap().clone());
+        Ok(view)
     }
 
     /// The program of a browser pane, and what it is told.
@@ -244,78 +368,110 @@ impl Daemon {
 
 // ------------------------------------------------------- finding a Chrome
 
-/// A Chrome, a Chromium or a browser made from one, on this machine.
-pub fn find_chrome(home: &Path, own: &Path) -> Option<PathBuf> {
-    if let Some(named) = std::env::var_os(ENV_CHROME).filter(|p| !p.is_empty()) {
-        return Some(PathBuf::from(named)).filter(|p| p.is_file());
-    }
+/// The browsers this machine has that a pane can be made of: a Chrome, a
+/// Chromium or a browser made from one, where the system or the owner
+/// installed it. (One that a tool fetched for itself, as Playwright does,
+/// is that tool's: it is not looked for.)
+pub fn installed_browsers(home: &Path) -> Vec<(String, PathBuf)> {
+    let mut found: Vec<(String, PathBuf)> = vec![];
+    let mut add = |name: &str, p: PathBuf| {
+        let real = std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
+        if !found
+            .iter()
+            .any(|(_, q)| std::fs::canonicalize(q).unwrap_or_else(|_| q.clone()) == real)
+        {
+            found.push((name.to_string(), p));
+        }
+    };
     let names = [
-        "google-chrome",
-        "google-chrome-stable",
-        "chromium",
-        "chromium-browser",
-        "chrome",
-        "microsoft-edge",
-        "brave-browser",
+        ("google-chrome", "Google Chrome"),
+        ("google-chrome-stable", "Google Chrome"),
+        ("chromium", "Chromium"),
+        ("chromium-browser", "Chromium"),
+        ("chrome", "Chrome"),
+        ("microsoft-edge", "Microsoft Edge"),
+        ("brave-browser", "Brave"),
     ];
     let path = std::env::var_os("PATH").unwrap_or_default();
-    for dir in std::env::split_paths(&path) {
-        for name in names {
-            let p = dir.join(name);
+    for (program, name) in names {
+        for dir in std::env::split_paths(&path) {
+            let p = dir.join(program);
             if sys::is_executable(&p) {
-                return Some(p);
+                add(name, p);
+                break;
             }
         }
     }
     let apps = [
-        "Google Chrome.app/Contents/MacOS/Google Chrome",
-        "Chromium.app/Contents/MacOS/Chromium",
-        "Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-        "Brave Browser.app/Contents/MacOS/Brave Browser",
+        (
+            "Google Chrome.app/Contents/MacOS/Google Chrome",
+            "Google Chrome",
+        ),
+        ("Chromium.app/Contents/MacOS/Chromium", "Chromium"),
+        (
+            "Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            "Microsoft Edge",
+        ),
+        ("Brave Browser.app/Contents/MacOS/Brave Browser", "Brave"),
     ];
-    for base in [PathBuf::from("/Applications"), home.join("Applications")] {
-        for app in apps {
+    for (app, name) in apps {
+        for base in [PathBuf::from("/Applications"), home.join("Applications")] {
             let p = base.join(app);
             if p.is_file() {
-                return Some(p);
+                add(name, p);
+                break;
             }
         }
     }
-    // The one this station fetched for itself (`install`).
-    if let Some(p) = own_chrome(own) {
+    found
+}
+
+/// The browser the owner chose for this station in the deck, if it is
+/// still there (`<dir>/choice`).
+fn chosen(own: &Path) -> Option<PathBuf> {
+    let named = std::fs::read_to_string(own.join("choice")).ok()?;
+    Some(PathBuf::from(named.trim())).filter(|p| p.is_file())
+}
+
+/// The browser a pane of this station is made of: the one the owner chose
+/// in the deck, the one named in config.toml, the first the machine has
+/// installed, the one this station fetched for itself.
+pub fn find_chrome(home: &Path, own: &Path) -> Option<PathBuf> {
+    if let Some(p) = chosen(own) {
         return Some(p);
     }
-    // One that Playwright downloaded: the newest, and a whole Chromium
-    // before one that is only its headless part.
-    let mut found = vec![];
-    for cache in [
-        home.join(".cache/ms-playwright"),
-        home.join("Library/Caches/ms-playwright"),
-    ] {
-        for entry in std::fs::read_dir(&cache).into_iter().flatten().flatten() {
-            for sub in std::fs::read_dir(entry.path())
-                .into_iter()
-                .flatten()
-                .flatten()
-            {
-                for (rank, name) in [
-                    "chrome-headless-shell",
-                    "chrome",
-                    "Chromium.app/Contents/MacOS/Chromium",
-                ]
-                .iter()
-                .enumerate()
-                {
-                    let p = sub.path().join(name);
-                    if p.is_file() {
-                        found.push((rank.min(1), entry.file_name(), p));
-                    }
-                }
-            }
-        }
+    if let Some(named) = std::env::var_os(ENV_CHROME).filter(|p| !p.is_empty()) {
+        return Some(PathBuf::from(named)).filter(|p| p.is_file());
     }
-    found.sort();
-    found.pop().map(|(_, _, p)| p)
+    installed_browsers(home)
+        .into_iter()
+        .next()
+        .map(|(_, p)| p)
+        .or_else(|| own_chrome(own))
+}
+
+/// What an administrator runs, once, for a browser to have its sandbox on a
+/// Linux that keeps it from programs it has no AppArmor profile for (Ubuntu
+/// since 23.10): a profile that names the program and allows it the one
+/// thing, as the system's own profile for Google Chrome does. None on a
+/// system that has no such rule.
+fn sandbox_cmd(chrome: &Path, own: &Path) -> Option<String> {
+    let rule =
+        std::fs::read_to_string("/proc/sys/kernel/apparmor_restrict_unprivileged_userns").ok()?;
+    if rule.trim() != "1" || !Path::new("/etc/apparmor.d").is_dir() {
+        return None;
+    }
+    // Its own download is named by its build: every build of it, then.
+    let at = match chrome.strip_prefix(own.join("chrome")) {
+        Ok(_) => format!("{}/chrome/**/chrome", own.display()),
+        Err(_) => std::fs::canonicalize(chrome).ok()?.display().to_string(),
+    };
+    if at.contains(['"', '\'', '\\', '\n']) {
+        return None;
+    }
+    Some(format!(
+        "printf 'abi <abi/4.0>,\\ninclude <tunables/global>\\nprofile spandeck-browser \"%s\" flags=(unconfined) {{\\n  userns,\\n}}\\n' '{at}' | sudo tee /etc/apparmor.d/spandeck-browser >/dev/null && sudo apparmor_parser -r /etc/apparmor.d/spandeck-browser"
+    ))
 }
 
 const NO_CHROME: &str = "This station has no Chrome or Chromium. spandeck can download one for it: Chrome for Testing, from Google, about 200 MB, into spandeck's own folder on the station. Nothing else on the machine is changed.";
@@ -501,6 +657,141 @@ fn chrome_in(dir: &Path) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Fetch a browser for this station, into its own folder: Chrome for
+/// Testing, the build Google names as its last good one. Asked for over
+/// https, from the addresses that list gives.
+pub(crate) async fn fetch_chrome(
+    dir: &Path,
+    tell: Arc<dyn Fn(String) + Send + Sync>,
+) -> std::result::Result<(), String> {
+    let say = |words: Option<String>| {
+        if let Some(words) = words {
+            tell(words);
+        }
+    };
+    let platform = platform().ok_or("there is none for this kind of machine")?;
+    let (index, ours) = match std::env::var(ENV_INDEX) {
+        Ok(at) if !at.is_empty() => (at, true),
+        _ => (INDEX.to_string(), false),
+    };
+    let http = crate::http::builder()
+        .connect_timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let said = |e: reqwest::Error| {
+        format!(
+            "{} did not answer ({e})",
+            e.url()
+                .map(|u| u.host_str().unwrap_or("the server").to_string())
+                .unwrap_or_else(|| "the server".to_string())
+        )
+    };
+    let list: Value = http
+        .get(&index)
+        .timeout(Duration::from_secs(40))
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(said)?
+        .json()
+        .await
+        .map_err(|e| format!("the list of browsers could not be read ({e})"))?;
+    let stable = &list["channels"]["Stable"];
+    let version: String = stable["version"]
+        .as_str()
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| c.is_ascii_digit() || *c == '.')
+        .take(40)
+        .collect();
+    let url = stable["downloads"]["chrome"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|d| d["platform"] == platform)
+        .and_then(|d| d["url"].as_str())
+        .filter(|u| ours || u.starts_with("https://"))
+        .ok_or("the list of browsers names none for this kind of machine")?
+        .to_string();
+    if version.is_empty() {
+        return Err("the list of browsers names no version".to_string());
+    }
+    let home = dir.join("chrome");
+    std::fs::create_dir_all(&home).map_err(|e| e.to_string())?;
+    // One fetching at a time, whoever asked for it (a pane, or the deck's
+    // setting).
+    let one = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(home.join("fetching"))
+        .map_err(|e| e.to_string())?;
+    if one.try_lock().is_err() {
+        return Err("one is being downloaded already".to_string());
+    }
+    let zip = home.join("download.zip");
+    let mut resp = http
+        .get(&url)
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(said)?;
+    let total = resp.content_length().unwrap_or(0);
+    let mb = |n: u64| n / 1_000_000;
+    {
+        let mut out = std::fs::File::create(&zip).map_err(|e| e.to_string())?;
+        let (mut got, mut told) = (0u64, Instant::now());
+        while let Some(chunk) = resp.chunk().await.map_err(said)? {
+            out.write_all(&chunk).map_err(|e| e.to_string())?;
+            got += chunk.len() as u64;
+            if got > (2 << 30) {
+                return Err("what was sent is too large to be a browser".to_string());
+            }
+            if told.elapsed() > Duration::from_millis(700) {
+                told = Instant::now();
+                say(Some(if total > 0 {
+                    format!(
+                        "Downloading Chrome {version} for this station: {} of {} MB",
+                        mb(got),
+                        mb(total)
+                    )
+                } else {
+                    format!(
+                        "Downloading Chrome {version} for this station: {} MB",
+                        mb(got)
+                    )
+                }));
+            }
+        }
+    }
+    say(Some(format!("Unpacking Chrome {version}…")));
+    let to = home.join(&version);
+    let (zip2, to2) = (zip.clone(), to.clone());
+    let unpacked = tokio::task::spawn_blocking(move || {
+        let _ = std::fs::remove_dir_all(&to2);
+        unzip(&zip2, &to2)
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(|r| r.map_err(|e| e.to_string()));
+    let _ = std::fs::remove_file(&zip);
+    if let Err(e) = unpacked {
+        let _ = std::fs::remove_dir_all(&to);
+        return Err(e);
+    }
+    let program = chrome_in(&to).ok_or("what was downloaded has no Chrome in it")?;
+    let named = program.strip_prefix(&home).map_err(|e| e.to_string())?;
+    std::fs::write(home.join("path"), named.to_string_lossy().as_bytes())
+        .map_err(|e| e.to_string())?;
+    // An earlier one is not kept.
+    for old in std::fs::read_dir(&home).into_iter().flatten().flatten() {
+        if old.path().is_dir() && old.path() != to {
+            let _ = std::fs::remove_dir_all(old.path());
+        }
+    }
+    Ok(())
 }
 
 // --------------------------------------------------------------- Chrome
@@ -700,6 +991,7 @@ struct Tab {
     error: Option<String>,
     /// What the owner can be offered for that error (`FIX_*`).
     fix: Option<&'static str>,
+    fix_cmd: Option<String>,
     note: Option<(u64, String)>,
     /// The page asks for a file (it opened the chooser): which box, and
     /// whether it takes several.
@@ -721,7 +1013,7 @@ impl Tab {
             "rev": self.rev, "seq": self.seq, "width": self.width, "height": self.height,
             "url": self.url, "title": self.title, "loading": self.loading,
             "can_back": self.can_back, "can_forward": self.can_forward,
-            "dialog": self.dialog, "error": self.error, "fix": self.fix,
+            "dialog": self.dialog, "error": self.error, "fix": self.fix, "fix_cmd": self.fix_cmd,
             "note": self.note.as_ref().map(|(id, text)| json!({"id": id, "text": text})),
             "chooser": self.chooser.map(|(id, _, multiple)| json!({"id": id, "multiple": multiple})),
             "saved": self.saved.as_ref().map(|(id, name, path)| json!({"id": id, "name": name, "path": path})),
@@ -739,6 +1031,8 @@ struct Service {
     why: Mutex<Option<String>>,
     /// What the owner can be offered for it.
     fix: Mutex<Option<&'static str>>,
+    /// What an administrator can run for the browser to have its sandbox.
+    fix_cmd: Mutex<Option<String>>,
     /// A browser is being fetched for this station: how far it is, in words.
     setup: Mutex<Option<String>>,
     agent: Mutex<String>,
@@ -853,8 +1147,10 @@ impl Service {
                 }
                 let said = cdp.said.lock().unwrap().trim().to_string();
                 if said.contains("No usable sandbox") {
+                    let _ = std::fs::write(self.dir.join("sandbox-state"), "refused");
+                    *self.fix_cmd.lock().unwrap() = sandbox_cmd(&chrome, &self.dir);
                     return Err(fail_with(
-                        "The browser on this station cannot use its sandbox: this system allows that only to a browser installed from its own packages, which needs an administrator (then press Try again). spandeck can run this one without its sandbox instead. The sandbox is what keeps a page that breaks out of the browser away from the rest of the machine; without it such a page could do there what you can.".to_string(),
+                        "Chrome's safety barrier (its sandbox) cannot be turned on for this copy of Chrome: this system allows it only to a browser an administrator has set up. You can run it without. That is fine for pages you trust; a harmful page could then reach the files and programs of this station.".to_string(),
                         Some(FIX_SANDBOX),
                     ));
                 }
@@ -904,6 +1200,11 @@ impl Service {
         }
         *self.why.lock().unwrap() = None;
         *self.fix.lock().unwrap() = None;
+        *self.fix_cmd.lock().unwrap() = None;
+        let _ = std::fs::write(
+            self.dir.join("sandbox-state"),
+            if sandbox { "on" } else { "off" },
+        );
         *self.cdp.lock().unwrap() = Some(cdp.clone());
         Ok(cdp)
     }
@@ -939,9 +1240,11 @@ impl Service {
             Err(why) => {
                 let fix = *self.fix.lock().unwrap();
                 let fetching = self.setup.lock().unwrap().is_some();
+                let cmd = self.fix_cmd.lock().unwrap().clone();
                 self.with(pane, |t| {
                     t.error = Some(why);
                     t.fix = if fetching { None } else { fix };
+                    t.fix_cmd = cmd.filter(|_| t.fix == Some(FIX_SANDBOX));
                     // Where it was to go is where it goes once there is a browser.
                     if let Some(url) = url.filter(|u| !u.is_empty()) {
                         t.url = url;
@@ -1093,120 +1396,9 @@ impl Service {
         self.bump();
     }
 
-    /// Fetch a browser for this station, into its own folder: Chrome for
-    /// Testing, the build Google names as its last good one. Asked for over
-    /// https, from the addresses that list gives.
     async fn install(self: &Svc) -> std::result::Result<(), String> {
-        let platform = platform().ok_or("there is none for this kind of machine")?;
-        let (index, ours) = match std::env::var(ENV_INDEX) {
-            Ok(at) if !at.is_empty() => (at, true),
-            _ => (INDEX.to_string(), false),
-        };
-        let http = crate::http::builder()
-            .connect_timeout(Duration::from_secs(20))
-            .build()
-            .map_err(|e| e.to_string())?;
-        let said = |e: reqwest::Error| {
-            format!(
-                "{} did not answer ({e})",
-                e.url()
-                    .map(|u| u.host_str().unwrap_or("the server").to_string())
-                    .unwrap_or_else(|| "the server".to_string())
-            )
-        };
-        let list: Value = http
-            .get(&index)
-            .timeout(Duration::from_secs(40))
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status)
-            .map_err(said)?
-            .json()
-            .await
-            .map_err(|e| format!("the list of browsers could not be read ({e})"))?;
-        let stable = &list["channels"]["Stable"];
-        let version: String = stable["version"]
-            .as_str()
-            .unwrap_or_default()
-            .chars()
-            .filter(|c| c.is_ascii_digit() || *c == '.')
-            .take(40)
-            .collect();
-        let url = stable["downloads"]["chrome"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|d| d["platform"] == platform)
-            .and_then(|d| d["url"].as_str())
-            .filter(|u| ours || u.starts_with("https://"))
-            .ok_or("the list of browsers names none for this kind of machine")?
-            .to_string();
-        if version.is_empty() {
-            return Err("the list of browsers names no version".to_string());
-        }
-        let home = self.dir.join("chrome");
-        std::fs::create_dir_all(&home).map_err(|e| e.to_string())?;
-        let zip = home.join("download.zip");
-        let mut resp = http
-            .get(&url)
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status)
-            .map_err(said)?;
-        let total = resp.content_length().unwrap_or(0);
-        let mb = |n: u64| n / 1_000_000;
-        {
-            let mut out = std::fs::File::create(&zip).map_err(|e| e.to_string())?;
-            let (mut got, mut told) = (0u64, Instant::now());
-            while let Some(chunk) = resp.chunk().await.map_err(said)? {
-                out.write_all(&chunk).map_err(|e| e.to_string())?;
-                got += chunk.len() as u64;
-                if got > (2 << 30) {
-                    return Err("what was sent is too large to be a browser".to_string());
-                }
-                if told.elapsed() > Duration::from_millis(700) {
-                    told = Instant::now();
-                    self.say(Some(if total > 0 {
-                        format!(
-                            "Downloading Chrome {version} for this station: {} of {} MB",
-                            mb(got),
-                            mb(total)
-                        )
-                    } else {
-                        format!(
-                            "Downloading Chrome {version} for this station: {} MB",
-                            mb(got)
-                        )
-                    }));
-                }
-            }
-        }
-        self.say(Some(format!("Unpacking Chrome {version}…")));
-        let to = home.join(&version);
-        let (zip2, to2) = (zip.clone(), to.clone());
-        let unpacked = tokio::task::spawn_blocking(move || {
-            let _ = std::fs::remove_dir_all(&to2);
-            unzip(&zip2, &to2)
-        })
-        .await
-        .map_err(|e| e.to_string())
-        .and_then(|r| r.map_err(|e| e.to_string()));
-        let _ = std::fs::remove_file(&zip);
-        if let Err(e) = unpacked {
-            let _ = std::fs::remove_dir_all(&to);
-            return Err(e);
-        }
-        let program = chrome_in(&to).ok_or("what was downloaded has no Chrome in it")?;
-        let named = program.strip_prefix(&home).map_err(|e| e.to_string())?;
-        std::fs::write(home.join("path"), named.to_string_lossy().as_bytes())
-            .map_err(|e| e.to_string())?;
-        // An earlier one is not kept.
-        for old in std::fs::read_dir(&home).into_iter().flatten().flatten() {
-            if old.path().is_dir() && old.path() != to {
-                let _ = std::fs::remove_dir_all(old.path());
-            }
-        }
-        Ok(())
+        let svc = self.clone();
+        fetch_chrome(&self.dir, Arc::new(move |words| svc.say(Some(words)))).await
     }
 
     fn look(self: &Svc, pane: &str, now: bool) {
@@ -1479,7 +1671,37 @@ impl Service {
     /// One request of the station's, and its answer.
     async fn answer(self: &Svc, req: &Value) -> Value {
         let Some(pane) = req["pane"].as_str() else {
-            return json!({"error": "no pane"});
+            return match req["do"].as_str() {
+                // The station's own questions (its setting in the deck).
+                Some("status") => json!({
+                    "running": self.chrome().is_some(),
+                    "pages": self.tabs.lock().unwrap().len(),
+                }),
+                // What the owner chose is used from now: the browser that
+                // runs ends, and every pane's page is opened again.
+                Some("apply") => {
+                    let old = self.cdp.lock().unwrap().take();
+                    if let Some(old) = old {
+                        old.send(None, "Browser.close", json!({}));
+                        for _ in 0..30 {
+                            if !old.alive.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                        }
+                    }
+                    for t in self.tabs.lock().unwrap().values_mut() {
+                        t.session.clear();
+                        t.target.clear();
+                        t.frame = None;
+                        t.unacked = None;
+                    }
+                    let svc = self.clone();
+                    tokio::spawn(async move { svc.again().await });
+                    json!({"ok": true})
+                }
+                _ => json!({"error": "no pane"}),
+            };
         };
         if !self.tabs.lock().unwrap().contains_key(pane) {
             return json!({"error": "The browser is starting.", "starting": true});
@@ -1903,6 +2125,7 @@ pub fn service_main() -> i32 {
             cdp: Mutex::new(None),
             why: Mutex::new(None),
             fix: Mutex::new(None),
+            fix_cmd: Mutex::new(None),
             setup: Mutex::new(None),
             agent: Mutex::new(String::new()),
             events,
