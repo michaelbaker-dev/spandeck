@@ -429,3 +429,99 @@ fn an_agents_message_is_delivered_along_a_line_and_refused_against_it() {
     send(&codex, "plan", "after: codex to plan").unwrap();
     assert!(got("plan", "no lines: codex to plan") && got("plan", "after: codex to plan"));
 }
+
+/// The same, drawn (the owner, 17 Dec 2026: "I WANT to do this right from
+/// the layout window or watch window, workflow and roles"): Watch has a
+/// Workflow button; the diagram has a box for each agent and one for the
+/// owner; a shape draws its lines; a press on one box and then another
+/// joins them; saved, the record is the project's and the button says it.
+/// With `SPANDECK_SHOTS=<folder>` the diagram is saved as a picture.
+#[test]
+#[ignore = "merge tier: a station and a browser"]
+fn the_workflow_is_drawn_and_saved_from_watch() {
+    let s = Station::start("alpha");
+    project(&s);
+    for name in ["dev", "codex", "qa"] {
+        agent(&s, name);
+    }
+    s.call("roles.give", json!({"pane": "demo/dev", "role": "builder"}));
+    s.call(
+        "roles.give",
+        json!({"pane": "demo/codex", "role": "critic"}),
+    );
+    let page = common::browser::Page::open(&s, 1280, 900);
+    page.goto("#/s/alpha/w/demo");
+    let press = |what: &str, sel: &str, text: &str| {
+        page.wait(
+            what,
+            &format!("(() => {{ const b = [...document.querySelectorAll({sel:?})].find(b => !{text:?} || b.innerText.trim().startsWith({text:?})); if (!b) return false; b.click(); return true; }})()"),
+        );
+    };
+    press(
+        "the Workflow button over Watch",
+        "button.workflow-btn",
+        "Workflow",
+    );
+    let v = page.wait(
+        "a box for each agent and one for the owner",
+        "(() => { const b = [...document.querySelectorAll('.workflow-box')].map(x => x.dataset.box); return b.length === 4 && b; })()",
+    );
+    assert_eq!(v, json!(["codex", "dev", "qa", "you"]));
+    press(
+        "the builder and reviewer shape",
+        ".workflow-shapes button",
+        "Builder and reviewer",
+    );
+    page.wait(
+        "its lines, drawn and listed",
+        "document.querySelectorAll('.workflow-lines .wf-hit').length === 2 && document.querySelectorAll('.workflow-row:not(.add)').length === 2",
+    );
+    // A line of the owner's own: a press on one box, then on another.
+    for name in ["codex", "qa"] {
+        page.wait(
+            &format!("the box {name}"),
+            &format!("(() => {{ const b = document.querySelector('.workflow-box[data-box={name}]'); if (!b) return false; const r = b.getBoundingClientRect(), at = {{ bubbles: true, clientX: r.left + 8, clientY: r.top + 8, pointerId: 1, button: 0 }}; b.dispatchEvent(new PointerEvent('pointerdown', at)); b.dispatchEvent(new PointerEvent('pointerup', at)); return true; }})()"),
+        );
+    }
+    page.wait(
+        "a third line",
+        "document.querySelectorAll('.workflow-row:not(.add)').length === 3",
+    );
+    if let Ok(dir) = std::env::var("SPANDECK_SHOTS") {
+        use base64::Engine as _;
+        let v = page.protocol("Page.captureScreenshot", json!({"format": "png"}));
+        let png = base64::engine::general_purpose::STANDARD
+            .decode(v["data"].as_str().unwrap())
+            .unwrap();
+        std::fs::write(std::path::Path::new(&dir).join("workflow.png"), png).unwrap();
+    }
+    press(
+        "Save",
+        ".workflow button.primary",
+        "Save and tell the agents",
+    );
+    wait_for("the record in the project", 10, || {
+        let w = s.call("workflow.get", json!({"project": "demo"}));
+        w["workflow"]["line"]
+            .as_array()
+            .is_some_and(|l| l.len() == 3)
+            .then_some(w)
+    });
+    let w = s.call("workflow.get", json!({"project": "demo"}))["workflow"].clone();
+    assert_eq!(w["shape"], json!("pair"), "{w}");
+    assert_eq!(w["writer"], json!("dev"), "{w}");
+    assert_eq!(
+        w["line"][0],
+        json!({"from": "dev", "to": "codex", "kind": "review"}),
+        "{w}"
+    );
+    assert_eq!(
+        w["line"][2],
+        json!({"from": "codex", "to": "qa", "kind": "both"}),
+        "{w}"
+    );
+    page.wait(
+        "the button to say it",
+        "(() => { const b = document.querySelector('button.workflow-btn'); return !!b && b.innerText.includes('Builder and reviewer') && b.innerText.includes('3 lines'); })()",
+    );
+}

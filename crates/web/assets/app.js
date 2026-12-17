@@ -22,6 +22,7 @@ import { lookEditor } from './lookedit.js';
 import { phoneLook } from './phonelook.js';
 import { toolsPanel } from './tools.js';
 import { rolesPanel, rolePick, rolesKnown } from './roles.js';
+import { workflowButton, workflowChanged } from './workflow.js';
 import { initFiles, openFiles, filesSync, filesBusy, downloadFile } from './files.js';
 import { initViews, isView, viewKind, cleanView, viewLabel, viewName, viewState, viewCell, viewIcon, viewsBeforeRender, viewsAfterRender, addPaneDialog, dotKeyDialog } from './viewpanes.js';
 import { perfPage, gather, anyTrouble, keyInfo, keySteps, signInWords, lanOf, TS_MACHINES, clockWords, refreshTook, refreshAsked, refreshCorrected } from './perf.js';
@@ -559,6 +560,7 @@ function panePatched(id, change) {
   settled();
 }
 api.onEvent((ev) => {
+  if (ev.kind === 'project.updated') workflowChanged(ev.station || api.station, ev.project);
   // This station's panes. A pane on another station hears of its resizes on
   // its own channel, through the gateway (term.js, onResized).
   if (ev.kind === 'pane.resized') {
@@ -781,18 +783,21 @@ function reattach(st, id) { for (const t of S.terms.values()) if (t.station === 
 // The file explorer (files.js), opened at a pane's folder on its station.
 const filesFor = (st, p) => openFiles(st, p);
 
+// What the workflow's diagram (workflow.js) needs of this page.
+const workflowCtx = { get api() { return api; }, hasCap: (st, cap) => hasCap(st, cap), rpc: (...a) => rpc(...a), update: () => update(), findPane: (st, id) => findPane(st, id), canGiveRole: (st, p) => canGiveRole(st, p), roleMenu: (...a) => roleMenu(...a) };
+
 // A pane's role, given while it runs (roles.give): the role library as a
 // menu, at the chip that says the role. The pane is sent the role, marked
 // as taking the place of the one before, and the project's other agents
 // are told in a line who is now what.
 const canGiveRole = (st, p) => !p.exited && !p.browser && p.agent !== 'shell' && hasCap(st, 'role_give') && hasCap(api.station, 'roles');
-async function roleMenu(e, st, p) {
+async function roleMenu(e, st, p, then) {
   e.preventDefault?.();
   const r = e.currentTarget?.getBoundingClientRect?.(), x = r && r.width ? r.left : e.clientX, y = r && r.width ? r.bottom + 2 : e.clientY;
   const roles = await rolesKnown(api);
   const said = (v) => toast(!v.changed ? `${p.name} already has that role.`
     : `${p.name} ${v.role ? 'is now the ' + v.role : 'has no role now'}${v.sent ? ' and was told' : ''}${v.told?.length ? `; ${v.told.join(', ')} ${v.told.length === 1 ? 'was' : 'were'} told too` : ''}.`);
-  const give = (role) => rpc(st, 'roles.give', { pane: p.id, role }).then(said);
+  const give = (role) => rpc(st, 'roles.give', { pane: p.id, role }).then(said).then(() => then && then());
   const fresh = (role) => confirmBox(`Start ${p.name} afresh as the ${role}?`, `The agent is started again in this pane with an empty conversation, and sent the ${role} role as the first thing it reads. Nothing from the conversation it has now is carried over; that one stays in the archive.`, 'Start afresh',
     () => rpc(st, 'pane.set', { pane: p.id, role }).then(() => rpc(st, 'pane.restart', { pane: p.id, fresh: true })).then(() => { reattach(st, p.id); toast(`${p.name} was started afresh as the ${role}.`); }));
   showMenu(x, y, [
@@ -3795,6 +3800,7 @@ function watchView(st, project, opts = {}) {
   const earlier = (words) => h('button', { type: 'button', class: 'watch-earlier', disabled: k.asking, onclick: () => watchEarlier(st, k) }, k.asking ? 'Asking…' : words);
   return h('div', { class: 'watch' },
     h('div', { class: 'watch-side' },
+      (b => (b ? h('div', { class: 'watch-workflow' }, b) : null))(workflowButton(workflowCtx, st, project)),
       h('div', { class: 'watch-strip', role: 'list', 'aria-label': `Agents in ${project}` }, agents.length ? agents.map(row) : h('p', { class: 'muted watch-none' }, `No agent is running in ${where}.`)),
       agents.length ? h('div', { class: 'watch-open' }, agents.map(p => h('a', { class: 'btn', href: paneUrl(st, p.id), ...opens(p) }, 'Open ' + p.name))) : null),
     h('div', { class: 'watch-talk' },
@@ -4502,6 +4508,7 @@ function layoutView(key) {
     lay.project ? linkedChip(lay.station, (S.projects.get(lay.station) || []).find(pr => pr.name === lay.project)) : null,
     hiddenStrip(ctx),
     h('span', { class: 'grow' }),
+    lay.project ? workflowButton(workflowCtx, lay.station, lay.project) : null,
     h('button', { class: 'add-pane', title: 'Add a pane to this layout: an agent, a shell, a web browser, Files or Watch', onclick: () => addPaneDialog(lay) }, '＋ Add pane'),
     h('button', { class: 'toggle' + (ctx.arrange ? ' on' : ''), 'aria-pressed': String(ctx.arrange), title: 'Move panes around by dragging them', onclick: () => { arranging = ctx.arrange ? null : lay.key; render(); } }, ctx.arrange ? 'Done arranging' : 'Arrange'),
     h('button', { class: 'toggle' + (c.lines ? ' on' : ''), 'aria-pressed': String(!!c.lines), title: 'Draw lines between panes whose agents are talking', onclick: () => { c.lines = !c.lines; saveLayout(lay); render(); } }, c.lines ? 'Lines: on' : 'Lines: off'),

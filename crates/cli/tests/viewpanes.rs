@@ -1021,7 +1021,8 @@ fn a_phone_steps_through_all_four_kinds() {
         &format!("{showing} === 'studio › Files · proj · 3 of 4' && !!{FILES}"),
     );
     // A pane is added by its kind from the map's panel, and the dialog
-    // fits the phone: four kinds, each big enough to tap.
+    // fits the phone: five kinds (a web browser since 17 Dec 2026), each
+    // big enough to tap.
     click(&page, "the line", "document.querySelector('.lay-where')");
     click(
         &page,
@@ -1029,8 +1030,8 @@ fn a_phone_steps_through_all_four_kinds() {
         "document.querySelector('.lay-panel .lay-add')",
     );
     page.wait(
-        "the four kinds, within the screen",
-        "(d => !!d && d.querySelectorAll('input[name=pane-kind]').length === 4 && d.getBoundingClientRect().right <= innerWidth && [...d.querySelectorAll('.kind-card')].every(c => c.getBoundingClientRect().height >= 44 && c.scrollWidth <= c.clientWidth + 1))(document.querySelector('.dialog'))",
+        "the five kinds, within the screen",
+        "(d => !!d && d.querySelectorAll('input[name=pane-kind]').length === 5 && d.getBoundingClientRect().right <= innerWidth && [...d.querySelectorAll('.kind-card')].every(c => c.getBoundingClientRect().height >= 44 && c.scrollWidth <= c.clientWidth + 1))(document.querySelector('.dialog'))",
     );
     click(
         &page,

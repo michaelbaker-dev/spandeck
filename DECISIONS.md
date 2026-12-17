@@ -3031,3 +3031,15 @@ The owner: "I want to add these after also, I should be able to set a role and w
 Guarantee: where a project has a workflow that is not `free` and has a line, no agent's message reaches another agent of that project on this station except along a line, as the result of a task it was given, or between a helper and the pane that started it; and no agent can set or remove a workflow.
 
 Tests: `workflow.rs` in `crates/cli/tests` (set and read back, the file, what is refused to be saved; each agent told once in the record's words; delivered along a line and refused against it, and everything never refused); `core/src/workflow.rs` (the record's checks, a line's direction, the note's words and length); `rpc.rs` (the lists). Run with fake agents on one station; no real agent has been sent a note or refused a message, and nothing was tried on a second machine.
+
+### A project's workflow: the diagram (17 Dec 2026, the owner's request)
+
+The owner: "in a watch window, should we show the agents workflow designer, like Visio design, where I can connect dev to codex", and, of five pictures, "I like E lets build this": the roles as chips on the panes, and a diagram behind a Workflow button on the layout and on Watch.
+
+- **A diagram of what there is, not a drawing tool.** A box is an agent of the project, or the owner; the deck places them, round an oval so that no line between two runs through a third (the first placing, in rows, drew a line from the first box to the third straight through the second: seen in a picture of it). The only things made are lines. Frameworks that grew a free graph editor are the ones whose users stopped keeping it (the research of the same day).
+- **A line is made by dragging from a box to another, or by pressing one and then the other**, so that it can be done without a mouse and by keyboard. Its kind (one-way, two-way, review) is changed in the list under the picture, where every line is a row; on a phone the list is the whole of it.
+- **Four shapes to start from**, which draw their lines from the agents there are and their roles; they are then the owner's to change.
+- **A role is given in the diagram as on a pane**: the same chip and the same call.
+- **The dialog says what is held to and what is not**: the lines are; the writer, rounds, minutes and check are told to the agents and kept.
+- **Not built yet**: the stage a project is at, whose turn it is and the last verdict, shown as a strip (the station does not track them); the limits held to by the station; the lines in use lit as they are used; a project's workflow read from a station other than the deck's own being refreshed when it changes there.
+

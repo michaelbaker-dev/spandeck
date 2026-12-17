@@ -271,6 +271,18 @@ the key.
 
 Workspaces, the other kind of tab, are kept in the browser only and can hold any pane.
 
+**Workflow.** A project's **Workflow** button, on its layouts and over its Watch, opens a
+diagram: a box for each of the project's agents and one for you, and a line for who hands
+work to whom. Start from a shape (builder and reviewer; plan, build, review; lead and
+workers; free), drag from a box to another to join them (or press one, then the other),
+press a line to make it one-way, two-way or a review, and press a box's role to give that
+agent another. Under the picture the same lines are a list, which is all of it on a phone.
+Saved, it is kept in the project's file and each agent is told in a note what holds for
+it. The station then delivers an agent's message to another agent of the project only
+along a line; anyone may always write to you, and what you send is never held back. The
+writer, the review rounds, the minutes and the check command are kept and told to the
+agents, and not enforced yet. [docs/workflow-api.md](docs/workflow-api.md).
+
 **Who is doing what.** A pane whose agent has others working under it shows an
 **Agents** button; it slides a panel in from the right listing the helpers it gave tasks
 to, and each agent's own sub-agents, with what each is doing. In a pane's Chat, a chip
@@ -847,6 +859,12 @@ is working. To keep it awake whenever spandeckd runs, add `stay_awake = true` to
   (it needs a password to run): it has not been seen to give a browser its sandbox. Not run: a packaged Chrome with its sandbox, a Mac station, a real phone or
   iPad (their keyboard and pinch), sites that need sign-in beyond the one the owner
   tried, and long films. Not built on Windows.
+- **A project's workflow**: run in the automated tests (the station's record and its
+  refusal of a message no line allows, with stand-in agents; the diagram drawn, joined and
+  saved in a real browser on one machine). Not seen: with real agents (whether Claude Code
+  or Codex, refused a message, does the sensible thing next), dragging by finger on a
+  phone or tablet, a project with more than a handful of agents, or a project on another
+  station than the one the deck is opened at.
 - **A role given to a running pane**: run in the automated tests (the station's call, and the
   chip pressed in a real browser, with a stand-in agent). Not seen with a real Claude Code or
   Codex: whether an agent in a long conversation keeps to a role it is given part-way.
@@ -873,6 +891,7 @@ is working. To keep it awake whenever spandeckd runs, add `stay_awake = true` to
 | [docs/vault.md](docs/vault.md) | Using API keys through AgentVault. |
 | [docs/tools-api.md](docs/tools-api.md) | The calls behind Tools for agents. |
 | [docs/roles-api.md](docs/roles-api.md) | The calls behind the role library. |
+| [docs/workflow-api.md](docs/workflow-api.md) | A project's workflow: the record, the calls, what is held to. |
 | [docs/conversation-api.md](docs/conversation-api.md) | The calls the Chat view is built on. |
 | [docs/measurements.md](docs/measurements.md) | What was measured, when, and how far to trust it. |
 | [AGENTS.md](AGENTS.md) | Rules for agents working on spandeck, and how a release is made. |
