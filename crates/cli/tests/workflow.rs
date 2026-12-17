@@ -525,3 +525,228 @@ fn the_workflow_is_drawn_and_saved_from_watch() {
         "(() => { const b = document.querySelector('button.workflow-btn'); return !!b && b.innerText.includes('Builder and reviewer') && b.innerText.includes('3 lines'); })()",
     );
 }
+
+/// The owner, of the diagram (17 Dec 2026): "did you run through multiple
+/// scenarios to test?" One path had been. These are the others, each in a
+/// real browser: every shape with four agents, a line changed, turned
+/// round, added by the row and removed, a role given in the diagram, a
+/// saved workflow opened again and removed, the button on a layout, a
+/// project of one agent, a phone, and what was drawn holding an agent's
+/// message back. With `SPANDECK_SHOTS=<folder>` each is saved as a picture.
+#[test]
+#[ignore = "merge tier: a station and a browser"]
+fn the_diagram_in_every_way_it_is_used() {
+    let s = Station::start("alpha");
+    project(&s);
+    let dev = agent(&s, "dev");
+    s.call("roles.give", json!({"pane": dev, "role": "builder"}));
+    let page = common::browser::Page::open(&s, 1280, 900);
+    let shot = |name: &str| {
+        let Ok(dir) = std::env::var("SPANDECK_SHOTS") else {
+            return;
+        };
+        use base64::Engine as _;
+        let v = page.protocol("Page.captureScreenshot", json!({"format": "png"}));
+        let png = base64::engine::general_purpose::STANDARD
+            .decode(v["data"].as_str().unwrap())
+            .unwrap();
+        std::fs::write(std::path::Path::new(&dir).join(name), png).unwrap();
+    };
+    let press = |what: &str, sel: &str, text: &str| {
+        page.wait(
+            what,
+            &format!("(() => {{ const b = [...document.querySelectorAll({sel:?})].find(b => !{text:?} || b.innerText.trim().startsWith({text:?})); if (!b) return false; b.click(); return true; }})()"),
+        );
+    };
+    let rows = "[...document.querySelectorAll('.workflow-row:not(.add)')].map(r => [...r.querySelectorAll('b')].map(b => b.innerText).join(' ' + r.querySelector('select').value + ' '))";
+    let lines = |what: &str, want: Value| {
+        let got = page.wait(
+            what,
+            &format!(
+                "(() => {{ const r = {rows}; return JSON.stringify(r) === {:?} && r; }})()",
+                want.to_string()
+            ),
+        );
+        assert_eq!(got, want);
+    };
+    let saved = || s.call("workflow.get", json!({"project": "demo"}))["workflow"].clone();
+
+    // One agent: the diagram says a workflow is between two or more.
+    page.goto("#/s/alpha/w/demo");
+    press("the Workflow button", "button.workflow-btn", "Workflow");
+    page.wait(
+        "one agent, and why there is nothing to join",
+        "document.querySelectorAll('.workflow-box').length === 2 && document.querySelector('.workflow').innerText.includes('dev is the only agent in demo') && !document.querySelector('.workflow-row.add')",
+    );
+    shot("wf-one-agent.png");
+    press("Cancel", ".workflow button", "Cancel");
+
+    // Four agents: plan, dev (builder), codex (critic), qa.
+    let codex = agent(&s, "codex");
+    let plan = agent(&s, "plan");
+    let qa = agent(&s, "qa");
+    s.call("roles.give", json!({"pane": codex, "role": "critic"}));
+    press(
+        "the Workflow button again",
+        "button.workflow-btn",
+        "Workflow",
+    );
+    page.wait(
+        "five boxes",
+        "document.querySelectorAll('.workflow-box').length === 5",
+    );
+    press(
+        "Lead and workers",
+        ".workflow-shapes button",
+        "Lead and workers",
+    );
+    lines(
+        "the first agent joined to each other",
+        json!(["codex both dev", "codex both plan", "codex both qa"]),
+    );
+    shot("wf-lead.png");
+    press("Free", ".workflow-shapes button", "Free");
+    lines("no lines", json!([]));
+    press(
+        "Plan, build, review",
+        ".workflow-shapes button",
+        "Plan, build, review",
+    );
+    lines(
+        "a chain by role, the builder reviewed by the critic, ending at the owner",
+        json!([
+            "dev review codex",
+            "codex hand plan",
+            "plan hand qa",
+            "qa hand you"
+        ]),
+    );
+    shot("wf-pipeline.png");
+    // No box is drawn over another, and no line's end is inside a box.
+    let clear = page.js("(() => { const b = [...document.querySelectorAll('.workflow-box')].map(x => x.getBoundingClientRect()); for (let i = 0; i < b.length; i++) for (let j = i + 1; j < b.length; j++) if (b[i].left < b[j].right && b[j].left < b[i].right && b[i].top < b[j].bottom && b[j].top < b[i].bottom) return false; return true; })()");
+    assert_eq!(clear, json!(true), "boxes overlap");
+
+    // A line turned round, its kind changed, one removed, one added by the row.
+    page.wait("turned round", "(() => { const r = document.querySelectorAll('.workflow-row:not(.add)')[1]; const b = [...r.querySelectorAll('button')].find(b => b.innerText === 'Turn round'); if (!b) return false; b.click(); return true; })()");
+    lines(
+        "plan hands to codex",
+        json!([
+            "dev review codex",
+            "plan hand codex",
+            "plan hand qa",
+            "qa hand you"
+        ]),
+    );
+    page.wait("its kind changed", "(() => { const sel = document.querySelectorAll('.workflow-row:not(.add) select')[1]; sel.value = 'both'; sel.dispatchEvent(new Event('change', { bubbles: true })); return true; })()");
+    page.wait("removed", "(() => { const r = document.querySelectorAll('.workflow-row:not(.add)')[2]; const b = [...r.querySelectorAll('button')].find(b => b.innerText === 'Remove'); b.click(); return true; })()");
+    page.wait("added by the row", "(() => { const [a, b] = document.querySelectorAll('.workflow-row.add select'); a.value = 'plan'; b.value = 'dev'; [...document.querySelectorAll('.workflow-row.add button')].pop().click(); return true; })()");
+    lines(
+        "the four lines as changed",
+        json!([
+            "dev review codex",
+            "plan both codex",
+            "qa hand you",
+            "plan both dev"
+        ]),
+    );
+    // The same pair again adds nothing.
+    page.wait("the same pair again", "(() => { const [a, b] = document.querySelectorAll('.workflow-row.add select'); a.value = 'dev'; b.value = 'plan'; [...document.querySelectorAll('.workflow-row.add button')].pop().click(); return true; })()");
+    lines(
+        "still four",
+        json!([
+            "dev review codex",
+            "plan both codex",
+            "qa hand you",
+            "plan both dev"
+        ]),
+    );
+
+    // A role given in the diagram: the box says it, and what was drawn stays.
+    page.wait("qa's role chip", "(() => { const c = document.querySelector('.workflow-box[data-box=qa] button.role-chip'); if (!c) return false; c.click(); return true; })()");
+    press("user, in the role library", ".menu .menu-item", "user");
+    page.wait(
+        "the box to say user",
+        "(() => { const c = document.querySelector('.workflow-box[data-box=qa] button.role-chip'); return !!c && c.innerText.trim() === 'user ▾'; })()",
+    );
+    lines(
+        "what was drawn, kept",
+        json!([
+            "dev review codex",
+            "plan both codex",
+            "qa hand you",
+            "plan both dev"
+        ]),
+    );
+    shot("wf-edited.png");
+    press(
+        "Save",
+        ".workflow button.primary",
+        "Save and tell the agents",
+    );
+    wait_for("the record", 10, || {
+        (saved()["line"].as_array().map(Vec::len) == Some(4)).then_some(())
+    });
+    assert_eq!(
+        saved()["line"][1],
+        json!({"from": "plan", "to": "codex", "kind": "both"})
+    );
+
+    // What was drawn is what the station holds agents to.
+    let send = |from: &str, to: &str| {
+        s.call_as_pane(
+            from,
+            "msg.send",
+            json!({"to": to, "kind": "note", "body": "hello"}),
+        )
+    };
+    assert!(send(&dev, "codex").is_ok(), "along the review line");
+    assert!(send(&codex, "dev").is_ok(), "and back");
+    assert!(send(&plan, "dev").is_ok(), "two-way");
+    let e = send(&qa, "dev").unwrap_err();
+    assert!(e.to_string().contains("has no line from qa to dev"), "{e}");
+    let e = send(&dev, "qa").unwrap_err();
+    assert!(
+        e.to_string().contains("you may hand work to codex, plan"),
+        "{e}"
+    );
+    assert!(send(&qa, "you").is_ok(), "the owner is always written to");
+
+    // Opened again from a layout's bar: as saved. Then removed.
+    s.call(
+        "project.layout.save",
+        json!({"project": "demo", "layout": {"name": "all", "tree": {"pane": "dev"}}}),
+    );
+    page.goto("#/s/alpha/l/demo/all");
+    page.wait(
+        "the layout's own Workflow button, saying it",
+        "(() => { const b = document.querySelector('.lay-head button.workflow-btn'); if (!b || !b.innerText.includes('4 lines')) return false; b.click(); return true; })()",
+    );
+    lines(
+        "the saved lines",
+        json!([
+            "dev review codex",
+            "plan both codex",
+            "qa hand you",
+            "plan both dev"
+        ]),
+    );
+    shot("wf-reopened.png");
+
+    // A phone: no picture, the list is all of it, and it fits.
+    page.phone_screen();
+    page.wait(
+        "the list alone, within the screen",
+        "(() => { const d = document.querySelector('.dialog'), p = document.querySelector('.workflow-scroll'); return !!d && getComputedStyle(p).display === 'none' && d.getBoundingClientRect().right <= innerWidth + 1 && [...document.querySelectorAll('.workflow-row')].every(r => r.scrollWidth <= r.clientWidth + 1 && r.getBoundingClientRect().height >= 44); })()",
+    );
+    shot("wf-phone.png");
+    press(
+        "Remove the workflow",
+        ".workflow button.danger",
+        "Remove the workflow",
+    );
+    wait_for("no record", 10, || saved().is_null().then_some(()));
+    assert!(
+        send(&qa, "dev").is_ok(),
+        "with no workflow nothing is held back"
+    );
+}

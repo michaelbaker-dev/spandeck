@@ -172,7 +172,7 @@ export function workflowPanel(ctx, st, project) {
         h('div', { class: 'workflow-shapes' }, h('span', { class: 'muted' }, 'Start from'),
           SHAPES.map(([k, label]) => h('button', { type: 'button', class: 'mini' + (w.shape === k ? ' on' : ''), 'aria-pressed': String(w.shape === k), onclick: () => { const keep = { minutes: w.minutes, check: w.check }; w = { ...keep, ...preset(k, ns, roleOf) }; chosen = -1; armed = null; touch(); } }, label))),
         ns.length < 2 ? h('p', { class: 'muted' }, ns.length ? `${ns[0]} is the only agent in ${project}: a workflow is between two or more. Start another agent in the project.` : `No agent is running in ${project}, and its file defines none.`) : null,
-        h('p', { class: 'muted small workflow-how' }, armed ? `Now press the box ${armed} should be joined to.` : 'A box is one of the project\'s agents. Drag from a box to another to join them, or press one and then the other. Press a line, or its row below, to change it. Press a role to give the agent another.'),
+        ns.length < 2 ? null : h('p', { class: 'muted small workflow-how' }, armed ? `Now press the box ${armed} should be joined to.` : 'A box is one of the project\'s agents. Drag from a box to another to join them, or press one and then the other. Press a line, or its row below, to change it. Press a role to give the agent another.'),
         picture(),
         h('div', { class: 'workflow-list' }, w.line.length ? w.line.map(lineRow) : h('p', { class: 'muted' }, 'No lines: every agent of the project may write to every other.'), ns.length > 1 ? addRow() : null),
         h('p', { class: 'small ' + (enforced ? 'workflow-held' : 'muted') }, enforced
