@@ -171,11 +171,14 @@ export function browserFace(pane, env) {
     if (e.isComposing || e.key === 'Dead' || e.key === 'Unidentified' || e.keyCode === 229) return;
     const cmd = (e.ctrlKey || e.metaKey) && !e.altKey, k = e.key.length === 1 ? e.key.toLowerCase() : '';
     // Paste is the browser's own event (below); copy and cut ask the page
-    // what is selected and put it on this device's clipboard.
+    // what is selected and put it on this device's clipboard. A cut takes
+    // the text out of the page only once this device has it: with nothing
+    // selected as the station saw it, or a browser that refused the copy,
+    // the text was gone and on no clipboard (found in a review of 0.4.39).
     if (cmd && k === 'v') return;
     if (cmd && (k === 'c' || k === 'x')) {
       e.preventDefault();
-      v.copy().then(() => { if (k === 'x') send(keyOf('down', e, { commands: ['cut'] })); });
+      v.copy().then((copied) => { if (copied && k === 'x') send(keyOf('down', e, { commands: ['cut'] })); });
       return;
     }
     // The deck's own keys for moving between panes are left to it.
@@ -227,8 +230,9 @@ export function browserFace(pane, env) {
     let r;
     try { r = await call('browser.do', { do: 'copy' }); } catch (e) { env.toast(e.message, 'error'); return false; }
     if (!r?.text) { env.toast('Nothing is selected in the page.'); return false; }
-    env.copy(r.text);
-    return true;
+    // `env.copy` answers whether the device's clipboard took it, and says
+    // so itself when it did not.
+    return (await env.copy(r.text)) === true;
   };
 
   // ---- the page's size is this pane's, for whoever used it last

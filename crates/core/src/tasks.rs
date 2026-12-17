@@ -155,16 +155,26 @@ impl Daemon {
             }
             cur.to_string()
         };
-        self.db.with(|c| {
+        // Only from the state that was read: of two callers that both
+        // read "running", one makes the change and the other is told the
+        // task has moved on, instead of both writing over each other.
+        let changed = self.db.with(|c| {
             c.execute(
                 "UPDATE tasks SET state=?2, updated=?3, outputs=?4, review=?5, resume=?6, workspace=?7,
-                   pane=COALESCE(?8, pane) WHERE id=?1",
+                   pane=COALESCE(?8, pane) WHERE id=?1 AND state=?9",
                 rusqlite::params![
                     id, to, now_ms() as i64, merged("outputs"), merged("review"), merged("resume"), merged("workspace"),
-                    patch.get("pane").and_then(|p| p.as_str())
+                    patch.get("pane").and_then(|p| p.as_str()), from
                 ],
             )
         })?;
+        if changed == 0 {
+            let now = self.task_get(id)?;
+            return Err(invalid(format!(
+                "task {id} was changed by another caller meanwhile (it is {} now): nothing was done",
+                now["state"].as_str().unwrap_or("?")
+            )));
+        }
         self.record(
             "task.state",
             task["pane"].as_str(),
@@ -485,6 +495,26 @@ impl Daemon {
         if summary.trim().is_empty() {
             return Err(invalid("a result needs a summary"));
         }
+        // One result a task, and it is asked before anything is written:
+        // a result that was refused used to have replaced the report of
+        // the one that stood, and a second "completed" replaced the
+        // summary and told the requester again (found in a review of
+        // 0.4.39, 17 Dec 2026). The same result sent again, as after an
+        // answer lost on the way, gets the task as it stands and nothing
+        // is written or sent; any other is refused.
+        let state = if failed { "failed" } else { "completed" };
+        let from = t["state"].as_str().unwrap_or("");
+        if matches!(from, "completed" | "failed" | "cancelled") {
+            if from == state && t["outputs"]["summary"].as_str() == Some(summary) {
+                return Ok(t);
+            }
+            return Err(invalid(format!(
+                "task {task_id} already has its result ({from}): a task takes one result, and that one stands"
+            )));
+        }
+        if !transition_allowed(from, state) {
+            return Err(invalid(format!("a {from} task cannot become {state}")));
+        }
         let ws = t["workspace"]["path"].as_str().map(PathBuf::from);
         let commit = ws.as_deref().and_then(head);
         let dir = self.paths.state_dir.join("reports");
@@ -503,9 +533,16 @@ impl Daemon {
         if let Some(r) = report {
             body.push_str(&format!("\n## Report\n\n{r}\n"));
         }
-        std::fs::write(&file, &body)?;
-        let state = if failed { "failed" } else { "completed" };
-        let updated = self.task_set_state(
+        // Written beside the report and moved into place only once the
+        // task has taken this result: of two results at once one is
+        // taken, and the other's report is never in the report's place.
+        static STAGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let staged = dir.join(format!(
+            "{task_id}.md.{}.new",
+            STAGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::write(&staged, &body)?;
+        let updated = match self.task_set_state(
             &task_id,
             state,
             json!({"outputs": {
@@ -513,7 +550,17 @@ impl Daemon {
                 "commit": commit, "branch": t["workspace"]["branch"],
             }}),
             &caller.who,
-        )?;
+        ) {
+            Ok(updated) => updated,
+            Err(e) => {
+                let _ = std::fs::remove_file(&staged);
+                return Err(e);
+            }
+        };
+        if let Err(e) = std::fs::rename(&staged, &file) {
+            let _ = std::fs::remove_file(&staged);
+            tracing::warn!(task = %task_id, error = %e, "the task's report was not put in its place");
+        }
         // A fix task borrowed the author's pane: give the pane back.
         if let Some(m) = &pane_meta {
             if m.parent_pane.is_none() && m.task.as_deref() == Some(task_id.as_str()) {

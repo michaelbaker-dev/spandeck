@@ -758,6 +758,44 @@ fn claude_result(v: &Value, block: &Value, ts: Option<u64>) -> Option<ToolResult
     })
 }
 
+/// What a `<task-notification>` says of the task it is about.
+fn task_note(said: &str, ts: Option<u64>) -> TaskNote {
+    let id = |tag: &str| {
+        tagged(said, tag)
+            .map(|t| one_line(t, 80))
+            .filter(|t| !t.is_empty())
+    };
+    TaskNote {
+        tool_id: id("tool-use-id"),
+        task_id: id("task-id"),
+        status: tagged(said, "status")
+            .map(|s| one_line(s, 40))
+            .unwrap_or_default(),
+        ts_ms: ts,
+    }
+}
+
+/// A task that ended while the agent was in the middle of a turn: Claude
+/// Code hands the notice to the turn that is running and writes it as an
+/// `attachment` of the type `queued_command` (`commandMode`
+/// "task-notification"), not as a message. Read from a real session of
+/// 2.1.3xx, 17 Dec 2026, after the owner asked why a pane said "8 running
+/// tasks": each had ended this way days before, and was still counted.
+/// Nothing is added to the conversation: the agent was told, nobody else.
+fn claude_queued_note(v: &Value, out: &mut Parsed) {
+    let a = &v["attachment"];
+    if a["type"] != json!("queued_command") {
+        return;
+    }
+    let Some(said) = a["prompt"].as_str().map(str::trim_start) else {
+        return;
+    };
+    if said.starts_with("<task-notification>") {
+        let ts = ts_of(a).or_else(|| ts_of(v));
+        out.notes.push(task_note(said, ts));
+    }
+}
+
 fn claude_user(line: u64, v: &Value, out: &mut Parsed) {
     let ts = ts_of(v);
     let content = v.pointer("/message/content").unwrap_or(&Value::Null);
@@ -768,6 +806,22 @@ fn claude_user(line: u64, v: &Value, out: &mut Parsed) {
                 .filter(|b| b["type"] == json!("tool_result"))
                 .filter_map(|b| claude_result(v, b, ts)),
         );
+        // The agent stopped one of its own tasks (its `TaskStop`): the
+        // result names the task, and no notice follows it. As a real
+        // session of 2.1.3xx has it (17 Dec 2026): `task_id`, and a
+        // `message` that begins with these words.
+        let tur = &v["toolUseResult"];
+        if let (Some(task), Some(message)) = (tur["task_id"].as_str(), tur["message"].as_str()) {
+            let refused = blocks.iter().any(|b| b["is_error"] == json!(true));
+            if message.starts_with("Successfully stopped task") && !refused {
+                out.notes.push(TaskNote {
+                    tool_id: None,
+                    task_id: Some(one_line(task, 80)),
+                    status: "interrupted".into(),
+                    ts_ms: ts,
+                });
+            }
+        }
     }
     // Text Claude Code put there for the model, not something anyone said.
     if v["isMeta"] == json!(true) {
@@ -814,17 +868,7 @@ fn claude_user(line: u64, v: &Value, out: &mut Parsed) {
         let mut item = Item::notice(line, 0, "task", ts)
             .with_text(tagged(said, "summary").unwrap_or("").trim());
         item.level = tagged(said, "status").map(|s| one_line(s, 40));
-        let id = |tag: &str| {
-            tagged(said, tag)
-                .map(|t| one_line(t, 80))
-                .filter(|t| !t.is_empty())
-        };
-        out.notes.push(TaskNote {
-            tool_id: id("tool-use-id"),
-            task_id: id("task-id"),
-            status: item.level.clone().unwrap_or_default(),
-            ts_ms: ts,
-        });
+        out.notes.push(task_note(said, ts));
         out.items.push(item);
         return;
     }
@@ -1033,6 +1077,8 @@ fn claude_line_of(line: u64, raw: &str, side: bool) -> Parsed {
     let ty = head.ty.as_deref().unwrap_or("");
     match ty {
         "user" | "assistant" | "system" | "ai-title" | "custom-title" => {}
+        // A task's notice that came in the middle of a turn (below).
+        "attachment" if raw.contains("<task-notification>") => {}
         quiet if CLAUDE_QUIET.contains(&quiet) => return out,
         other => {
             out.unknown = Some(kind_name("", other));
@@ -1050,6 +1096,7 @@ fn claude_line_of(line: u64, raw: &str, side: bool) -> Parsed {
         "user" => claude_user(line, &v, &mut out),
         "assistant" => claude_assistant(line, &v, &mut out),
         "system" => claude_system(line, &v, &mut out),
+        "attachment" => claude_queued_note(&v, &mut out),
         _ => {
             out.title = v
                 .get("aiTitle")
@@ -2836,6 +2883,81 @@ mod tests {
             ("running", "interrupted"),
             "{after:?}"
         );
+        // The owner's report of 17 Dec 2026: "why does it say there are 8
+        // running tasks?" Each had ended days before. A task that ends
+        // while a turn is going is told to that turn, and Claude Code
+        // writes the notice as an `attachment` (`queued_command`), not as
+        // a message; and one the agent stops itself has no notice at all,
+        // only the result of its `TaskStop`. Both shapes are a real
+        // session's of that day, with the ids changed.
+        for l in [
+            call(
+                "toolu_sh3",
+                "Bash",
+                json!({"command": "make all", "timeout": 600000}),
+                "2026-11-15T10:08:00.000Z",
+            ),
+            line(
+                json!({"type": "user", "isSidechain": false, "timestamp": "2026-11-15T10:18:00.000Z",
+                "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_sh3", "content": "Command was moved to the background (ID: bash_3)"}]},
+                "toolUseResult": {"stdout": "", "stderr": "", "interrupted": false, "backgroundTaskId": "bash_3"}}),
+            ),
+            // Not a notice: another attachment that quotes one, a notice
+            // for a task nobody started, and a stop that was refused.
+            line(
+                json!({"type": "attachment", "isSidechain": false, "timestamp": "2026-11-15T10:18:30.000Z",
+                "attachment": {"type": "prompt_snapshot", "prompt": "<task-notification>\n<task-id>bash_3</task-id>\n<tool-use-id>toolu_sh3</tool-use-id>\n<status>completed</status>\n</task-notification>"}}),
+            ),
+            line(json!({"type": "attachment", "isSidechain": false,
+                "attachment": {"type": "queued_command", "commandMode": "task-notification", "prompt": "<task-notification>\n<task-id>bash_9</task-id>\n<tool-use-id>toolu_sh9</tool-use-id>\n<status>completed</status>\n</task-notification>"}})),
+            line(
+                json!({"type": "user", "isSidechain": false, "timestamp": "2026-11-15T10:18:40.000Z",
+                "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_stop0", "is_error": true, "content": "no such task"}]},
+                "toolUseResult": {"message": "Successfully stopped task: bash_2", "task_id": "bash_2"}}),
+            ),
+        ] {
+            writeln!(f, "{l}").unwrap();
+        }
+        let now = said(&a);
+        assert_eq!(
+            (now[2].2.as_str(), now[4].1.as_str(), now[4].2.as_str()),
+            ("running", "make all", "running"),
+            "{now:?}"
+        );
+        for l in [
+            line(
+                json!({"type": "attachment", "isSidechain": false, "timestamp": "2026-11-15T10:19:00.000Z",
+                "attachment": {"type": "queued_command", "commandMode": "task-notification", "timestamp": "2026-11-15T10:19:00.000Z",
+                    "origin": {"kind": "task-notification", "producer": "session-task"},
+                    "prompt": "<task-notification>\n<task-id>bash_3</task-id>\n<tool-use-id>toolu_sh3</tool-use-id>\n<output-file>/tmp/tasks/bash_3.output</output-file>\n<status>completed</status>\n<summary>Background command \"make all\" completed (exit code 0)</summary>\n</task-notification>"}}),
+            ),
+            call(
+                "toolu_stop1",
+                "TaskStop",
+                json!({"task_id": "bash_2"}),
+                "2026-11-15T10:19:10.000Z",
+            ),
+            line(
+                json!({"type": "user", "isSidechain": false, "timestamp": "2026-11-15T10:19:11.000Z",
+                "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_stop1", "content": "{\"message\":\"Successfully stopped task: bash_2 (sleep 600)\",\"task_id\":\"bash_2\",\"task_type\":\"local_bash\"}"}]},
+                "toolUseResult": {"message": "Successfully stopped task: bash_2 (sleep 600)", "task_id": "bash_2", "task_type": "local_bash", "command": "sleep 600"}}),
+            ),
+        ] {
+            writeln!(f, "{l}").unwrap();
+        }
+        let now = said(&a);
+        assert_eq!(
+            (now[2].2.as_str(), now[4].2.as_str()),
+            ("interrupted", "completed"),
+            "{now:?}"
+        );
+        let ended: Vec<_> = a
+            .conversation_tasks("s1")
+            .iter()
+            .map(|j| j.ended_ms.is_some())
+            .collect();
+        assert_eq!(ended, [true; 5], "each has the time it ended");
+
         // Served as JSON with nothing of the program's ids.
         let served = serde_json::to_string(&a.conversation_tasks("s1")).unwrap();
         assert!(

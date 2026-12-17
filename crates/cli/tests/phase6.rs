@@ -477,6 +477,63 @@ fn going_quiet_does_not_complete_a_task_only_a_result_does() {
         .call_as_pane(&lead, "context.search", json!({"query": "flaky"}))
         .unwrap();
     assert_eq!(board[0]["kind"], json!("finding"));
+
+    // One result a task (found in a review of 0.4.39, 17 Dec 2026: a
+    // result that was refused had already replaced the report, and a
+    // second "completed" replaced the summary and wrote to the requester
+    // again). Another result, failed or completed, is refused and the
+    // report is as it was, byte for byte.
+    let report = t["outputs"]["report_file"].as_str().unwrap().to_string();
+    let before = std::fs::read(&report).unwrap();
+    let told = || {
+        s.call("msg.recent", json!({"limit": 200}))
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| {
+                m["body"]
+                    .as_str()
+                    .is_some_and(|b| b.contains(&format!("Task {task} ")))
+            })
+            .count()
+    };
+    assert_eq!(told(), 1);
+    for other in [
+        json!({"summary": "it all broke", "failed": true}),
+        json!({"summary": "a different ending"}),
+        json!({"summary": "42 tests pass", "failed": true}),
+    ] {
+        let err = s
+            .call_as_pane(&helper, "task.result", other.clone())
+            .unwrap_err();
+        assert!(
+            err.message.contains("already has its result (completed)"),
+            "{other}: {}",
+            err.message
+        );
+    }
+    // The same result again, as after an answer lost on the way: the task
+    // as it stands, and nothing written or sent a second time.
+    let again = s
+        .call_as_pane(
+            &helper,
+            "task.result",
+            json!({"summary": "42 tests pass", "findings": ["flaky: test_timeout"]}),
+        )
+        .unwrap();
+    assert_eq!(again["state"], json!("completed"), "{again}");
+    let after = s.call("task.get", json!({"task": task}));
+    assert_eq!(after["outputs"], t["outputs"]);
+    assert_eq!(after["updated"], t["updated"]);
+    assert_eq!(std::fs::read(&report).unwrap(), before);
+    assert_eq!(told(), 1, "the requester was told once");
+    let left: Vec<_> = std::fs::read_dir(std::path::Path::new(&report).parent().unwrap())
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".new"))
+        .collect();
+    assert!(left.is_empty(), "no staged report is left: {left:?}");
 }
 
 /// Done when: a helper's crash leaves its worktree and a failed task with resume information.

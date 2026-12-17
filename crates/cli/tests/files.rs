@@ -194,6 +194,38 @@ fn a_stations_files_are_the_owners_and_a_download_never_runs_in_the_page() {
     );
     assert_eq!(ticket["error"]["code"], json!("denied"), "{ticket}");
 
+    // ---- the last piece of an upload sent twice at the same moment (a
+    // retry that overtook its answer): one file and one answer. It was
+    // two, "twice.txt" and "twice (2).txt", when the look for "already
+    // finished" was made before the upload's lock was taken (found in a
+    // review of 0.4.39, 17 Dec 2026).
+    let twice = s.root.join("home/twice");
+    std::fs::create_dir_all(&twice).unwrap();
+    for n in 0..12 {
+        let last = json!({"id": format!("twice-upload-{n:010}"), "dir": twice, "name": format!("twice{n}.txt"),
+            "offset": 0, "data_b64": b64(b"once"), "done": true, "conflict": "keep_both"});
+        let answers: Vec<Value> = std::thread::scope(|scope| {
+            let sent: Vec<_> = (0..4)
+                .map(|_| scope.spawn(|| s.call("files.put", last.clone())))
+                .collect();
+            sent.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        for a in &answers {
+            assert_eq!(a, &answers[0], "the same answer to each");
+        }
+        assert_eq!(
+            answers[0]["path"],
+            json!(twice.join(format!("twice{n}.txt")))
+        );
+    }
+    let mut made: Vec<String> = std::fs::read_dir(&twice)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    made.sort();
+    assert_eq!(made.len(), 12, "one file an upload: {made:?}");
+
     // ---- the owner: an upload in pieces, and what the log says of it
     let big: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
     let done = upload(&s, None, &dir, "data.bin", &big, 70_000);
@@ -209,7 +241,11 @@ fn a_stations_files_are_the_owners_and_a_download_never_runs_in_the_page() {
         b"<svg xmlns='http://www.w3.org/2000/svg'><script>1</script></svg>",
         1 << 20,
     );
-    let logged = s.log("files.uploaded");
+    let (twice, logged): (Vec<Value>, Vec<Value>) = s
+        .log("files.uploaded")
+        .into_iter()
+        .partition(|l| l.to_string().contains("twice"));
+    assert_eq!(twice.len(), 12, "an upload sent twice is logged once");
     assert_eq!(logged.len(), 4);
     let line = logged
         .iter()

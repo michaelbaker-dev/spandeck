@@ -417,15 +417,20 @@ impl Daemon {
         if let Some(w) = &workflow {
             w.validate().map_err(invalid)?;
         }
-        let (path, mut file) = self.project_file(project)?;
-        if file.workflow == workflow {
-            return Ok(json!({
-                "station": self.station, "project": project, "changed": false,
-                "workflow": workflow, "told": [],
-            }));
+        // Read, changed and written with no other writer of the file in
+        // between (`project::file_writer`); let go before anything waits.
+        {
+            let _one = crate::project::file_writer();
+            let (path, mut file) = self.project_file(project)?;
+            if file.workflow == workflow {
+                return Ok(json!({
+                    "station": self.station, "project": project, "changed": false,
+                    "workflow": workflow, "told": [],
+                }));
+            }
+            file.workflow = workflow.clone();
+            file.save(&path)?;
         }
-        file.workflow = workflow.clone();
-        file.save(&path)?;
         self.record(
             "project.workflow",
             None,

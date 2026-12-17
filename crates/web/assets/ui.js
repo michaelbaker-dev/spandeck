@@ -21,13 +21,57 @@ export function h(tag, attrs, ...children) {
 
 const overlays = () => document.getElementById('overlays');
 
-let openMenu = null;
-export function closeMenu() { if (openMenu) { openMenu.remove(); openMenu = null; } }
+// How far the screen's own edges reach in: a notch, rounded corners, the
+// bar at the bottom. Asked of the browser each time (it changes when the
+// device is turned).
+let insetProbe = null;
+export function safeInsets() {
+  if (!insetProbe) { insetProbe = h('div', { 'aria-hidden': 'true', style: 'position:fixed;visibility:hidden;pointer-events:none;width:0;height:0;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)' }); document.documentElement.append(insetProbe); }
+  const c = getComputedStyle(insetProbe), n = (v) => parseFloat(v) || 0;
+  return { top: n(c.paddingTop), right: n(c.paddingRight), bottom: n(c.paddingBottom), left: n(c.paddingLeft) };
+}
+// The part of the window that can be seen and pressed: inside the screen's
+// edges, and above a keyboard that is up.
+export function roomInSight() {
+  const vv = window.visualViewport, ins = safeInsets();
+  const top = (vv ? vv.offsetTop : 0) + ins.top, bottom = (vv ? vv.offsetTop + vv.height : innerHeight) - (vv && vv.height < innerHeight - 80 ? 0 : ins.bottom);
+  return { top, bottom, left: ins.left, right: innerWidth - ins.right };
+}
+const typingByTouch = () => /^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName || '') && matchMedia('(pointer: coarse)').matches;
+
+let openMenu = null, menuFrom = null;
+// Closed, the keys go back to what had them when the menu opened, unless
+// something else has taken them since.
+export function closeMenu() {
+  if (!openMenu) return;
+  const had = openMenu.contains(document.activeElement), from = menuFrom;
+  openMenu.remove(); openMenu = null; menuFrom = null;
+  if (had && from && document.contains(from)) from.focus({ preventScroll: true });
+}
 
 // items: [{label, action, danger, disabled, hint} | '-' | {title} | {note}]
+//
+// A menu is never taller or wider than the room in sight, and scrolls
+// inside itself: a pane's menu has up to 25 actions, over 1,000px, and its
+// last ones (Restart, Kill and remove, the roles) were under the bottom of
+// every phone and of a computer's window under about 900px. It keeps clear
+// of the screen's own edges and of a keyboard. And it takes the keys: the
+// arrows move in it, Enter chooses, Escape or Tab closes it and gives the
+// keys back (it was opened with Enter and could then not be used without
+// a pointer). Both found in a review of 0.4.39, 17 Dec 2026.
 export function showMenu(x, y, items) {
   closeMenu();
-  const menu = h('div', { class: 'menu', role: 'menu' });
+  const from = document.activeElement, keys = !typingByTouch();
+  const menu = h('div', { class: 'menu', role: 'menu', tabIndex: -1 });
+  menu.addEventListener('keydown', (e) => {
+    const all = [...menu.querySelectorAll('.menu-item:not(:disabled)')], at = all.indexOf(document.activeElement);
+    const go = (i) => { e.preventDefault(); e.stopPropagation(); all[(i + all.length) % all.length]?.focus(); };
+    if (e.key === 'ArrowDown') go(at + 1);
+    else if (e.key === 'ArrowUp') go(at < 0 ? -1 : at - 1);
+    else if (e.key === 'Home') go(0);
+    else if (e.key === 'End') go(-1);
+    else if (e.key === 'Tab') { e.preventDefault(); closeMenu(); }
+  });
   for (const it of items.filter(Boolean)) {
     if (it === '-') { menu.append(h('div', { class: 'menu-sep' })); continue; }
     if (it.title) { menu.append(h('div', { class: 'menu-title' }, it.title)); continue; }
@@ -38,15 +82,23 @@ export function showMenu(x, y, items) {
     }, h('span', {}, it.label), it.hint ? h('span', { class: 'menu-hint' }, it.hint) : null));
   }
   overlays().append(menu);
+  const room = roomInSight(), gap = 4;
+  menu.style.maxHeight = Math.max(96, room.bottom - room.top - 2 * gap) + 'px';
+  menu.style.maxWidth = Math.max(160, Math.min(360, room.right - room.left - 2 * gap)) + 'px';
   const r = menu.getBoundingClientRect();
-  menu.style.left = Math.max(4, Math.min(x, innerWidth - r.width - 4)) + 'px';
-  menu.style.top = Math.max(4, Math.min(y, innerHeight - r.height - 4)) + 'px';
-  openMenu = menu;
+  menu.style.left = Math.max(room.left + gap, Math.min(x, room.right - r.width - gap)) + 'px';
+  menu.style.top = Math.max(room.top + gap, Math.min(y, room.bottom - r.height - gap)) + 'px';
+  openMenu = menu; menuFrom = keys ? from : null;
+  // (Not while a phone's keyboard is up for a box: taking the keys from
+  // the box would put the keyboard down under the menu.)
+  if (keys) (menu.querySelector('.menu-item:not(:disabled)') || menu).focus({ preventScroll: true });
 }
 addEventListener('mousedown', (e) => { if (openMenu && !openMenu.contains(e.target)) closeMenu(); }, true);
 // Esc closes an open menu and does nothing else: it neither zooms the page out
 // nor reaches the terminal under the menu.
-addEventListener('keydown', (e) => { if (e.key === 'Escape' && openMenu) { e.stopPropagation(); closeMenu(); } }, true);
+// (Nor a dialog the menu was opened in: that listens at the same place, so
+// the press is kept from every listener after this one.)
+addEventListener('keydown', (e) => { if (e.key === 'Escape' && openMenu) { e.stopImmediatePropagation(); e.preventDefault(); closeMenu(); } }, true);
 addEventListener('blur', closeMenu);
 
 // `act`: one thing that can be done about what was said ({label, run}, as
@@ -95,12 +147,28 @@ export function dialog(title, build, opts = {}) {
   // itself with `close(true)`.
   const close = (sure) => {
     if (sure !== true && opts.mayClose && !opts.mayClose()) return;
+    const had = back.contains(document.activeElement);
     back.remove(); removeEventListener('keydown', onKey, true); opts.onClose && opts.onClose();
+    // The keys go back to what opened it, unless closing gave them elsewhere.
+    if (had && cameFrom && document.contains(cameFrom) && (!document.activeElement || document.activeElement === document.body)) cameFrom.focus({ preventScroll: true });
   };
   // Escape closes the dialog on top only: each dialog listens, and one press
   // used to close every dialog that was open, the one behind included.
-  const onKey = (e) => { if (e.key === 'Escape' && [...document.querySelectorAll('.backdrop')].pop() === back) { e.stopImmediatePropagation(); close(); } };
-  const box = h('div', { class: 'dialog' + (opts.wide ? ' wide' : ''), role: 'dialog', 'aria-label': title },
+  // Tab stays in the dialog on top: it used to go on to the page behind
+  // it, where a press of Enter acted on something that could not be seen
+  // (found in a review of 0.4.39). Not for one that stands beside the
+  // page, which is there to be used with it.
+  const onTop = () => [...document.querySelectorAll('.backdrop')].pop() === back;
+  const stops = () => [...box.querySelectorAll('a[href],button,input,select,textarea,[tabindex]')].filter(el => !el.disabled && el.tabIndex >= 0 && el.getClientRects().length);
+  const onKey = (e) => {
+    if (e.key === 'Escape' && onTop()) { e.stopImmediatePropagation(); close(); return; }
+    if (e.key !== 'Tab' || opts.beside || openMenu || !onTop()) return;
+    const all = stops(), at = all.indexOf(document.activeElement);
+    if (!all.length) return e.preventDefault();
+    if (at < 0 || (e.shiftKey ? at === 0 : at === all.length - 1)) { e.preventDefault(); all[e.shiftKey ? all.length - 1 : 0].focus(); }
+  };
+  const cameFrom = document.activeElement;
+  const box = h('div', { class: 'dialog' + (opts.wide ? ' wide' : ''), role: 'dialog', 'aria-modal': opts.beside ? undefined : 'true', 'aria-label': title },
     h('div', { class: 'dialog-head' }, h('h2', {}, title), h('button', { class: 'icon-btn', title: 'Close', onclick: close }, '✕')));
   const body = h('div', { class: 'dialog-body' });
   box.append(body);

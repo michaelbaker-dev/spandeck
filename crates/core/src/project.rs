@@ -390,6 +390,19 @@ fn project_load(name: &str, dir: &Path) -> Result<ProjectFile> {
     ProjectFile::load(dir)
 }
 
+/// One writer of a project's file at a time on this station. Every writer
+/// reads the whole file, changes its own part and writes all of it back, so
+/// two at once each undo the other: a layout saved while a workflow was
+/// being set took the workflow, and its rule on who may write to whom, out
+/// of the file, and both said "saved" (found in a review, 17 Dec 2026).
+/// Held from the read to the write and never across an await. One lock for
+/// every project: a save is a small file written once.
+static FILE_WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub(crate) fn file_writer() -> std::sync::MutexGuard<'static, ()> {
+    FILE_WRITER.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub(crate) fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
@@ -597,6 +610,7 @@ impl Daemon {
     /// Save (or replace) one of a project's layouts in its project file.
     pub fn project_layout_save(&self, project: &str, layout: Layout, by: &str) -> Result<Value> {
         layout.validate().map_err(invalid)?;
+        let one = file_writer();
         let (path, mut file) = self.project_file(project)?;
         match file.layouts.iter_mut().find(|l| l.name == layout.name) {
             Some(existing) => {
@@ -615,6 +629,7 @@ impl Daemon {
             }
         }
         file.save(&path)?;
+        drop(one);
         self.record(
             "project.layout",
             None,
@@ -628,6 +643,7 @@ impl Daemon {
     }
 
     pub fn project_layout_remove(&self, project: &str, name: &str, by: &str) -> Result<Value> {
+        let one = file_writer();
         let (path, mut file) = self.project_file(project)?;
         let before = file.layouts.len();
         file.layouts.retain(|l| l.name != name);
@@ -635,6 +651,7 @@ impl Daemon {
             return Err(Error::NotFound(format!("layout {name} in {project}")));
         }
         file.save(&path)?;
+        drop(one);
         self.look_forget_layout(&format!("{}/{project}/{name}", self.station), by);
         self.record(
             "project.layout",

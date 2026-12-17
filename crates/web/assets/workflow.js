@@ -48,7 +48,10 @@ export function workflowButton(ctx, st, project, order) {
 // The lines a shape starts with, from the agents there are and their roles.
 function preset(shape, names, roleOf) {
   const by = (r) => names.find(n => roleOf(n) === r);
-  const builder = by('builder') || names[0], critic = by('critic') || names.find(n => n !== builder);
+  // Two different agents, whichever of the two roles is given: with a
+  // critic first and no builder, both were the critic, and "critic is
+  // reviewed by critic" could not be saved (found in a review of 0.4.39).
+  const said = by('critic'), builder = by('builder') || names.find(n => n !== said), critic = said || names.find(n => n !== builder);
   if (shape === 'free' || names.length < 2) return { shape, line: [] };
   if (shape === 'pair') return { shape, writer: builder, rounds: 3, line: [{ from: builder, to: critic, kind: 'review' }, { from: critic, to: 'you', kind: 'hand' }] };
   if (shape === 'lead') return { shape, writer: names[0], line: names.slice(1).map(n => ({ from: names[0], to: n, kind: 'both' })) };
@@ -102,7 +105,11 @@ export function workflowPanel(ctx, st, project, order) {
         for (let k = 1; k < 32 && clear; k++) { const q = off ? pt(k / 32) : { x: a.x + (b.x - a.x) * k / 32, y: a.y + (b.y - a.y) * k / 32 }; if (inBox(q) || q.y < 3 || q.y > H - 3) clear = false; }
         if (!clear && off !== -250) continue;
         const half = off ? pt(0.5) : { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-        return { d: off ? `M${a.x.toFixed(1)} ${a.y.toFixed(1)} Q${C.x.toFixed(1)} ${C.y.toFixed(1)} ${b.x.toFixed(1)} ${b.y.toFixed(1)}` : `M${a.x.toFixed(1)} ${a.y.toFixed(1)} L${b.x.toFixed(1)} ${b.y.toFixed(1)}`, half };
+        // How far it reaches: the last bend is taken even when it leaves
+        // the drawing, and the drawing is then made to hold it.
+        const reach = { x0: Math.min(a.x, b.x), y0: Math.min(a.y, b.y), x1: Math.max(a.x, b.x), y1: Math.max(a.y, b.y) };
+        if (off) for (let k = 1; k < 32; k++) { const q = pt(k / 32); reach.x0 = Math.min(reach.x0, q.x); reach.y0 = Math.min(reach.y0, q.y); reach.x1 = Math.max(reach.x1, q.x); reach.y1 = Math.max(reach.y1, q.y); }
+        return { reach, d: off ? `M${a.x.toFixed(1)} ${a.y.toFixed(1)} Q${C.x.toFixed(1)} ${C.y.toFixed(1)} ${b.x.toFixed(1)} ${b.y.toFixed(1)}` : `M${a.x.toFixed(1)} ${a.y.toFixed(1)} L${b.x.toFixed(1)} ${b.y.toFixed(1)}`, half };
       }
     };
     const between = (a, b) => w.line.findIndex(l => (l.from === a && l.to === b) || (l.from === b && l.to === a));
@@ -122,13 +129,20 @@ export function workflowPanel(ctx, st, project, order) {
     // the second, and its role could not be pressed.
     const picture = () => {
       const all = boxes(), { W, H } = size();
-      const art = svg('svg', { class: 'workflow-lines', width: W, height: H, viewBox: `0 0 ${W} ${H}`, 'aria-hidden': 'true' });
+      // The drawing holds every line whole, with its arrowhead and its
+      // word: with ten agents six lines bent out of the top, by up to
+      // 95px, and were cut off there (found in a review of 0.4.39). `ox`
+      // and `oy` are how far the boxes are moved to make the room.
+      const routes = w.line.map(l => (all.includes(l.from) && all.includes(l.to) ? route(l.from, l.to) : null));
+      const far = routes.filter(Boolean).reduce((m, r) => ({ x0: Math.min(m.x0, r.reach.x0 - 14), y0: Math.min(m.y0, r.reach.y0 - 22), x1: Math.max(m.x1, r.reach.x1 + 14), y1: Math.max(m.y1, r.reach.y1 + 14) }), { x0: 0, y0: 0, x1: W, y1: H });
+      const ox = Math.ceil(-far.x0), oy = Math.ceil(-far.y0), FW = Math.ceil(far.x1) + ox, FH = Math.ceil(far.y1) + oy;
+      const art = svg('svg', { class: 'workflow-lines', width: FW, height: FH, viewBox: `${-ox} ${-oy} ${FW} ${FH}`, 'aria-hidden': 'true' });
       const defs = svg('defs', {});
       for (const k of ['hand', 'both', 'review', 'on']) { const m = svg('marker', { id: 'wf-head-' + k, orient: 'auto-start-reverse', markerUnits: 'userSpaceOnUse', markerWidth: 10, markerHeight: 10, refX: 9, refY: 5 }); m.append(svg('path', { d: 'M0 0 L10 5 L0 10 Z', class: 'wf-head ' + k })); defs.append(m); }
       art.append(defs);
       w.line.forEach((l, i) => {
-        if (!all.includes(l.from) || !all.includes(l.to)) return;
-        const r = route(l.from, l.to), k = i === chosen ? 'on' : l.kind;
+        const r = routes[i], k = i === chosen ? 'on' : l.kind;
+        if (!r) return;
         const line = svg('path', { d: r.d, 'data-from': l.from, 'data-to': l.to, class: `wf-line ${l.kind}` + (i === chosen ? ' on' : ''), 'marker-end': `url(#wf-head-${k})` });
         if (l.kind !== 'hand') line.setAttribute('marker-start', `url(#wf-head-${k})`);
         // A wider line nobody sees, to press.
@@ -139,16 +153,17 @@ export function workflowPanel(ctx, st, project, order) {
       });
       const rubber = svg('line', { class: 'wf-line rubber', x1: 0, y1: 0, x2: 0, y2: 0, visibility: 'hidden' });
       art.append(rubber);
-      const stage = h('div', { class: 'workflow-stage', style: { width: W + 'px', height: H + 'px' } }, art);
-      const point = (e) => { const r = stage.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+      const stage = h('div', { class: 'workflow-stage', style: { width: FW + 'px', height: FH + 'px' } }, art);
+      const point = (e) => { const r = stage.getBoundingClientRect(); return { x: e.clientX - r.left - ox, y: e.clientY - r.top - oy }; };
       for (const n of all) {
         const p = at(n), pane = panes.find(x => x.name === n), live = pane?.running && pane.pane ? { ...(ctx.findPane(st, pane.pane) || { agent: 'agent' }), id: pane.pane, name: pane.name, role: pane.role || undefined } : null;
-        const box = h('div', { class: 'workflow-box' + (n === 'you' ? ' you' : '') + (armed === n ? ' armed' : '') + (w.writer === n ? ' writer' : ''), dataset: { box: n }, style: { left: p.x + 'px', top: p.y + 'px', width: BOX.w + 'px', height: BOX.h + 'px' }, tabIndex: 0, role: 'button',
+        const box = h('div', { class: 'workflow-box' + (n === 'you' ? ' you' : '') + (armed === n ? ' armed' : '') + (w.writer === n ? ' writer' : ''), dataset: { box: n }, style: { left: p.x + ox + 'px', top: p.y + oy + 'px', width: BOX.w + 'px', height: BOX.h + 'px' }, tabIndex: 0, role: 'button',
           'aria-label': n === 'you' ? 'You, the owner. Press, then press an agent, to connect them' : `${n}${pane?.role ? ', ' + pane.role : ''}. Press, then press another box, to connect them`,
-          onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (armed && armed !== n) join(armed, n); else { armed = armed === n ? null : n; draw(); } } } },
-          h('b', {}, n === 'you' ? 'You' : n),
+          // (A key pressed on the role inside the box is the role's own.)
+          onkeydown: (e) => { if (e.target !== e.currentTarget) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (armed && armed !== n) join(armed, n); else { armed = armed === n ? null : n; draw(); } } } },
+          h('b', { title: n === 'you' ? '' : n }, n === 'you' ? 'You' : n),
           n === 'you' ? h('span', { class: 'muted small' }, 'sign off before any push')
-            : live && ctx.canGiveRole(st, live) ? h('button', { type: 'button', class: 'chip role-chip' + (pane.role ? '' : ' none'), onpointerdown: (e) => e.stopPropagation(), onclick: (e) => { e.stopPropagation(); ctx.roleMenu(e, st, live, load); } }, (pane.role || 'role') + ' ▾')
+            : live && ctx.canGiveRole(st, live) ? h('button', { type: 'button', class: 'chip role-chip' + (pane.role ? '' : ' none'), dataset: { role: n }, 'aria-haspopup': 'menu', 'aria-label': `${n}'s role: ${pane.role || 'none'}. Change it`, onpointerdown: (e) => e.stopPropagation(), onpointerup: (e) => e.stopPropagation(), onkeydown: (e) => e.stopPropagation(), onclick: (e) => { e.stopPropagation(); ctx.roleMenu(e, st, live, load); } }, (pane.role || 'role') + ' ▾')
             : h('span', { class: 'chip' }, pane?.role || 'no role'),
           n !== 'you' ? h('span', { class: 'muted small' }, w.writer === n ? 'the writer' : pane?.running ? '' : 'not running') : null);
         box.addEventListener('pointerdown', (e) => { if (e.button) return; drag = { from: n, start: point(e), moved: false }; box.setPointerCapture?.(e.pointerId); });
@@ -202,6 +217,12 @@ export function workflowPanel(ctx, st, project, order) {
 
     function draw() {
       const ns = names(), enforced = w.shape !== 'free' && w.line.length > 0;
+      // Drawn anew at every change: where the diagram was scrolled to and
+      // which box or role had the keys are kept (pressing a box at the
+      // right put the diagram back at its left, found in a review of 0.4.39).
+      const was = root.querySelector('.workflow-scroll'), place = was ? [was.scrollLeft, was.scrollTop] : null;
+      const had = root.contains(document.activeElement) ? document.activeElement : null;
+      const keys = had?.dataset?.role ? `[data-role="${CSS.escape(had.dataset.role)}"]` : had?.dataset?.box ? `[data-box="${CSS.escape(had.dataset.box)}"]` : null;
       root.replaceChildren(...[
         problem ? h('p', { class: 'warn-text' }, `The workflow in the project's file could not be used: ${problem}`) : null,
         h('div', { class: 'workflow-shapes' }, h('span', { class: 'muted' }, 'Start from'),
@@ -217,13 +238,16 @@ export function workflowPanel(ctx, st, project, order) {
           h('label', { class: 'field' }, h('span', {}, 'The one writer'), h('select', { onchange: (e) => { if (e.target.value) w.writer = e.target.value; else delete w.writer; touch(); } }, h('option', { value: '' }, '(not said)'), ns.map(n => h('option', { value: n, selected: n === w.writer }, n)))),
           num('Review rounds', 'rounds', 'no limit'), num('Minutes a stage', 'minutes', 'no limit'),
           h('label', { class: 'field grow' }, h('span', {}, 'Must pass before a stage moves on'), h('input', { class: 'mono', maxlength: 400, placeholder: 'a command, such as your tests', value: w.check || '', oninput: (e) => { if (e.target.value.trim()) w.check = e.target.value.trim(); else delete w.check; dirty = true; } }))),
-        h('p', { class: 'muted small' }, 'The writer, the rounds, the minutes and the command are told to the agents and kept with the project. The station does not hold them to these yet; who may write to whom, it does.'),
+        h('p', { class: 'muted small workflow-told' }, 'The writer, the rounds and the minutes are told to the agents. Of the command they are told only that there is one, and to ask you for it: its text stays with you and the project\'s file. The station does not hold the agents to these four yet; who may write to whom, it does.'),
         h('div', { class: 'row end' },
-          seen.get(key(st, project))?.v?.workflow ? h('button', { type: 'button', class: 'danger', onclick: () => clear().catch(e => toast(e.message, 'error')) }, 'Remove the workflow') : null,
+          seen.get(key(st, project))?.v?.workflow ? h('button', { type: 'button', class: 'danger', onclick: () => clear().catch(() => { /* the call has said why (one error, not two) */ }) }, 'Remove the workflow') : null,
           h('span', { class: 'grow' }),
           h('button', { type: 'button', onclick: () => close() }, 'Cancel'),
-          h('button', { type: 'button', class: 'primary', onclick: () => save().catch(e => toast(e.message, 'error')) }, 'Save and tell the agents')),
+          h('button', { type: 'button', class: 'primary', onclick: () => save().catch(() => { /* the call has said why; what was drawn is kept, to try again */ }) }, 'Save and tell the agents')),
       ].filter(Boolean));
+      const now = root.querySelector('.workflow-scroll');
+      if (now && place) { now.scrollLeft = place[0]; now.scrollTop = place[1]; }
+      if (keys) root.querySelector(keys)?.focus({ preventScroll: true });
     }
     // Asked again after a role was given in the diagram: the roles are the
     // station's, and what was drawn and not saved is kept.

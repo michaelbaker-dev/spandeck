@@ -1198,6 +1198,16 @@ impl Job {
         st.errors.len() as u64 + st.errors_more
     }
 
+    /// Everything that did not reach where it was going: what failed and
+    /// what was passed over. A move asks this before it removes anything:
+    /// a link to a folder, a folder that cannot be read or one too deep
+    /// to follow is passed over without an error, and is not at the
+    /// other end.
+    fn left_out(&self) -> u64 {
+        let st = self.st.lock().unwrap();
+        st.errors.len() as u64 + st.errors_more + st.skipped.len() as u64 + st.skipped_more
+    }
+
     fn current(&self, path: &Path) {
         self.st.lock().unwrap().current = Some(shown(path));
     }
@@ -1476,15 +1486,18 @@ fn transfer_local(
         }
         // A copy; or a move to another disk or into a folder that is
         // there: copied, and the source removed only when all of it was.
-        let before = job.problems();
+        // What was passed over counts as much as what failed: it is not
+        // at the other end either, and removing the source would be the
+        // end of it.
+        let before = job.left_out();
         copy_tree(job, parts, from, &to);
         job.st.lock().unwrap().created.push(shown(&to));
         if job.op == Op::Move && !job.cancelled() {
-            if job.problems() > before {
+            if job.left_out() > before {
                 job.error(
                     from,
                     "kept",
-                    "not all of it could be copied, so it was left where it is",
+                    "not all of it could be copied (what was left out is listed), so it was left where it is",
                 );
                 continue;
             }
@@ -2425,15 +2438,18 @@ impl Daemon {
         );
         let place = format!("{dir}\0{name}");
         // The last piece sent a second time: the same answer.
-        {
+        let answered = || -> Option<Result<Value>> {
             let mut finished = self.files.finished.lock().unwrap();
             finished.retain(|_, (at, ..)| now_ms().saturating_sub(*at) < DONE_KEEP_MS);
-            if let Some((_, was, answer)) = finished.get(id) {
-                return match *was == place {
+            finished
+                .get(id)
+                .map(|(_, was, answer)| match *was == place {
                     true => Ok(answer.clone()),
                     false => Err(invalid("that upload's id was used for another file")),
-                };
-            }
+                })
+        };
+        if let Some(answer) = answered() {
+            return answer;
         }
         let data = match params.get("data_b64").and_then(|d| d.as_str()) {
             Some(b64) => base64::engine::general_purpose::STANDARD
@@ -2462,18 +2478,28 @@ impl Daemon {
         };
         let out = {
             let _one = lock.lock().unwrap();
-            put(&self.files.parts, &p)
+            // Asked again with the upload's lock held, and the answer
+            // kept before the lock is let go: the last piece sent twice
+            // at once (a retry that overtook its answer) was otherwise
+            // written twice, the second as "name (2)" (found in a review
+            // of 0.4.39, 17 Dec 2026).
+            if let Some(answer) = answered() {
+                return answer;
+            }
+            let out = put(&self.files.parts, &p)?;
+            if out["done"] == json!(true) {
+                self.files
+                    .finished
+                    .lock()
+                    .unwrap()
+                    .insert(id.to_string(), (now_ms(), place, out.clone()));
+            }
+            out
         };
-        let out = out?;
         if out["done"] == json!(true) || p.abort {
             self.files.putting.lock().unwrap().remove(id);
         }
         if out["done"] == json!(true) {
-            self.files
-                .finished
-                .lock()
-                .unwrap()
-                .insert(id.to_string(), (now_ms(), place, out.clone()));
             self.files_log(
                 "files.uploaded",
                 by,

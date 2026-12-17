@@ -436,6 +436,48 @@ fn an_agents_message_is_delivered_along_a_line_and_refused_against_it() {
 /// owner; a shape draws its lines; a press on one box and then another
 /// joins them; saved, the record is the project's and the button says it.
 /// With `SPANDECK_SHOTS=<folder>` the diagram is saved as a picture.
+/// A layout saved while the workflow is being set: both are in the file
+/// afterwards. Each writer reads the whole file and writes all of it back,
+/// and with nothing held between the two the later one wrote the file as
+/// it was before the other: a workflow, with its rule on who may write to
+/// whom, was gone while both callers were told "saved". (Found in a review
+/// of 0.4.39, 17 Dec 2026.)
+#[test]
+fn a_layout_and_a_workflow_saved_at_once_are_both_kept() {
+    let a = Station::start("alpha");
+    let file = project(&a);
+    const N: u64 = 40;
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for i in 0..N {
+                a.call(
+                    "project.layout.save",
+                    json!({"project": "demo", "layout": {"name": format!("l{}", i % 4), "tree": {"pane": format!("p{i}")}}}),
+                );
+            }
+        });
+        scope.spawn(|| {
+            for i in 0..N {
+                let mut w = pair();
+                w["rounds"] = json!(i + 1);
+                a.call("workflow.set", json!({"project": "demo", "workflow": w}));
+            }
+        });
+    });
+    let got = a.call("workflow.get", json!({"project": "demo"}));
+    assert_eq!(got["workflow"]["rounds"], json!(N), "{got}");
+    assert_eq!(got["enforced"], json!(true), "{got}");
+    let text = std::fs::read_to_string(&file).unwrap();
+    for i in N - 4..N {
+        assert!(
+            text.contains(&format!("pane = \"p{i}\"")),
+            "the layout saved last under l{} is in the file:\n{text}",
+            i % 4
+        );
+    }
+    assert!(text.contains("[workflow]"), "{text}");
+}
+
 #[test]
 #[ignore = "merge tier: a station and a browser"]
 fn the_workflow_is_drawn_and_saved_from_watch() {
@@ -603,8 +645,6 @@ fn the_diagram_in_every_way_it_is_used() {
         ".workflow-shapes button",
         "Lead and workers",
     );
-    std::thread::sleep(std::time::Duration::from_millis(600));
-    eprintln!("DEBUGROWS {} {}", page.js(rows), page.js("[...document.querySelectorAll('.workflow-box')].map(x => x.dataset.box + '@' + x.style.left).join(' ')"));
     lines(
         "the first agent joined to each other",
         json!(["codex both dev", "codex both plan", "codex both qa"]),
@@ -773,4 +813,184 @@ fn the_diagram_in_every_way_it_is_used() {
         send(&qa, "dev").is_ok(),
         "with no workflow nothing is held back"
     );
+}
+
+/// What a review of 0.4.39 found in the diagram (17 Dec 2026), each of
+/// them seen there and each of them checked here in a browser, with ten
+/// agents of which the first by name is the critic and none is a builder:
+/// "Builder and reviewer" joined the critic to itself and could not be
+/// saved; six lines of "Lead and workers" bent out of the top of the
+/// drawing; pressing a box at the right put the diagram back at its left;
+/// Enter on a box's role armed the box instead of opening the roles; a
+/// refused save said why twice; Tab left the dialog for the page behind it;
+/// and at a phone's width a long name pushed "Add" out of its row.
+#[test]
+#[ignore = "merge tier: a station and a browser"]
+fn the_diagram_with_ten_agents_and_by_the_keyboard() {
+    const LONG: &str = "zz-a-very-long-name-of-an-agent-in-this-project";
+    let s = Station::start("alpha");
+    project(&s);
+    let critic = agent(&s, "a-critic");
+    s.call("roles.give", json!({"pane": critic, "role": "critic"}));
+    for name in ["b", "c", "d", "e", "f", "g", "h", "i", LONG] {
+        agent(&s, name);
+    }
+    let page = common::browser::Page::open(&s, 1280, 900);
+    let shot = |name: &str| {
+        let Ok(dir) = std::env::var("SPANDECK_SHOTS") else {
+            return;
+        };
+        use base64::Engine as _;
+        let v = page.protocol("Page.captureScreenshot", json!({"format": "png"}));
+        let png = base64::engine::general_purpose::STANDARD
+            .decode(v["data"].as_str().unwrap())
+            .unwrap();
+        std::fs::write(std::path::Path::new(&dir).join(name), png).unwrap();
+    };
+    let press = |what: &str, sel: &str, text: &str| {
+        page.wait(
+            what,
+            &format!("(() => {{ const b = [...document.querySelectorAll({sel:?})].find(b => !{text:?} || b.innerText.trim().startsWith({text:?})); if (!b) return false; b.click(); return true; }})()"),
+        );
+    };
+    let rows = "[...document.querySelectorAll('.workflow-row:not(.add)')].map(r => [...r.querySelectorAll('b')].map(b => b.innerText).join(' ' + r.querySelector('select').value + ' '))";
+    let open = || {
+        press("the Workflow button", "button.workflow-btn", "Workflow");
+        page.wait(
+            "eleven boxes",
+            "document.querySelectorAll('.workflow-box').length === 11",
+        );
+    };
+    page.goto("#/s/alpha/w/demo");
+    open();
+
+    // Two different agents, and it is saved.
+    press(
+        "Builder and reviewer",
+        ".workflow-shapes button",
+        "Builder and reviewer",
+    );
+    assert_eq!(
+        page.wait(
+            "two lines",
+            &format!("(() => {{ const r = {rows}; return r.length === 2 && r; }})()")
+        ),
+        json!(["b review a-critic", "a-critic hand you"])
+    );
+    press("Save", ".workflow button.primary", "Save and tell");
+    let saved = wait_for("the workflow to be saved", 10, || {
+        let w = s.call("workflow.get", json!({"project": "demo"}))["workflow"].clone();
+        (!w.is_null()).then_some(w)
+    });
+    assert_eq!(
+        (saved["writer"].clone(), saved["line"][0].clone()),
+        (
+            json!("b"),
+            json!({"from": "b", "to": "a-critic", "kind": "review"})
+        ),
+        "{saved}"
+    );
+
+    page.wait(
+        "the dialog to close",
+        "!document.querySelector('.workflow')",
+    );
+
+    // Every line whole inside the drawing, which grew to hold them.
+    open();
+    press(
+        "Lead and workers",
+        ".workflow-shapes button",
+        "Lead and workers",
+    );
+    page.wait("nine lines", &format!("{rows}.length === 9"));
+    let drawn = page.js("(() => { const svg = document.querySelector('.workflow-lines'), vb = svg.viewBox.baseVal, out = []; for (const p of svg.querySelectorAll('path.wf-line[data-from]')) { const n = p.getTotalLength(); for (let i = 0; i <= 40; i++) { const q = p.getPointAtLength(n * i / 40); if (q.x < vb.x + 2 || q.y < vb.y + 2 || q.x > vb.x + vb.width - 2 || q.y > vb.y + vb.height - 2) { out.push(p.dataset.from + '>' + p.dataset.to); break; } } } const st = document.querySelector('.workflow-stage').getBoundingClientRect(), sv = svg.getBoundingClientRect(), boxes = [...document.querySelectorAll('.workflow-box')].every(b => { const r = b.getBoundingClientRect(); return r.left >= st.left - 1 && r.top >= st.top - 1 && r.right <= st.right + 1 && r.bottom <= st.bottom + 1; }); return { out, fits: Math.abs(st.width - sv.width) < 1 && Math.abs(st.height - sv.height) < 1, boxes, lines: svg.querySelectorAll('path.wf-line[data-from]').length, grew: vb.y < 0 }; })()");
+    assert_eq!(
+        drawn,
+        json!({"out": [], "fits": true, "boxes": true, "lines": 9, "grew": true}),
+        "no line leaves the drawing, and the drawing was made taller for the ones that bend up"
+    );
+    shot("wf-ten.png");
+
+    // Scrolled to the right and a box pressed there: the diagram stays,
+    // and the box keeps the keys.
+    let at = page.js("(() => { const sc = document.querySelector('.workflow-scroll'); sc.scrollLeft = sc.scrollWidth; return sc.scrollLeft; })()").as_f64().unwrap();
+    assert!(at > 300.0, "the diagram is wider than its window: {at}");
+    page.js(&format!("document.querySelector('.workflow-box[data-box={LONG:?}]').focus({{ preventScroll: true }})"));
+    page.press_key("Enter");
+    page.wait(
+        "the box to be armed",
+        "!!document.querySelector('.workflow-box.armed')",
+    );
+    assert_eq!(
+        page.js("(() => { const a = document.activeElement; return [Math.round(document.querySelector('.workflow-scroll').scrollLeft), a.dataset.box, a.classList.contains('armed')]; })()"),
+        json!([at.round() as i64, LONG, true])
+    );
+    page.press_key("Enter");
+    page.wait(
+        "the box to be let go",
+        "!document.querySelector('.workflow-box.armed')",
+    );
+    shot("wf-ten-right.png");
+
+    // Enter on a role opens the roles, and arms nothing; the arrows move
+    // in the menu; Escape closes it, not the dialog, and the role has the
+    // keys again.
+    page.js(
+        "document.querySelector('.workflow-box [data-role=\"i\"]').focus({ preventScroll: true })",
+    );
+    page.press_key("Enter");
+    page.wait("the roles", "!!document.querySelector('.menu .menu-item')");
+    assert_eq!(
+        page.js("[!!document.querySelector('.workflow-box.armed'), document.activeElement === document.querySelector('.menu .menu-item:not(:disabled)')]"),
+        json!([false, true])
+    );
+    page.press_key("ArrowDown");
+    assert_eq!(
+        page.js("document.activeElement === document.querySelectorAll('.menu .menu-item:not(:disabled)')[1]"),
+        true
+    );
+    shot("wf-ten-roles.png");
+    page.press_key("Escape");
+    page.wait("the menu to close", "!document.querySelector('.menu')");
+    assert_eq!(
+        page.js("[!!document.querySelector('.workflow'), document.activeElement?.dataset?.role]"),
+        json!([true, "i"])
+    );
+
+    // Tab from the last thing in the dialog goes to its first, not to the
+    // page behind it; and back.
+    page.js("[...document.querySelectorAll('.dialog button')].pop().focus()");
+    page.press_key("Tab");
+    assert_eq!(
+        page.js("[!!document.activeElement.closest('.dialog'), document.activeElement.title]"),
+        json!([true, "Close"])
+    );
+
+    // A save the station refuses says why once, and what was drawn stays.
+    page.js("(() => { const c = document.querySelector('.workflow-limits input.mono'); c.value = 'x'.repeat(500); c.dispatchEvent(new Event('input', { bubbles: true })); })()");
+    press("Save", ".workflow button.primary", "Save and tell");
+    page.wait("why it was not saved", "[...document.querySelectorAll('.toast.error')].some(t => /the check is a command of one line/.test(t.innerText))");
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    assert_eq!(
+        page.js(&format!(
+            "[document.querySelectorAll('.toast.error').length, {rows}.length]"
+        )),
+        json!([1, 9])
+    );
+
+    // At a phone's width the lines are a list, and "Add a line" stays in
+    // its row with the longest name chosen at both ends.
+    page.protocol(
+        "Emulation.setDeviceMetricsOverride",
+        json!({"width": 375, "height": 812, "deviceScaleFactor": 1, "mobile": false}),
+    );
+    page.wait("a phone's width", "innerWidth === 375");
+    let add = page.js(&format!("(() => {{ const row = document.querySelector('.workflow-row.add'), sel = row.querySelectorAll('select'); sel[0].value = {LONG:?}; sel[1].value = {LONG:?}; const r = row.getBoundingClientRect(); return {{ inside: [...row.children].every(c => {{ const q = c.getBoundingClientRect(); return q.left >= r.left - 0.5 && q.right <= r.right + 0.5; }}), row: r.right <= innerWidth + 0.5 && row.scrollWidth <= row.clientWidth + 1, chosen: sel[0].value }}; }})()"));
+    assert_eq!(
+        add,
+        json!({"inside": true, "row": true, "chosen": LONG}),
+        "the row holds its two ends and its button"
+    );
+    shot("wf-ten-phone.png");
 }

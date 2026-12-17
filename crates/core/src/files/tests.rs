@@ -614,6 +614,63 @@ fn a_tree_is_copied_with_its_modes_and_times_and_what_fails_is_listed() {
     assert!(!from.join("more/src").exists());
 }
 
+/// A move that copies (into a folder that is there, or to another disk)
+/// removes its source only when all of it reached the other end. What the
+/// copy passes over, a link to a folder here, is not there: the source
+/// stays whole and the job says so. (Found in a review, 17 Dec 2026: the
+/// source was removed, link and all, and the job reported no error.)
+#[cfg(unix)]
+#[test]
+fn a_move_that_passed_something_over_keeps_its_source() {
+    let t = tmp();
+    let (from, to, reg) = (t.path().join("from"), t.path().join("to"), parts(t.path()));
+    std::fs::create_dir_all(from.join("src/inner")).unwrap();
+    std::fs::create_dir_all(t.path().join("elsewhere")).unwrap();
+    std::fs::write(from.join("src/a.txt"), b"a").unwrap();
+    std::fs::write(from.join("src/inner/b.txt"), b"b").unwrap();
+    std::os::unix::fs::symlink(t.path().join("elsewhere"), from.join("src/inner/link")).unwrap();
+    std::fs::create_dir_all(to.join("src")).unwrap();
+    std::fs::write(to.join("src/here.txt"), b"kept").unwrap();
+    let v = run(
+        &Job::new(Op::Move, None, &s(&to), Conflict::Replace),
+        &reg,
+        &[from.join("src")],
+    );
+    // What could be copied was, and what was there stays.
+    assert_eq!(std::fs::read(to.join("src/a.txt")).unwrap(), b"a");
+    assert_eq!(std::fs::read(to.join("src/inner/b.txt")).unwrap(), b"b");
+    assert_eq!(std::fs::read(to.join("src/here.txt")).unwrap(), b"kept");
+    // The link was passed over, so nothing of the source was removed.
+    assert_eq!(v["skipped"][0]["code"], json!("link"), "{v}");
+    assert_eq!(
+        v["skipped"][0]["path"],
+        json!(s(&from.join("src/inner/link")))
+    );
+    assert!(std::fs::symlink_metadata(from.join("src/inner/link")).is_ok());
+    assert!(from.join("src/a.txt").exists() && from.join("src/inner/b.txt").exists());
+    let kept: Vec<&Value> = v["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["code"] == json!("kept"))
+        .collect();
+    assert_eq!(kept.len(), 1, "{v}");
+    assert_eq!(kept[0]["path"], json!(s(&from.join("src"))));
+    // With nothing passed over, the same move takes the source away.
+    std::fs::remove_file(from.join("src/inner/link")).unwrap();
+    let v = run(
+        &Job::new(Op::Move, None, &s(&to), Conflict::Replace),
+        &reg,
+        &[from.join("src")],
+    );
+    assert_eq!(
+        (v["errors"].clone(), v["skipped"].clone()),
+        (json!([]), json!([])),
+        "{v}"
+    );
+    assert!(!from.join("src").exists());
+}
+
 /// A job can be cancelled: it stops between pieces, says so, and leaves
 /// no part file behind.
 #[test]

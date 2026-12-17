@@ -1021,6 +1021,17 @@ pub mod browser {
         if key == "Enter" {
             return ("Enter".into(), 13, "\r".into());
         }
+        // Keys that type nothing.
+        for (name, number) in [
+            ("Tab", 9),
+            ("Escape", 27),
+            ("ArrowUp", 38),
+            ("ArrowDown", 40),
+        ] {
+            if key == name {
+                return (name.into(), number, String::new());
+            }
+        }
         let c = key.chars().next().unwrap_or(' ');
         let (code, number) = match c {
             'a'..='z' => (format!("Key{}", c.to_ascii_uppercase()), c as u32 - 32),

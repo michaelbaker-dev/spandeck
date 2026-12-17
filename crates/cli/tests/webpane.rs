@@ -328,6 +328,41 @@ fn a_browser_pane_shows_a_page_of_its_station_and_is_used_as_a_browser() {
         "the page's picture in the pane",
         "(() => { const i = document.querySelector('.pane.web-pane .web-img'); return !!i && i.naturalWidth > 100 && document.querySelector('.web-url').title === 'Page one'; })()",
     );
+    // Cut takes the text out of the page only once this device has it
+    // (found in a review of 0.4.39, 17 Dec 2026: with a browser that
+    // refused the copy, the text was gone and on no clipboard).
+    // (Whatever the box still holds from before is typed over.)
+    w.click(100, 35, 3);
+    w.act("input", json!({"events": [{"t": "text", "text": "cutme"}]}));
+    w.title("typed: cutme");
+    w.click(100, 35, 3);
+    wait_for("the box's text to be selected", 10, || {
+        (w.act("copy", json!({}))["text"] == "cutme").then_some(())
+    });
+    const CUT: &str = "document.querySelector('.web-keys').dispatchEvent(new KeyboardEvent('keydown', { key: 'x', code: 'KeyX', keyCode: 88, ctrlKey: true, bubbles: true, cancelable: true }))";
+    page.js("(() => { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: () => Promise.reject(new Error('refused')) } }); document.execCommand = () => false; })()");
+    page.js(CUT);
+    page.wait(
+        "the deck to say the copy was refused",
+        "[...document.querySelectorAll('.toast.error')].some(t => /did not allow copying/.test(t.innerText))",
+    );
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    assert_eq!(
+        w.frame()["title"],
+        "typed: cutme",
+        "nothing was cut, since nothing was copied"
+    );
+    assert_eq!(
+        w.act("copy", json!({}))["text"],
+        "cutme",
+        "and it is still selected"
+    );
+    page.js("Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: (t) => { window.__clip = t; return Promise.resolve(); } } })");
+    page.js(CUT);
+    // (A browser gives a title without the space at its end.)
+    w.title("typed:");
+    assert_eq!(page.js("window.__clip"), "cutme");
+
     // The owner's report, 16 Dec 2026: "When trying to enter a web url it
     // keeps loosing focus". The deck gives the keys to its current pane
     // whenever it draws itself again; not from the address box.

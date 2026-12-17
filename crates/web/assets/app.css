@@ -328,7 +328,8 @@ button.toggle { padding: 2px 10px; } button.toggle.on { background: var(--toggle
 .link-bar .grow { flex: 1 1 260px; min-width: 0; } .link-bar .muted { overflow-wrap: anywhere; }
 
 #overlays { position: fixed; inset: 0; pointer-events: none; z-index: 50; } #overlays > * { pointer-events: auto; }
-.menu { position: fixed; min-width: 220px; max-width: 360px; background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 4px; box-shadow: 0 10px 30px rgba(0,0,0,.5); display: flex; flex-direction: column; }
+.menu { position: fixed; min-width: 220px; max-width: 360px; background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 4px; box-shadow: 0 10px 30px rgba(0,0,0,.5); display: flex; flex-direction: column; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+.menu > * { flex: none; } .menu:focus { outline: none; } .menu-item:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
 .menu-item { background: none; border: none; border-radius: 5px; text-align: left; justify-content: space-between; padding: 5px 10px; }
 .menu-item:hover:not(:disabled) { background: var(--hover-bg); } .menu-item.danger { color: var(--red); }
 .menu-hint { color: var(--muted); font-size: calc(11px * var(--ui-scale)); } .menu-sep { height: 1px; background: var(--line); margin: 4px 2px; }
@@ -1653,12 +1654,14 @@ img.web-img:not([src]) { display: none; }
 .workflow-list { display: flex; flex-direction: column; gap: 4px; }
 .workflow-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 8px; }
 .workflow-row.on { border-color: var(--blue); background: var(--sel-bg); } .workflow-row.add { border-style: dashed; }
-.workflow-row select { width: auto; }
+.workflow-row select { width: auto; max-width: 100%; min-width: 0; flex: 0 1 auto; } .workflow-row b { min-width: 0; overflow-wrap: anywhere; }
+.workflow-row.add select { max-width: min(16em, 100%); }
+.workflow-box > b { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .workflow-limits { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; } .workflow-limits .field { margin: 0; flex: 0 1 150px; } .workflow-limits .field.grow { flex: 1 1 240px; }
 .workflow-held { color: var(--green); }
 .workflow-btn .workflow-says { margin-left: 6px; font-weight: 400; opacity: .85; }
 .watch-workflow { padding: 0 0 8px; }
-@media (max-width: 760px) { .workflow-scroll { display: none; } .workflow-how { display: none; } .workflow-row { min-height: 44px; } .workflow-row select, .workflow-row button, .workflow-shapes .mini { min-height: 44px; } .workflow-btn .workflow-says { display: none; } }
+@media (max-width: 760px) { .workflow-scroll { display: none; } .workflow-how { display: none; } .workflow-row { min-height: 44px; } .workflow-row select, .workflow-row button, .workflow-shapes .mini { min-height: 44px; } .workflow-btn .workflow-says { display: none; } .workflow-row:not(.add) select { flex: 1 1 6em; } .workflow-row:not(.add) .grow { display: none; } }
 
 /* A pane's Chat header in a narrow pane (two side by side on a folding
    phone): the name, role and folder keep a line of their own, and the

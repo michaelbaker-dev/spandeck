@@ -3051,3 +3051,84 @@ station and folder now keep a line of their own where the pane is narrow, and th
 the buttons go under them; a wide pane and the phone's own one-pane header are as before. A
 layout's head (Workflow, Add pane, Arrange, Lines) slides where it is wider than its pane,
 as the top bar does: its last button ran off the edge.
+
+## What a review of 0.4.39 found, and what was changed for it (17 Dec 2026)
+
+Codex reviewed 0.4.39 twice (the system and the workflow; the Control Deck at 23 screen
+sizes, simulated). `ENHANCEMENTS.md` is the log: every finding, what was answered, and what
+became of it. The owner: "fix everyone you agree with and every one you partly agree with
+... hold off on ones you dont agree with". What follows is what was decided in doing so.
+
+### Nothing is lost by a move, a save, a result or a cut
+
+- **A move that copies removes its source only when all of it is at the other end.** A move
+  into a folder that is there, or to another disk, is a copy and then a removal. What the
+  copy passes over (a link to a folder, something that is neither file nor folder, a folder
+  that cannot be read or is more than 200 deep) used to count for nothing, and the source
+  was removed with it. Now what is passed over counts as what failed does: the source stays
+  whole, the job lists it as "kept", and the list of what was passed over says why. Nothing
+  is removed piece by piece: a source is whole or gone.
+- **One writer of a project's file at a time.** A layout, a workflow and a pane's folder are
+  each written by reading the whole file, changing one part and writing all of it back.
+  Two at once undid each other, and wrote through the same temporary file: a workflow, and
+  its rule on who may write to whom, could be gone with both callers told "saved", and a
+  reader could meet a file that was empty. One lock on the station is held from the read to
+  the write, by every writer, and never across a wait. Edits are not merged and no conflict
+  is reported: with the lock there is none to report.
+- **A task takes one result.** The state is asked before anything is written, the report is
+  written beside its place and moved there only once the task has taken the result, and the
+  change of state is made only from the state that was read (so of two results at once one
+  is taken). A second result is refused, "already has its result", and the first report is
+  as it was. The same result again (the same outcome and summary: an answer lost on the
+  way) is answered with the task as it stands; nothing is written and the requester is not
+  told twice. A task that failed and was continued takes a result again, as before.
+- **A cut in a web pane happens after the copy.** The text is taken out of the page only
+  when this device's clipboard has it. With nothing selected, or a browser that refused the
+  copy (a plain `http://` address, once the press is no longer fresh), the page is left as
+  it is and the deck says the copy was refused.
+- **The last piece of an upload sent twice at once is one file.** "Has this upload
+  finished?" is asked with the upload's own lock held, and the answer is kept before the
+  lock is let go.
+
+### A task that ended is not counted as running (the owner: "why does it say there are 8 running tasks?")
+
+A pane said "8 running tasks"; each had ended days before. Two things Claude Code writes
+were not read (both from a real session of 2.1.3xx, 17 Dec 2026; this answers two of the
+"not known" of 16 Nov):
+
+- A task that ends **while a turn is going** is told to that turn, and written as an
+  `attachment` of the type `queued_command` whose `prompt` is the `<task-notification>`,
+  not as a message. It now ends the task, by `tool-use-id` or `task-id` as the message
+  does. Nothing is added to the conversation for it.
+- A task **the agent stops itself** has no notice: only the result of its `TaskStop`, with
+  `task_id` and a `message` that begins "Successfully stopped task". That ends the task as
+  "stopped". A result marked as an error ends nothing.
+
+A session that was already read is read again when the station starts, so the old tasks
+leave the count with the upgrade.
+
+### The diagram
+
+- **"Builder and reviewer" chooses two different agents**, whichever role is given: the
+  critic first, then a builder that is not it.
+- **The drawing is as large as its lines.** A line that has to bend out of the rows makes
+  the drawing taller (or wider); the boxes move to make the room.
+- **A redraw keeps the place**: where the diagram was scrolled to, and which box or role
+  had the keys.
+- **A key pressed on a role is the role's**: Enter opens the roles and arms nothing.
+- **A refused save says why once**, and what was drawn stays to be tried again.
+- **The words under the limits say what agents are told**: the writer, the rounds and the
+  minutes; of the check only that there is one, and to ask the owner.
+- **At a phone's width a chooser is never wider than its row.**
+
+### Menus and dialogs
+
+- **A menu fits the room in sight and scrolls inside itself.** The room is the window less
+  the screen's own edges (a notch, round corners, the bar at the bottom) and less a
+  keyboard that is up. Its last actions used to be under the bottom of every phone.
+- **A menu takes the keys**: the arrows, Home and End move in it, Enter chooses, Escape or
+  Tab closes it and gives the keys back to what opened it. Escape with a menu open closes
+  the menu only, not the dialog it was opened in. Not while a phone's keyboard is up for a
+  box: taking the keys would put the keyboard down.
+- **Tab stays in the dialog on top**, and closing it gives the keys back to what opened it.
+  A dialog that stands beside the page ("beside") is used with the page and holds nothing.

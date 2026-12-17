@@ -2299,6 +2299,7 @@ impl Daemon {
         let (Some(project), Some(slot)) = (&meta.project, &meta.slot) else {
             return;
         };
+        let _one = crate::project::file_writer();
         let Ok((root, mut file)) = self.project_file(project) else {
             return;
         };
