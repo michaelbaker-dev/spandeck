@@ -61,13 +61,30 @@ export function browserFace(pane, env) {
   const bar = h('div', { class: 'web-bar' }, back, fwd, again, form, loud, kbd);
 
   const img = h('img', { class: 'web-img', alt: '', draggable: false });
-  // The page as a stream, over the pictures, while its sound is on.
-  const video = h('video', { class: 'web-img web-video', hidden: true, playsinline: '', disablepictureinpicture: '' });
+  // The page as a stream, over the pictures, while its sound is on. The
+  // player is kept out of the pane, where nobody sees it, and what it plays
+  // is drawn here: the deck puts a pane into the page anew whenever it draws
+  // itself again, and a player that is moved goes blank until its next
+  // picture (the owner, 17 Dec 2026: "with the audio on though the page is
+  // flashing randomly, like redrawing"). What is drawn stays as it was.
+  const video = h('video', { playsinline: '', disablepictureinpicture: '' });
   video.playsInline = true;
+  const park = h('div', { class: 'web-park', 'aria-hidden': 'true' }, video);
+  const canvas = h('canvas', { class: 'web-img web-video', hidden: true });
+  let drawn = -1, pumping = false;
+  const pump = () => {
+    if (!v.pc || v.stopped) { pumping = false; return; }
+    if (video.videoWidth && video.currentTime !== drawn) {
+      drawn = video.currentTime;
+      if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) { canvas.width = video.videoWidth; canvas.height = video.videoHeight; }
+      try { canvas.getContext('2d').drawImage(video, 0, 0); canvas.hidden = false; } catch (e) {}
+    }
+    requestAnimationFrame(pump);
+  };
   const savedBar = h('div', { class: 'web-saved', role: 'status', hidden: true });
   const msg = h('div', { class: 'web-msg', hidden: true });
   const ask = h('div', { class: 'web-ask', hidden: true });
-  const screen = h('div', { class: 'web-screen' }, img, video, keys, msg, ask);
+  const screen = h('div', { class: 'web-screen' }, img, canvas, keys, msg, ask);
   v.el = h('div', { class: 'web' }, bar, savedBar, screen);
 
   const call = (method, params) => env.call(method, { pane: v.pane.id, ...params });
@@ -242,12 +259,17 @@ export function browserFace(pane, env) {
     loud.classList.toggle('on', on);
   };
   loudIs('off');
-  const hush = (why) => {
+  // `again`: another stream follows at once (the pane has another size),
+  // and what is drawn stays until that one has a picture.
+  const hush = (why, again) => {
     const pc = v.pc;
-    v.pc = null; v.live = false;
+    v.pc = null;
     clearTimeout(v.soundTimer);
-    if (pc) { try { pc.close(); } catch (e) {} call('browser.do', { do: 'quiet' }).catch(() => {}); }
-    video.hidden = true; video.pause(); video.srcObject = null;
+    if (pc) { try { pc.close(); } catch (e) {} if (!again) call('browser.do', { do: 'quiet' }).catch(() => {}); }
+    video.pause(); video.srcObject = null;
+    if (again) return;
+    v.live = false;
+    canvas.hidden = true; park.remove(); drawn = -1;
     v.seq = 0;
     loudIs('off');
     if (why) env.toast(why, 'error');
@@ -258,13 +280,15 @@ export function browserFace(pane, env) {
     setTimeout(done, 2500);
   });
   const NO_WAY = 'The sound did not arrive: this device and the pane\'s station could not reach each other directly. The page is shown without it.';
-  const listen = async () => {
+  const listen = async (again) => {
     if (!window.RTCPeerConnection) return env.toast('This browser cannot play a pane\'s sound.', 'error');
-    hush();
+    hush(null, again === true);
+    if (!park.isConnected) document.body.append(park);
     let pc;
     try { pc = new RTCPeerConnection(); } catch (e) { return env.toast(e.message, 'error'); }
     v.pc = pc;
-    loudIs('wait');
+    if (!v.live) loudIs('wait');
+    if (!pumping) { pumping = true; requestAnimationFrame(pump); }
     const all = new MediaStream();
     // Asked for by a press, which is what lets a phone play sound at all:
     // the player is started now, while the press still counts.
@@ -277,10 +301,10 @@ export function browserFace(pane, env) {
     });
     pc.addEventListener('connectionstatechange', () => {
       if (v.pc !== pc) return;
-      if (pc.connectionState === 'connected') { v.live = true; video.hidden = false; loudIs(video.muted ? 'tap' : 'on'); clearTimeout(v.soundTimer); }
+      if (pc.connectionState === 'connected') { v.live = true; loudIs(video.muted ? 'tap' : 'on'); clearTimeout(v.soundTimer); }
       else if (pc.connectionState === 'failed') hush(v.live ? 'The page\'s sound stopped: the connection to its station was lost.' : NO_WAY);
     });
-    v.soundTimer = setTimeout(() => { if (v.pc === pc && !v.live) hush(NO_WAY); }, 12000);
+    v.soundTimer = setTimeout(() => { if (v.pc === pc && pc.connectionState !== 'connected') hush(NO_WAY); }, 12000);
     try {
       pc.addTransceiver('audio', { direction: 'recvonly' });
       pc.addTransceiver('video', { direction: 'recvonly' });
@@ -295,7 +319,7 @@ export function browserFace(pane, env) {
   };
   // The pane has another size: the stream is asked for anew, at that size.
   let again2 = null;
-  const relisten = () => { clearTimeout(again2); again2 = setTimeout(() => { if (v.pc && !v.stopped) listen(); }, 400); };
+  const relisten = () => { clearTimeout(again2); again2 = setTimeout(() => { if (v.pc && !v.stopped) listen(true); }, 600); };
   // A phone that was let play only without sound: the next press is for it.
   loud.addEventListener('click', (e) => {
     if (v.pc && v.live && video.muted) { e.stopImmediatePropagation(); video.muted = false; video.play().catch(() => {}); loudIs('on'); }

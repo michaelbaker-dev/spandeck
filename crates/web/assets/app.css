@@ -1589,8 +1589,11 @@ button.side-row.st-quiet { width: 100%; margin-top: 2px; background: none; borde
 .web-screen.focused { box-shadow: inset 0 0 0 var(--focus-w) var(--focus); }
 .web-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; object-position: left top; user-select: none; -webkit-user-drag: none; }
 img.web-img:not([src]) { display: none; }
-.web-video { background: var(--well); pointer-events: none; }
+.web-video { pointer-events: none; }
 .web-video[hidden] { display: none; }
+/* The stream's player: on the page, since a player that is not does not play everywhere; seen by nobody. */
+.web-park { position: fixed; left: 0; bottom: 0; width: 2px; height: 2px; overflow: hidden; opacity: 0.01; pointer-events: none; z-index: -1; }
+.web-park video { width: 2px; height: 2px; }
 .web-loud.on { color: var(--blue); }
 /* Where typing goes: there, and never seen. 16px, so that a phone does not
    zoom the page in to show it. */

@@ -108,6 +108,8 @@ fn site() -> u16 {
                 "/two.html" => ("text/html", "<!doctype html><title>Page two</title>two"),
                 "/notes.txt" => ("text/plain", "these are the notes\n"),
                 "/tone.html" => ("text/html", TONE),
+                "/film.html" => ("text/html", "<!doctype html><title>film</title><body style='margin:0;background:#222;color:#fff;font:20px sans-serif'><button id=go style='position:absolute;left:20px;top:20px;width:200px;height:60px'>Play</button><p style='position:absolute;left:20px;top:560px'>Words under the film that do not move. Lorem ipsum dolor sit amet.</p><script>go.onclick=async()=>{const c=document.createElement('canvas');c.width=640;c.height=360;const x=c.getContext('2d');let n=0,on=true;(function d(){x.fillStyle='hsl('+(n*3%360)+',60%,40%)';x.fillRect(0,0,640,360);x.fillStyle='#fff';x.fillRect((n++*7)%640,0,30,360);if(on)requestAnimationFrame(d)})();const a=new AudioContext(),o=a.createOscillator(),dst=a.createMediaStreamDestination();o.frequency.value=440;o.connect(dst);o.start();const st=c.captureStream(30);st.addTrack(dst.stream.getAudioTracks()[0]);const r=new MediaRecorder(st,{mimeType:'video/webm'}),parts=[];r.ondataavailable=e=>parts.push(e.data);r.start();await new Promise(z=>setTimeout(z,2500));r.stop();await new Promise(z=>r.onstop=z);on=false;const v=document.createElement('video');v.src=URL.createObjectURL(new Blob(parts,{type:'video/webm'}));v.loop=true;v.style='position:absolute;left:20px;top:100px;width:800px;height:450px';document.body.append(v);await v.play();document.title='film playing'}</script>"),
+                "/size.html" => ("text/html", "<!doctype html><title>size</title><body style='margin:0;background:#024;color:#fff;font:30px sans-serif'><p id=p></p><script>let n=0,k=0;const say=()=>{document.title=innerWidth+'x'+innerHeight+'@'+devicePixelRatio+' resizes '+n;p.textContent=document.title+' '+(k++)};addEventListener('resize',()=>{n++;say()});setInterval(say,100);say()</script>"),
                 _ => ("text/html", PAGE),
             };
             let _ = write!(
@@ -434,26 +436,64 @@ fn a_browser_pane_plays_its_page_with_its_sound() {
         "the page as a stream that plays",
         // Seen, not only played (the owner, 17 Dec 2026: "the audio starts
         // and I can hear it fine but the video stops").
-        "(v => !!v && !v.hidden && v.videoWidth > 100 && v.currentTime > 0.5 && !v.paused && v.getBoundingClientRect().width > 300 && getComputedStyle(v).display !== 'none')(document.querySelector('.web-video'))",
+        "(() => { const c = document.querySelector('.web-video'), v = document.querySelector('.web-park video'); return !!c && !!v && !c.hidden && c.width > 100 && v.currentTime > 0.5 && !v.paused && c.getBoundingClientRect().width > 300 && getComputedStyle(c).display !== 'none'; })()",
     );
     assert_eq!(w.frame()["sounding"], true);
     // What arrives has the page's note in it.
     page.protocol(
         "Runtime.evaluate",
-        json!({"userGesture": true, "expression": "(() => { const a = new AudioContext(), n = a.createAnalyser(), d = new Float32Array(2048); a.resume(); a.createMediaStreamSource(new MediaStream(document.querySelector('.web-video').srcObject.getAudioTracks())).connect(n); window.heard = () => { n.getFloatTimeDomainData(d); return Math.max(...d.map(Math.abs)); }; })()"}),
+        json!({"userGesture": true, "expression": "(() => { const a = new AudioContext(), n = a.createAnalyser(), d = new Float32Array(2048); a.resume(); a.createMediaStreamSource(new MediaStream(document.querySelector('.web-park video').srcObject.getAudioTracks())).connect(n); window.heard = () => { n.getFloatTimeDomainData(d); return Math.max(...d.map(Math.abs)); }; })()"}),
     );
     page.wait("the page's sound", "window.heard() > 0.05");
-    // The pane is used as before: a click on the picture reaches the page.
+    // What is drawn is the page: its bar, yellow, is somewhere in it.
+    page.wait(
+        "the page's moving bar in what is drawn",
+        "(c => { const d = c.getContext('2d').getImageData(0, Math.round(c.height / 2), c.width, 1).data; for (let i = 0; i < d.length; i += 4) if (d[i] > 200 && d[i + 1] > 180 && d[i + 2] < 90) return true; return false; })(document.querySelector('.web-video'))",
+    );
+    // The deck draws itself again around the pane (another pane is made):
+    // what is drawn of the stream stays, and goes on.
+    s.call(
+        "pane.spawn",
+        json!({"program": "/bin/sh", "name": "another"}),
+    );
+    page.wait(
+        "the deck to draw the new pane",
+        "[...document.querySelectorAll('.side-row')].some(r => /another/.test(r.innerText))",
+    );
+    assert_eq!(
+        page.js("(c => !c.hidden && c.isConnected && c.width > 100)(document.querySelector('.web-video'))"),
+        true
+    );
     assert_eq!(
         page.js("document.querySelector('.web-loud').getAttribute('aria-pressed')"),
         "true"
+    );
+
+    // A page where nothing moves is drawn too (Chrome captures a picture
+    // only when a page changes): turned on again at the first test page,
+    // which is still, the stream has its picture.
+    press();
+    page.wait(
+        "the pictures again",
+        "document.querySelector('.web-video').hidden",
+    );
+    w.act(
+        "navigate",
+        json!({"url": format!("http://127.0.0.1:{port}/index.html")}),
+    );
+    w.title("Page one");
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    press();
+    page.wait(
+        "a still page in the stream",
+        "(c => !c.hidden && c.width > 100)(document.querySelector('.web-video'))",
     );
 
     // Turned off: pictures again, and the station sends nothing.
     press();
     page.wait(
         "the pictures again",
-        "document.querySelector('.web-video').hidden && document.querySelector('.web-loud').getAttribute('aria-pressed') === 'false'",
+        "document.querySelector('.web-video').hidden && !document.querySelector('.web-park') && document.querySelector('.web-loud').getAttribute('aria-pressed') === 'false'",
     );
     wait_for("the station to stop sending", 10, || {
         (w.frame()["sounding"] == false).then_some(())

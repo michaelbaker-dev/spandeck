@@ -1361,6 +1361,18 @@ impl Service {
                 even(height)
             ))
             .await?;
+            // Chrome captures a picture when the page changes, and of a page
+            // that is still it has none to send. Asked for a picture of one
+            // dot of it, it draws the page again, which is a change.
+            if let Some(pane_session) = self.session(pane) {
+                let _ = cdp
+                    .call(
+                        Some(&pane_session),
+                        "Page.captureScreenshot",
+                        json!({"format": "jpeg", "quality": 1, "clip": {"x": 0, "y": 0, "width": 1, "height": 1, "scale": 1}}),
+                    )
+                    .await;
+            }
             let answer = run(format!("spandeckAnswer({})", json!(offer))).await?;
             answer
                 .as_str()

@@ -26,13 +26,24 @@ async function spandeckStart(target, width, height, hold) {
   if (hold > 0 && self.MediaStreamTrackProcessor && self.MediaStreamTrackGenerator) {
     const frames = new MediaStreamTrackProcessor({ track: captured }).readable.getReader();
     const held = new MediaStreamTrackGenerator({ kind: 'video' }), out = held.writable.getWriter();
+    // Chrome captures a picture when the page changes, and a page that is
+    // still gives none: a deck that came to it then would see nothing. So
+    // the last picture is sent again, twice a second, while no new one comes.
+    let last = null, stamp = 0, sent = 0;
+    const write = (f) => { sent = Date.now(); stamp = Math.max(stamp + 1, f.timestamp || 0); out.write(f).catch(() => f.close()); };
     (async () => {
       for (;;) {
         const { value, done } = await frames.read();
         if (done) break;
-        setTimeout(() => out.write(value).catch(() => value.close()), hold);
+        if (last) last.close();
+        last = value.clone();
+        setTimeout(() => write(value), hold);
       }
     })();
+    setInterval(() => {
+      if (!last || Date.now() - sent < 450) return;
+      try { write(new VideoFrame(last, { timestamp: stamp + 33000 })); } catch (e) {}
+    }, 250);
     video = held;
   }
   // A page is mostly words: kept sharp before kept smooth.
