@@ -177,8 +177,17 @@ Sign-ins are kept, and shared by the browser panes of one station.
   used.
 - It is yours alone: no agent can look at a browser pane or use one, and the pane's
   terminal text says nothing of the page.
-- It is pictures of the page: there is no sound, and a film plays at the rate pictures
-  arrive. Not on a Windows station yet.
+- It is pictures of the page, which is right for reading and typing: a film plays at
+  the rate pictures arrive, and in silence. Not on a Windows station yet.
+- **Sound** is a button in the pane's bar (a loudspeaker), shown where the station's
+  browser can send it. Turned on, the pane is the page as one stream of picture and
+  sound, thirty pictures a second, straight from the station's browser to yours;
+  turned off, it is pictures again. The stream needs your device and the station to
+  reach each other directly, which machines on one Tailscale network do. Through an
+  SSH link they do not, and the pane says so and stays as it was. With sound on, the
+  picture is about a sixth of a second behind (it is held back so that it and the
+  sound arrive together), and on a screen with very small dots it is a little less
+  sharp. A phone or an iPad plays sound only after a tap, which the button is.
 - **The safety barrier (sandbox)** keeps a harmful page inside the browser. Ubuntu
   24.04 and some other Linux systems allow it only to a browser an administrator has
   set up, the downloaded one included. The pane then says so, does not start the
@@ -780,7 +789,7 @@ is working. To keep it awake whenever spandeckd runs, add `stay_awake = true` to
 | Files | A file browser for every station: preview, upload, download, a trash, copies between stations. |
 | Tools and roles | Tools for agents installed and versioned across the fleet; a role library whose prompts you can read and change. |
 | Local models | Model servers on your machines are found, and OpenCode panes are configured for them. |
-| Web browser | A browser on a station, shown and used in a pane of the deck: address box, mouse, keyboard, copy and paste, uploads from your device, downloads to the station and on to your device. For you alone; no agent has it. |
+| Web browser | A browser on a station, shown and used in a pane of the deck: address box, mouse, keyboard, copy and paste, uploads from your device, downloads to the station and on to your device, and the page's sound with its picture as one stream when you turn it on. For you alone; no agent has it. |
 | Looks | Themes for the deck, a layout or a pane. |
 | Phone | The whole deck on a phone, saved to the home screen, with a conversation view, dictation and failover to another station. |
 | Windows | A Windows PC is a full station (not code-signed yet). |
@@ -836,8 +845,18 @@ is working. To keep it awake whenever spandeckd runs, add `stay_awake = true` to
   x86-64, nor on a machine that lacks the system libraries Chrome needs. The
   administrator's command for the sandbox was only parsed by the system's own checker
   (it needs a password to run): it has not been seen to give a browser its sandbox. Not run: a packaged Chrome with its sandbox, a Mac station, a real phone or
-  iPad (their keyboard and pinch), two real machines, sites that need sign-in, long
-  films, and anything with sound. Not built on Windows.
+  iPad (their keyboard and pinch), sites that need sign-in beyond the one the owner
+  tried, and long films. Not built on Windows.
+- **Sound in a browser pane**: the design was tried between real machines before it
+  was built (a Linux station and a Mac station, each sending; Chrome, Safari on a Mac
+  and Safari on a phone, each playing), and there the sound and the picture arrived
+  within a few hundredths of a second of each other. As built into spandeck it has run
+  in the automated test only (one machine: a station's Chrome sends a page's note and
+  moving picture, and a browser showing the deck plays both). Not seen: the built
+  feature on a phone, from a Mac station, or between two machines; the home-screen
+  app; a device that slept and woke; a real film; a site's protected video (expected
+  black or silent); whether a station with loudspeakers stays quiet while a page
+  plays; a station's processor during a long film.
 - **Phone**: used daily on an iPhone and a folding phone; the automated tests run in a
   phone-sized desktop browser. Dictation with the 🎤 button has not been tried on any
   device.

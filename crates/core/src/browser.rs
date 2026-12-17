@@ -69,6 +69,35 @@ const INDEX: &str = "https://googlechromelabs.github.io/chrome-for-testing/last-
 const FIX_INSTALL: &str = "install";
 const FIX_SANDBOX: &str = "sandbox";
 
+// ---- sound (DECISIONS.md, "Sound in a browser pane")
+//
+// Chrome gives a program that drives it pictures of a page and nothing of
+// what the page plays. Its own tab capture gives both, to an extension. So
+// the station's Chrome is given a small one of spandeck's own, written to
+// `<state>/browser/sound/` and loaded when Chrome starts. It does one
+// thing: on the station's word it captures one pane's tab, picture and
+// sound, and sends them as one stream (WebRTC) to the deck that asked.
+
+/// The extension's name to Chrome, which follows from the key below.
+const SOUND_ID: &str = "hmndfcincgjhfghdjjgaaimmhnakimfp";
+/// How long each picture is held before it is sent, in ms: what Chrome
+/// captures of a tab's sound comes that much after its picture (measured
+/// on Linux and on a Mac, and seen to close the gap in Chrome and Safari).
+const SOUND_HOLD_MS: u32 = 140;
+const SOUND_MANIFEST: &str = r#"{
+  "manifest_version": 3,
+  "name": "spandeck: sound for browser panes",
+  "version": "1",
+  "description": "Sends one pane's picture and sound to the deck that shows it. Part of spandeck.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAj0TL/g/ObLQjtm86+57R8AmCbCCs1nvDvqErJE0Fuq5nQl3gwPpk+Mn1mILsz8KTBb0KspgwQQIaaI8yWy8RyqMKXLkaJLsdtyL3mmZ03ULLne6ZSfjxiwSpDUt3tMVouABFx1V67/tgibDb5VTUQfu8oJD65ANqZV4JaWEd43dpL87lYtpe/HeCLxXxpKouE8oM04J0CJoKNwX/D23xLTjgey+xhmQbKW4l7kmr1TdEhruwWdUa3Wnre+BTo/QCCkl2JUegssLIZM8Rd13PQ6r4BJWcR+n04IPO/kSH2zthE2c2HlSBharNF4lieQ1WQxLc4axutmR9DJC0TDRDkwIDAQAB",
+  "permissions": ["tabCapture", "tabs", "debugger"],
+  "background": {"service_worker": "sw.js"}
+}
+"#;
+const SOUND_SW: &str = include_str!("browser_sound_sw.js");
+const SOUND_PAGE: &str = "<!doctype html><meta charset=\"utf-8\"><title>spandeck sound</title><script src=\"send.js\"></script>\n";
+const SOUND_SEND: &str = include_str!("browser_sound_send.js");
+
 /// How long a call to Chrome is given.
 const CALL: Duration = Duration::from_secs(15);
 /// The service ends this long after its last page was closed.
@@ -880,6 +909,10 @@ fn start_chrome(
             // test being run, and does not tell sites that it is one (some
             // refuse a sign-in to a browser that says so).
             "--disable-blink-features=AutomationControlled",
+            // spandeck's own extension, for a pane's sound: loaded over
+            // the pipe (which only this service holds), and let to capture
+            // a tab on the station's word, with nobody to click a button.
+            "--enable-unsafe-extension-debugging",
             "--password-store=basic",
             "--use-mock-keychain",
             "--window-size=1280,800",
@@ -888,6 +921,7 @@ fn start_chrome(
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped());
+    cmd.arg(format!("--allowlisted-extension-id={SOUND_ID}"));
     // The owner's choice alone (`browser_sandbox = false`, or the pane's
     // own question answered).
     if !sandbox {
@@ -1009,6 +1043,9 @@ struct Tab {
     /// How many of the pane's programs hold it (one, but for a moment two
     /// when one takes another's place).
     holds: u32,
+    /// The page that sends this pane's picture and sound to a deck, while
+    /// one listens: its target and its session.
+    sound: Option<(String, String)>,
 }
 
 impl Tab {
@@ -1021,6 +1058,7 @@ impl Tab {
             "note": self.note.as_ref().map(|(id, text)| json!({"id": id, "text": text})),
             "chooser": self.chooser.map(|(id, _, multiple)| json!({"id": id, "multiple": multiple})),
             "saved": self.saved.as_ref().map(|(id, name, path)| json!({"id": id, "name": name, "path": path})),
+            "sounding": self.sound.is_some(),
         })
     }
 }
@@ -1048,6 +1086,8 @@ struct Service {
     popups: Mutex<HashMap<String, String>>,
     last_gone: Mutex<Instant>,
     starting: tokio::sync::Mutex<()>,
+    /// This Chrome took the extension that sends a pane's sound.
+    sound: AtomicBool,
 }
 
 type Svc = Arc<Service>;
@@ -1180,6 +1220,8 @@ impl Service {
             .as_str()
             .unwrap_or_default()
             .replace("HeadlessChrome", "Chrome");
+        self.sound
+            .store(self.load_sound(&cdp).await, Ordering::Relaxed);
         let _ = cdp
             .call(None, "Target.setDiscoverTargets", json!({"discover": true}))
             .await;
@@ -1211,6 +1253,128 @@ impl Service {
         );
         *self.cdp.lock().unwrap() = Some(cdp.clone());
         Ok(cdp)
+    }
+
+    /// The extension that sends a pane's sound, written out and given to
+    /// this Chrome. A Chrome that does not take it shows pictures as before.
+    async fn load_sound(&self, cdp: &Cdp) -> bool {
+        let dir = self.dir.join("sound");
+        let wrote = std::fs::create_dir_all(&dir).is_ok()
+            && [
+                ("manifest.json", SOUND_MANIFEST),
+                ("sw.js", SOUND_SW),
+                ("send.html", SOUND_PAGE),
+                ("send.js", SOUND_SEND),
+            ]
+            .iter()
+            .all(|(name, text)| std::fs::write(dir.join(name), text).is_ok());
+        wrote
+            && cdp
+                .call(None, "Extensions.loadUnpacked", json!({"path": dir}))
+                .await
+                .is_ok_and(|v| v["id"] == SOUND_ID)
+    }
+
+    /// Nobody listens to `pane` any more: its sending page is closed.
+    fn quiet(&self, pane: &str) {
+        let was = self.with(pane, |t| t.sound.take()).flatten();
+        if let (Some((target, _)), Some(cdp)) = (was, self.chrome()) {
+            cdp.send(None, "Target.closeTarget", json!({"targetId": target}));
+        }
+    }
+
+    /// A deck asks for `pane` with its sound: `offer` is its half of the
+    /// connection, and what comes back is the station's.
+    async fn sound(self: &Svc, pane: &str, offer: &str) -> std::result::Result<String, String> {
+        let cdp = self.chrome().ok_or("The browser is not running.")?;
+        if !self.sound.load(Ordering::Relaxed) {
+            return Err("This station's browser cannot send sound: it did not take spandeck's own extension for it.".into());
+        }
+        self.quiet(pane);
+        let (target, width, height, scale) = self
+            .with(pane, |t| (t.target.clone(), t.width, t.height, t.scale))
+            .filter(|t| !t.0.is_empty())
+            .ok_or("The page is not open.")?;
+        // As many dots as the pane has, to about those of a 1080p picture:
+        // each is made thirty times a second.
+        let dots = f64::from(width.max(1)) * f64::from(height.max(1));
+        let k = scale.clamp(1.0, 2.0).min((2.2e6 / dots).sqrt()).max(0.25);
+        let even = |n: u32| ((f64::from(n) * k / 2.0).round() as u32 * 2).max(2);
+        let made = cdp
+            .call(
+                None,
+                "Target.createTarget",
+                json!({"url": format!("chrome-extension://{SOUND_ID}/send.html"), "newWindow": true, "background": true}),
+            )
+            .await?;
+        let sender = made["targetId"].as_str().unwrap_or_default().to_string();
+        let attached = cdp
+            .call(
+                None,
+                "Target.attachToTarget",
+                json!({"targetId": sender, "flatten": true}),
+            )
+            .await;
+        let session = match attached {
+            Ok(v) => v["sessionId"].as_str().unwrap_or_default().to_string(),
+            Err(e) => {
+                cdp.send(None, "Target.closeTarget", json!({"targetId": sender}));
+                return Err(e);
+            }
+        };
+        self.with(pane, |t| t.sound = Some((sender.clone(), session.clone())));
+        let run = |expr: String| {
+            let (cdp, session) = (cdp.clone(), session.clone());
+            async move {
+                let v = cdp
+                    .call(
+                        Some(&session),
+                        "Runtime.evaluate",
+                        json!({"expression": expr, "awaitPromise": true, "returnByValue": true}),
+                    )
+                    .await?;
+                match v.get("exceptionDetails") {
+                    Some(e) => Err(e["exception"]["description"]
+                        .as_str()
+                        .or(e["text"].as_str())
+                        .unwrap_or("it failed")
+                        .lines()
+                        .next()
+                        .unwrap_or_default()
+                        .to_string()),
+                    None => Ok(v["result"]["value"].clone()),
+                }
+            }
+        };
+        let got = async {
+            // Its page is there a moment after it is made.
+            for _ in 0..40 {
+                if run("typeof spandeckStart".into()).await? == "function" {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            run(format!(
+                "spandeckStart({}, {}, {}, {SOUND_HOLD_MS})",
+                json!(target),
+                even(width),
+                even(height)
+            ))
+            .await?;
+            let answer = run(format!("spandeckAnswer({})", json!(offer))).await?;
+            answer
+                .as_str()
+                .map(str::to_string)
+                .ok_or_else(|| "no answer".to_string())
+        }
+        .await;
+        match got {
+            Ok(answer) => Ok(reachable(&answer, &own_addresses())),
+            Err(e) => {
+                self.quiet(pane);
+                Err(format!("The page's sound could not be captured ({e})."))
+            }
+        }
     }
 
     /// A page for `pane`, at `url`. What goes wrong is said in the pane.
@@ -1565,6 +1729,14 @@ impl Service {
             ("Target.targetDestroyed", _) => {
                 let id = p["targetId"].as_str().unwrap_or_default();
                 self.popups.lock().unwrap().remove(id);
+                // A sending page ends by itself when its deck is gone.
+                for t in self.tabs.lock().unwrap().values_mut() {
+                    if t.sound.as_ref().is_some_and(|(target, _)| target == id) {
+                        t.sound = None;
+                        t.rev += 1;
+                    }
+                }
+                self.bump();
             }
             ("Browser.downloadWillBegin", _) => {
                 // Remembered with the pane whose page asked, when Chrome says.
@@ -1664,6 +1836,7 @@ impl Service {
                         t.target.clear();
                         t.frame = None;
                         t.unacked = None;
+                        t.sound = None;
                         t.error = Some("The browser on this station stopped. Press Try again to start it again.".into());
                     });
                 }
@@ -1699,6 +1872,7 @@ impl Service {
                         t.target.clear();
                         t.frame = None;
                         t.unacked = None;
+                        t.sound = None;
                     }
                     let svc = self.clone();
                     tokio::spawn(async move { svc.again().await });
@@ -1714,6 +1888,20 @@ impl Service {
         let live = (self.chrome(), self.session(pane));
         match act {
             "frame" => return self.frame(pane, req).await,
+            // The pane with its sound, to the deck that asks; and no more.
+            "sound" => {
+                return match self
+                    .sound(pane, req["offer"].as_str().unwrap_or_default())
+                    .await
+                {
+                    Ok(answer) => json!({"ok": true, "answer": answer}),
+                    Err(e) => json!({"ok": false, "error": e}),
+                };
+            }
+            "quiet" => {
+                self.quiet(pane);
+                return json!({"ok": true});
+            }
             // The owner's answer to "run it without its sandbox?": kept
             // for this station, until the file is removed.
             "unsandboxed" => {
@@ -1921,13 +2109,18 @@ impl Service {
                 return json!({"error": "The browser is starting.", "starting": true});
             };
             let mut out = t.state();
-            if t.seq != have {
-                if let Some(frame) = &t.frame {
-                    out["jpeg"] = json!(&**frame);
+            out["sound"] = json!(self.sound.load(Ordering::Relaxed));
+            // A deck that shows the pane's stream takes no pictures, and
+            // Chrome, not told they were taken, makes no more.
+            if req["still"] != true {
+                if t.seq != have {
+                    if let Some(frame) = &t.frame {
+                        out["jpeg"] = json!(&**frame);
+                    }
                 }
-            }
-            if let Some(n) = t.unacked.take() {
-                ack = Some((t.session.clone(), n));
+                if let Some(n) = t.unacked.take() {
+                    ack = Some((t.session.clone(), n));
+                }
             }
             out
         };
@@ -2069,6 +2262,49 @@ pub fn address(typed: &str) -> String {
 
 /// `spandeck browser-service`: the station's browser, for as long as a
 /// pane has a page of it.
+/// The addresses a deck may reach this station at: this machine itself (a
+/// deck in a browser here), and the one each way out leaves from, the
+/// Tailscale network's first. Nothing is sent to find them.
+fn own_addresses() -> Vec<String> {
+    let mut all = vec!["127.0.0.1".to_string()];
+    for to in ["100.100.100.100:9", "192.0.2.1:9"] {
+        let found = std::net::UdpSocket::bind("0.0.0.0:0")
+            .and_then(|s| s.connect(to).and_then(|()| s.local_addr()))
+            .map(|a| a.ip().to_string());
+        if let Ok(ip) = found {
+            if ip != "0.0.0.0" && !all.contains(&ip) {
+                all.push(ip);
+            }
+        }
+    }
+    all
+}
+
+/// The station's half of a connection, with addresses a deck can reach.
+/// Chrome names the place it listens with a made-up name that only this
+/// machine can look up; it listens on every address of the machine, so
+/// each of `addresses` is put where that name was.
+fn reachable(answer: &str, addresses: &[String]) -> String {
+    let mut out = String::with_capacity(answer.len() + 256);
+    for line in answer.split_inclusive('\n') {
+        let parts: Vec<&str> = line.split(' ').collect();
+        let hidden = line.starts_with("a=candidate:")
+            && parts.len() > 7
+            && parts[4].ends_with(".local")
+            && parts[7].trim_end() == "host";
+        if !hidden {
+            out.push_str(line);
+            continue;
+        }
+        for ip in addresses {
+            let mut with = parts.clone();
+            with[4] = ip;
+            out.push_str(&with.join(" "));
+        }
+    }
+    out
+}
+
 /// What a Chrome says of itself beside its name (its "client hints"), made
 /// to agree with the name it gives: its version, and the machine's kind.
 /// Left to itself a Chrome with no window gives "HeadlessChrome" here.
@@ -2177,6 +2413,7 @@ pub fn service_main() -> i32 {
             popups: Mutex::new(HashMap::new()),
             last_gone: Mutex::new(Instant::now()),
             starting: tokio::sync::Mutex::new(()),
+            sound: AtomicBool::new(false),
         });
         let s = svc.clone();
         tokio::spawn(async move {
@@ -2278,12 +2515,16 @@ async fn hold<R, W>(
                 t.holds -= 1;
                 None
             }
-            Some(_) => tabs.remove(pane).map(|t| t.target),
+            Some(_) => tabs.remove(pane).map(|t| (t.target, t.sound)),
             None => None,
         }
     };
-    if let (Some(target), Some(cdp)) = (closed.filter(|t| !t.is_empty()), svc.chrome()) {
-        cdp.send(None, "Target.closeTarget", json!({"targetId": target}));
+    if let (Some((target, sound)), Some(cdp)) = (closed, svc.chrome()) {
+        for target in [Some(target), sound.map(|s| s.0)].into_iter().flatten() {
+            if !target.is_empty() {
+                cdp.send(None, "Target.closeTarget", json!({"targetId": target}));
+            }
+        }
     }
     svc.bump();
 }
@@ -2386,6 +2627,19 @@ mod tests {
     /// The address box takes what a browser's takes: an address, a host,
     /// this machine's own ports, and words to search for. A dev server on
     /// the station is `http`, and is never sent to a search.
+    /// The stream reaches a deck on another machine only if the station
+    /// says where it is: Chrome says a name nobody else can look up (seen
+    /// between two machines, 17 Dec 2026).
+    #[test]
+    fn the_stations_half_of_a_stream_names_addresses_a_deck_can_reach() {
+        let answer = "v=0\r\na=candidate:1 1 udp 2113937151 0a1b2c3d-1111-2222-3333-444455556666.local 50000 typ host generation 0\r\na=candidate:2 1 udp 1 203.0.113.9 6 typ srflx raddr 0.0.0.0 rport 0\r\na=end-of-candidates\r\n";
+        let out = super::reachable(answer, &["127.0.0.1".into(), "100.64.0.7".into()]);
+        assert_eq!(
+            out,
+            "v=0\r\na=candidate:1 1 udp 2113937151 127.0.0.1 50000 typ host generation 0\r\na=candidate:1 1 udp 2113937151 100.64.0.7 50000 typ host generation 0\r\na=candidate:2 1 udp 1 203.0.113.9 6 typ srflx raddr 0.0.0.0 rport 0\r\na=end-of-candidates\r\n"
+        );
+    }
+
     #[test]
     fn what_is_typed_in_the_address_box_is_an_address_a_host_or_a_search() {
         for (typed, url) in [

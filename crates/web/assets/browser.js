@@ -15,6 +15,10 @@
 //   - Nothing is read from the owner's clipboard, and nothing is put on
 //     it, but when the owner pastes or copies.
 //   - The station is asked for a picture only while the pane is on screen.
+//   - Sound is the owner's to turn on, in each pane: the page's picture and
+//     sound then come as one stream, straight from the station's browser
+//     (DECISIONS.md, "Sound in a browser pane"). Where the two machines
+//     cannot reach each other directly, the pane stays as it was: pictures.
 
 import { h } from './ui.js';
 
@@ -53,13 +57,17 @@ export function browserFace(pane, env) {
   // keyboard that composes letters and dictation all arrive as text.
   const keys = h('textarea', { class: 'web-keys', 'aria-label': 'Type into the page', autocapitalize: 'off', autocomplete: 'off', autocorrect: 'off', spellcheck: false, rows: 1 });
   const kbd = coarse() ? h('button', { type: 'button', class: 'web-btn web-kbd', 'aria-label': 'Keyboard', title: 'Type into the page', onclick: () => keys.focus({ preventScroll: true }) }, '⌨') : null;
-  const bar = h('div', { class: 'web-bar' }, back, fwd, again, form, kbd);
+  const loud = h('button', { type: 'button', class: 'web-btn web-loud', hidden: true, 'aria-pressed': 'false', onclick: () => (v.pc ? hush() : listen()) }, '\u{1F507}');
+  const bar = h('div', { class: 'web-bar' }, back, fwd, again, form, loud, kbd);
 
   const img = h('img', { class: 'web-img', alt: '', draggable: false });
+  // The page as a stream, over the pictures, while its sound is on.
+  const video = h('video', { class: 'web-img web-video', hidden: true, playsinline: '', disablepictureinpicture: '' });
+  video.playsInline = true;
   const savedBar = h('div', { class: 'web-saved', role: 'status', hidden: true });
   const msg = h('div', { class: 'web-msg', hidden: true });
   const ask = h('div', { class: 'web-ask', hidden: true });
-  const screen = h('div', { class: 'web-screen' }, img, keys, msg, ask);
+  const screen = h('div', { class: 'web-screen' }, img, video, keys, msg, ask);
   v.el = h('div', { class: 'web' }, bar, savedBar, screen);
 
   const call = (method, params) => env.call(method, { pane: v.pane.id, ...params });
@@ -86,7 +94,7 @@ export function browserFace(pane, env) {
 
   // ---- where a point of this page is, in the page that is shown
   const at = (e) => {
-    const r = img.getBoundingClientRect(), s = v.state;
+    const r = screen.getBoundingClientRect(), s = v.state;
     if (!s || !r.width || !r.height) return null;
     // The picture is drawn whole, from the top left, as large as fits.
     const k = Math.min(r.width / s.width, r.height / s.height);
@@ -219,9 +227,79 @@ export function browserFace(pane, env) {
     const key = JSON.stringify(w);
     if (key === v.mine && v.state && v.state.width === w.width && v.state.height === w.height) return;
     v.mine = key;
-    call('browser.do', { do: 'size', ...w }).catch(() => {});
+    call('browser.do', { do: 'size', ...w }).then(() => { if (v.pc) relisten(); }).catch(() => {});
   };
   new ResizeObserver(() => { clearTimeout(sizeTimer); sizeTimer = setTimeout(fitToMe, 160); }).observe(screen);
+
+  // ---- the page's sound: one stream of its picture and its sound, from
+  // the station's browser to this one, asked for through the station.
+  const loudIs = (state) => {
+    const on = state !== 'off';
+    loud.textContent = state === 'on' ? '\u{1F50A}' : state === 'wait' ? '\u2026' : '\u{1F507}';
+    loud.title = state === 'on' ? 'Sound is on. Turn it off' : state === 'wait' ? 'Turning the sound on\u2026' : state === 'tap' ? 'Tap again for the sound' : 'Turn this page\'s sound on';
+    loud.setAttribute('aria-label', loud.title);
+    loud.setAttribute('aria-pressed', on ? 'true' : 'false');
+    loud.classList.toggle('on', on);
+  };
+  loudIs('off');
+  const hush = (why) => {
+    const pc = v.pc;
+    v.pc = null; v.live = false;
+    clearTimeout(v.soundTimer);
+    if (pc) { try { pc.close(); } catch (e) {} call('browser.do', { do: 'quiet' }).catch(() => {}); }
+    video.hidden = true; video.pause(); video.srcObject = null;
+    v.seq = 0;
+    loudIs('off');
+    if (why) env.toast(why, 'error');
+  };
+  const gathered = (pc) => new Promise((done) => {
+    if (pc.iceGatheringState === 'complete') return done();
+    pc.addEventListener('icegatheringstatechange', () => { if (pc.iceGatheringState === 'complete') done(); });
+    setTimeout(done, 2500);
+  });
+  const NO_WAY = 'The sound did not arrive: this device and the pane\'s station could not reach each other directly. The page is shown without it.';
+  const listen = async () => {
+    if (!window.RTCPeerConnection) return env.toast('This browser cannot play a pane\'s sound.', 'error');
+    hush();
+    let pc;
+    try { pc = new RTCPeerConnection(); } catch (e) { return env.toast(e.message, 'error'); }
+    v.pc = pc;
+    loudIs('wait');
+    const all = new MediaStream();
+    // Asked for by a press, which is what lets a phone play sound at all:
+    // the player is started now, while the press still counts.
+    video.srcObject = all; video.muted = false;
+    video.play().catch(() => {});
+    pc.addEventListener('track', (e) => {
+      if (v.pc !== pc) return;
+      all.addTrack(e.track);
+      video.play().catch(() => { video.muted = true; video.play().catch(() => {}); if (v.pc === pc && v.live) loudIs('tap'); });
+    });
+    pc.addEventListener('connectionstatechange', () => {
+      if (v.pc !== pc) return;
+      if (pc.connectionState === 'connected') { v.live = true; video.hidden = false; loudIs(video.muted ? 'tap' : 'on'); clearTimeout(v.soundTimer); }
+      else if (pc.connectionState === 'failed') hush(v.live ? 'The page\'s sound stopped: the connection to its station was lost.' : NO_WAY);
+    });
+    v.soundTimer = setTimeout(() => { if (v.pc === pc && !v.live) hush(NO_WAY); }, 12000);
+    try {
+      pc.addTransceiver('audio', { direction: 'recvonly' });
+      pc.addTransceiver('video', { direction: 'recvonly' });
+      await pc.setLocalDescription(await pc.createOffer());
+      await gathered(pc);
+      if (v.pc !== pc) return;
+      const r = await call('browser.do', { do: 'sound', offer: pc.localDescription.sdp });
+      if (v.pc !== pc) return;
+      if (!r || r.ok === false) return hush(r?.error || 'The station did not send the page\'s sound.');
+      await pc.setRemoteDescription({ type: 'answer', sdp: r.answer });
+    } catch (e) { if (v.pc === pc) hush(e.message); }
+  };
+  // The pane has another size: the stream is asked for anew, at that size.
+  let again2 = null;
+  const relisten = () => { clearTimeout(again2); again2 = setTimeout(() => { if (v.pc && !v.stopped) listen(); }, 400); };
+  // A phone that was let play only without sound: the next press is for it.
+  loud.addEventListener('click', (e) => {
+    if (v.pc && v.live && video.muted) { e.stopImmediatePropagation(); video.muted = false; video.play().catch(() => {}); loudIs('on'); }
+  }, true);
 
   // ---- what the station says the pane shows
   let said = '';
@@ -253,6 +331,9 @@ export function browserFace(pane, env) {
       return;
     }
     v.state = s; v.rev = s.rev;
+    loud.hidden = !s.sound || !window.RTCPeerConnection;
+    // The station ended the stream (its browser was started again, say).
+    if (v.live && s.sounding === false) hush('The page\'s sound stopped.');
     if (s.jpeg) { img.src = 'data:image/jpeg;base64,' + s.jpeg; v.seq = s.seq; img.hidden = false; }
     back.disabled = !s.can_back; fwd.disabled = !s.can_forward;
     again.textContent = s.loading ? '✕' : '↻';
@@ -338,7 +419,7 @@ export function browserFace(pane, env) {
     try {
       while (onScreen()) {
         let s;
-        try { s = await call('browser.frame', { after: first ? 0 : v.rev, have: first && !img.src ? 0 : v.seq, wait_ms: first ? 0 : 900 }); }
+        try { s = await call('browser.frame', { after: first ? 0 : v.rev, have: first && !img.src ? 0 : v.seq, wait_ms: first ? 0 : 900, ...(v.live ? { still: true } : {}) }); }
         catch (e) { words(e.message || 'The station did not answer.'); await sleep(1500); continue; }
         if (!onScreen()) break;
         apply(s);
@@ -350,6 +431,6 @@ export function browserFace(pane, env) {
   // Asked again when the pane is back on screen, or the page is.
   const wake = setInterval(() => { if (v.stopped) clearInterval(wake); else if (onScreen()) loop(); }, 500);
   v.update = (p) => { v.pane = p; };
-  v.stop = () => { document.removeEventListener('pointerdown', elsewhere, true); v.stopped = true; clearInterval(wake); };
+  v.stop = () => { document.removeEventListener('pointerdown', elsewhere, true); v.stopped = true; clearInterval(wake); if (v.pc) hush(); };
   return v;
 }

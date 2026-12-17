@@ -36,6 +36,64 @@ box.addEventListener('input', () => { document.title = 'typed: ' + box.value; })
 file.addEventListener('change', async () => { const f = file.files[0]; document.title = 'file: ' + f.name + ' ' + await f.text(); });
 </script>"#;
 
+/// A page that plays: a note, and a bar that moves, once its button is pressed.
+const TONE: &str = r#"<!doctype html><meta charset=utf-8><title>Tone</title>
+<body style="margin:0;background:#024">
+<button id=go style="position:absolute;left:20px;top:20px;width:200px;height:60px">Play</button>
+<canvas id=c width=600 height=300 style="position:absolute;left:20px;top:100px"></canvas>
+<script>
+go.onclick = () => {
+  const a = new AudioContext(), o = a.createOscillator(), g = a.createGain();
+  o.frequency.value = 440; g.gain.value = 0.3; o.connect(g).connect(a.destination); o.start();
+  const x = c.getContext('2d'); let n = 0;
+  (function draw() { x.fillStyle = '#024'; x.fillRect(0, 0, 600, 300); x.fillStyle = '#fd0'; x.fillRect((n++ * 5) % 600, 0, 40, 300); requestAnimationFrame(draw); })();
+  document.title = 'sounding';
+};
+</script>"#;
+
+/// A whole Chrome or Chromium, which takes an extension (the one the tests
+/// use otherwise is Chrome's "headless shell", which takes none).
+fn whole_chrome() -> Option<std::path::PathBuf> {
+    if let Some(p) = std::env::var_os("SPANDECK_CHROME_WHOLE") {
+        return Some(p.into());
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    let mut found = vec![];
+    for base in [
+        format!("{home}/.cache/ms-playwright"),
+        format!("{home}/Library/Caches/ms-playwright"),
+    ] {
+        for entry in std::fs::read_dir(&base).into_iter().flatten().flatten() {
+            if !entry.file_name().to_string_lossy().starts_with("chromium-") {
+                continue;
+            }
+            for sub in std::fs::read_dir(entry.path())
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                for name in ["chrome", "Chromium.app/Contents/MacOS/Chromium"] {
+                    let p = sub.path().join(name);
+                    if p.is_file() {
+                        found.push(p);
+                    }
+                }
+            }
+        }
+    }
+    found.sort();
+    found.pop().or_else(|| {
+        [
+            "/usr/bin/google-chrome",
+            "/usr/bin/chromium",
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        ]
+        .iter()
+        .map(std::path::PathBuf::from)
+        .find(|p| p.is_file())
+    })
+}
+
 /// A web site of three files, on this machine.
 fn site() -> u16 {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -49,6 +107,7 @@ fn site() -> u16 {
             let (kind, body) = match path {
                 "/two.html" => ("text/html", "<!doctype html><title>Page two</title>two"),
                 "/notes.txt" => ("text/plain", "these are the notes\n"),
+                "/tone.html" => ("text/html", TONE),
                 _ => ("text/html", PAGE),
             };
             let _ = write!(
@@ -319,6 +378,85 @@ fn a_browser_pane_shows_a_page_of_its_station_and_is_used_as_a_browser() {
     // Closed, its page is forgotten.
     s.call("pane.close", json!({"pane": w.pane}));
     assert!(!s.root.join("state/browser/pages").join(&w.pane).exists());
+}
+
+/// The owner, 17 Dec 2026, of a film playing in a pane: "thats working, but
+/// I cant hear the audio"; and of the design that was then tried between
+/// two machines, a laptop and a phone: "yes lets build it so I can test it".
+/// With its sound turned on, a pane is its page as one stream of picture
+/// and sound, from the station's browser to the deck's; turned off, it is
+/// pictures again and the station sends nothing.
+#[test]
+#[ignore = "merge tier: a station, a whole Chrome and a browser"]
+fn a_browser_pane_plays_its_page_with_its_sound() {
+    let Some(chrome) = whole_chrome() else {
+        eprintln!("no whole Chrome on this machine: nothing checked");
+        return;
+    };
+    let port = site();
+    let s = Station::start_with(
+        "web",
+        &format!(
+            "browser = {:?}\nbrowser_sandbox = false\n",
+            chrome.to_str().unwrap()
+        ),
+        &[],
+    );
+    let made = s.call(
+        "pane.spawn",
+        json!({"browser": true, "url": format!("http://127.0.0.1:{port}/tone.html")}),
+    );
+    let w = Web {
+        s: &s,
+        pane: made["id"].as_str().unwrap().to_string(),
+    };
+    w.title("Tone");
+    w.click(100, 50, 1);
+    let v = w.title("sounding");
+    assert_eq!(v["sound"], true, "the station's browser can send sound");
+    assert_eq!(v["sounding"], false, "and sends none that nobody asked for");
+
+    let page = Page::open(&s, 1200, 800);
+    page.goto(&format!("#/s/web/p/{}", w.pane));
+    page.wait(
+        "the page's picture, and a button for its sound",
+        "(() => { const i = document.querySelector('.pane.web-pane .web-img'), b = document.querySelector('.web-loud'); return !!i && i.naturalWidth > 100 && !!b && !b.hidden; })()",
+    );
+    // Pressed, as a person presses it.
+    let press = || {
+        page.protocol(
+            "Runtime.evaluate",
+            json!({"expression": "document.querySelector('.web-loud').click()", "userGesture": true}),
+        )
+    };
+    press();
+    page.wait(
+        "the page as a stream that plays",
+        "(v => !!v && !v.hidden && v.videoWidth > 100 && v.currentTime > 0.5 && !v.paused)(document.querySelector('.web-video'))",
+    );
+    assert_eq!(w.frame()["sounding"], true);
+    // What arrives has the page's note in it.
+    page.protocol(
+        "Runtime.evaluate",
+        json!({"userGesture": true, "expression": "(() => { const a = new AudioContext(), n = a.createAnalyser(), d = new Float32Array(2048); a.resume(); a.createMediaStreamSource(new MediaStream(document.querySelector('.web-video').srcObject.getAudioTracks())).connect(n); window.heard = () => { n.getFloatTimeDomainData(d); return Math.max(...d.map(Math.abs)); }; })()"}),
+    );
+    page.wait("the page's sound", "window.heard() > 0.05");
+    // The pane is used as before: a click on the picture reaches the page.
+    assert_eq!(
+        page.js("document.querySelector('.web-loud').getAttribute('aria-pressed')"),
+        "true"
+    );
+
+    // Turned off: pictures again, and the station sends nothing.
+    press();
+    page.wait(
+        "the pictures again",
+        "document.querySelector('.web-video').hidden && document.querySelector('.web-loud').getAttribute('aria-pressed') === 'false'",
+    );
+    wait_for("the station to stop sending", 10, || {
+        (w.frame()["sounding"] == false).then_some(())
+    });
+    s.call("pane.close", json!({"pane": w.pane}));
 }
 
 /// The owner's deck is one station's; the browser is another's. What the
