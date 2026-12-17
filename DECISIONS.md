@@ -3083,77 +3083,136 @@ agents print, budgets of tokens, money.
 - **At a limit the line takes no more work for review.** When the rounds the workflow allows
   have their answers, or as soon as a round has waited longer than its minutes, a message
   from the line's `from` to its `to` is refused (`denied`) and not stored: "the owner's
-  workflow for demo allows 3 review rounds between dev and codex, and they are done: the
-  station hands nothing more to codex for review until the owner changes the workflow. The
-  owner has been told; say where the work stands (send to `you`)." It is the refusal the
-  lines had, for one more reason. Nothing is stopped, paused or ended, and no task is
-  touched.
+  workflow for demo allows 3 review rounds between dev and codex for a job, and they are
+  done: the station hands nothing more to codex for review until the owner gives dev a new
+  job or allows more rounds. The owner has been told; say where the work stands (send to
+  `you`)." It is the refusal the lines had, for one more reason. Nothing is stopped, paused
+  or ended, and no task is touched.
 - **Still delivered at a limit:** the answer (a round that ran over gets its verdict, late,
   and the line stays stopped); all that the lines never refused (what the owner sends, a
   message to `you`, the result of a task, a helper and the pane that started it); and the
   project's other lines. The result of a task that goes from `from` to `to` is delivered and
   counted as a hand-over, so a count can pass its number.
-- **The owner is told once** for each line that comes to a limit, in a notice (`needs_you`,
+- **The owner is told once each time a line comes to a limit**, in a notice (`needs_you`,
   as the review loop's "stopped and needs you"): when the last round is answered, or when a
-  round runs over. That is looked for every three seconds, so no message need pass.
+  round runs over. That is looked for every three seconds, so no message need pass. The
+  notice says the two ways on (a new job, more rounds). The deck's notices carry no action,
+  so the notice has no button: the strip has it (below).
 - **The agents are told how it is counted**, in the note a set workflow sends: "At most 3
-  review rounds, counted by the station: a round is work handed for review and the answer to
-  it. After that the station hands on no more for review until the owner changes the
-  workflow." They are not told at the moment a line stops: the one that hands on more is
-  told by the refusal.
-- **Who changes it: the owner, by `workflow.set`, and nobody else.** The numbers are the
-  record's. The count is of the record as the owner set it: a `workflow.set` that changes
-  the record begins every count of the project again, and each agent is told what holds
-  "from now on", as before. One that changes nothing changes no count (the rule above: a set
-  that changes nothing tells nobody). There is no call, for anyone, that begins a count
-  again, raises a number for one line or lets one more round through. No agent and no
-  station has a `workflow.` call (the test of the lists).
+  review rounds for a job, counted by the station: a round is work handed for review and the
+  answer to it. After that the station hands on no more for review until the owner gives a
+  new job or allows more rounds." They are not told at the moment a line stops: the one that
+  hands on more is told by the refusal. Neither says that a task from another agent starts
+  a count again: an agent at its limit is not told a way round it.
+- **A count is a job's** (the owner, 17 Dec 2026, asked "should the round count restart
+  with each new job given to the builder, with an owner-only 'allow N more rounds' on the
+  notice?": "complete the fixes with the recommendations"). Before, the station knew no
+  piece of work: a count was a line's since the workflow was saved, and a second job went on
+  from the first one's count. Now a review line's count starts again with each new job
+  given to its `from`, the agent whose work is reviewed. A new job is:
+  - **a message the owner writes to that agent** (`msg.send` or `msg.reply` called as the
+    owner, from the deck or the command line, at this station or forwarded from another
+    one's deck), of any kind;
+  - **a message of the kind `task` to that agent from another agent**, where that agent is
+    a pane of the same project, is no helper, and is none of the agent's reviewers (a lead
+    handing out work).
+
+  Starting again clears a stop (rounds done, or a round that ran over), puts the round back
+  to none, and lets go of a round under way (its answer, when it comes, ends no round of the
+  new job), of the last verdict and of what the owner allowed on top. The ship's log has a
+  line, `workflow.again`, with who gave the job. It starts again only where something was
+  counted.
+- **What does not start a count again**, so that neither agent on a review line can lift or
+  reset its own limit:
+  - anything the reviewer sends the reviewed agent, a note or a task;
+  - a task from any reviewer of that agent. (The owner's rule names the two ends of the
+    line. It is built one step narrower: where an agent is reviewed by two, one of them
+    cannot start the count of the other's line again either.)
+  - a task from a helper (`delegate`): a helper is started by an agent, and the reviewed
+    agent could start one for this;
+  - a note from another agent, and the result of a task;
+  - what the station writes in the owner's name with the owner's authority (the note of a
+    role given, of a workflow set, a review loop's findings): it is not the owner's hand;
+  - what the owner writes to the reviewer, or to any other agent;
+  - a message that arrives from another station by the relay (an agent of a linked project
+    there, or the owner's reply written at that station's own pane): only what is called
+    as the owner at this station is the owner's job here.
+- **The owner allows a line more rounds** (the same decision): `workflow.allow {project,
+  from, to, rounds}`, 1 to 20 at a time, one where no number is given. Exactly that many
+  further rounds may begin in the count the line is in, on top of what is left of the
+  workflow's own number; where more were begun than allowed (a task's result is counted and
+  never refused), on top of those. A stop is cleared; a round under way that ran over its
+  minutes has them again from that moment (one that was answered late is only let go). The
+  workflow's record and the project's file are not touched; it is gone with the count, at
+  the next job. In the ship's log: `workflow.allowed`.
+- **Who may:** `workflow.allow` is on the owner's list alone: no agent, no station acting
+  for itself and no read-only caller (rule 7; the test of the lists). It is done once by
+  its request's id, so a second try does not add twice. `workflow.set` is as it was: a
+  changed record begins every count of the project again and tells the agents; one that
+  changes nothing changes no count.
 - **Kept in the station's database** (`workflow.live:<project>` in its key/value table: no
   migration), by the line's two names, so a station that is restarted or upgraded hands out
-  no new rounds.
+  no new rounds and forgets none the owner allowed.
 - **Not guarded, as the lines are not:** the record is a file of the repository, and an
   agent that edits `.spandeck/project.toml` changes a number as it could add a line. The
-  count is not in that file, and only the owner's call begins it again.
+  count is not in that file.
+- **A consequence the owner should know of:** an agent that is no reviewer and has a line
+  to the reviewed agent starts its count again by sending it a task. That is the rule (a
+  lead handing out work), and it means the reviewed agent can ask such an agent for one
+  where a line lets it write to it. The ship's log says each time who gave the job.
 - **In the ship's log:** `workflow.round` (`{from, to, round, what}`: `began` or
-  `answered`), `workflow.limit` (`{from, to, limit, round}`: `rounds` or `minutes`), and
-  `workflow.refused` with `limit` where a limit refused. Never what was said.
-- **Open, and the owner's to decide.** Each is built the smaller way, and none was guessed
-  further:
-  1. *Letting work go on without changing the record.* There is no "one more round" and no
-     "begin again": the owner saves a change (and raising 3 rounds to 5 gives five new ones,
-     not two more). Whether there should be such a button or call, and whose.
-  2. *After a round that ran over and was then answered*, the line stays stopped until the
-     owner saves a change, as the review loop stops for good at its minutes. Whether it
-     should go on instead.
-  3. *What else happens at a limit.* Nothing: no note to the agents at that moment, no turn
+  `answered`), `workflow.limit` (`{from, to, limit, round}`: `rounds` or `minutes`),
+  `workflow.again` (`{from, to, by, what}`: who gave the job, and `message` or `task`),
+  `workflow.allowed` (`{from, to, rounds, more}`), and `workflow.refused` with `limit` where
+  a limit refused. Never what was said.
+- **Kept as they are** (the owner was told of each and asked for no change):
+  1. *What else happens at a limit.* Nothing: no note to the agents at that moment, no turn
      stopped, no task failed or held.
-  4. *A reviewer's question ends a round.* Counting by a message's kind would be one way to
+  2. *A reviewer's question ends a round.* Counting by a message's kind would be one way to
      change that.
-  5. *What is timed*: the wait for an answer. Not the builder's time, not the whole piece
-     of work.
-  6. *A piece of work.* The station knows none: a count is a line's, since the workflow was
-     saved, and a second piece of work on the same line goes on from the first one's count.
+  3. *What is timed*: the wait for an answer. Not the builder's time, not the whole job.
+- **Not seen as a new job, and open:** what the owner types into the agent's own pane (its
+  terminal, or Chat). It is the most usual way to give an agent work, and it is not a
+  message: the station sees a prompt arrive in a pane, and its own nudges ("you have mail")
+  arrive the same way, so it is not taken for the owner's. Until that is decided, the owner
+  who gives the next job by typing it allows more rounds on the strip, or sends the job as
+  a message.
 
 Guarantee: where a project's workflow is held to, has a review line and names a number of
 review rounds or of minutes, no agent's message hands more work on for review along that
-line on this station once that many rounds have their answers, or once a round has waited
-longer than those minutes, except as the result of a task it was given, until the owner
-changes the workflow; and no agent can change a number or begin a count again by any call.
+line on this station once that many rounds of the job have their answers (the workflow's
+number and what the owner allowed on top), or once a round has waited longer than those
+minutes, except as the result of a task it was given, until the agent whose work is
+reviewed is given a new job, the owner allows more rounds or the owner changes the
+workflow; no agent can change a number or allow rounds by any call; and nothing that
+either end of a review line sends the other starts its count again.
 
 Tests: `core/src/workflow.rs` (the count: what begins and ends a round, when a line is at a
-limit, the words of the refusal and the notice); `workflow.rs` in `crates/cli/tests`: the
-rounds on a station with stand-in agents (counted, the last answered, the next refused and
-not stored, the owner told once, what is still delivered, an agent's `workflow.set` denied,
-the same record changing nothing, a changed one beginning again); and, merge tier, the
-minutes (a station ended and started again with its clock two minutes on: the count is the
-one it had, the round is over, the owner is told once, the answer is delivered late and the
-line stays stopped). Each rule was taken out once and its test failed: the refusal; the
-minutes; the count begun again by a change; the count kept in memory only.
+limit, a new job, an allowance, the words of the refusal and the notice); `rpc.rs` (the
+lists: `workflow.allow` is the owner's alone, done once, not a read); `workflow.rs` in
+`crates/cli/tests`: the rounds on a station with stand-in agents (counted, the last
+answered, the next refused and not stored, the owner told once, what is still delivered,
+an agent's `workflow.set` denied, the same record changing nothing, a changed one beginning
+again); a new job (the owner's message and a lead's task start the count again; the
+reviewer's note and task, the other reviewer's task, a lead's note, a note the station
+wrote in the owner's name, a helper's task and the owner's message to the reviewer do not);
+the allowance (an agent's call denied, exactly the rounds allowed and then refused again,
+the file and the record unchanged); and, merge tier, the minutes and a restart (a station
+ended and started again with its clock two minutes on: the count is the one it had, the
+round is over, the owner is told once, the answer is delivered late and the line stays
+stopped; and an allowance is kept through a second restart). Each rule was taken out once
+and its test failed: the refusal; the minutes; the count begun again by a change; the count
+kept in memory only; the owner's message as a new job; a lead's task as one; a reviewer's
+task not being one; the station's own note not being one; a helper's task not being one; a
+note not being one; the allowance being exactly what was allowed; an agent being denied
+`workflow.allow`; the allowance kept in memory only.
 
 Not verified: with real agents (what Claude Code or Codex does when a hand-over is refused
-at a limit, and whether they keep to rounds they are told are counted); a real minute
-waited out (the clock is moved); a second machine; Windows (the test that restarts a
-station is Unix's).
+at a limit, whether they keep to rounds they are told are counted, and whether a lead
+gives work as a `task`); a read-only caller's `workflow.allow` end to end (the list is
+tested; no test here signs in as one); the owner's message forwarded from another
+station's deck; a real minute waited out (the clock is moved); a second machine; Windows
+(the test that restarts a station is Unix's).
 
 ### A project's workflow: shown as it is used (17 Dec 2026, from the review of 0.4.39)
 
@@ -3173,15 +3232,23 @@ they are used".
   that the agent is working; the pane's own state says that.
 - **A strip of words**, over the diagram and over Watch under the Workflow button: who has
   the work and from whom, how long ago; each review line's round ("Round 2 of 3"), who is to
-  answer and for how many of its minutes; a line at its limit, and that a saved change
-  begins it again; the last verdict. The Workflow button says in its few words who has the
+  answer and for how many of its minutes; a line at its limit, and the two ways on (a new
+  job for the agent, or more rounds); the last verdict. The Workflow button says in its few words who has the
   work, or that a line is stopped.
 - **On the drawing**: the line last used is green, and pulses for ten seconds after it is
   used (not where the device asks for less motion: it is drawn thicker instead); the box
   that has the work is marked; a line at its limit is red and dashed. In the list under the
   picture, which is all of it on a phone, the line's row says its round, "waits for its
-  answer", "stopped at its limit" and "last used".
-- **Read only.** Nothing in the strip is pressed or typed in, and it changes nothing.
+  answer", "stopped at its limit" and "last used". A round is said of what the line may use
+  ("Round 4 of 5" where the workflow says 3 and the owner allowed 2 more, with "2 more
+  allowed by you"); a count that began with a new job says so and whose ("counted since a
+  new job from you", or "No round yet" with when it started again).
+- **Read only, but for one thing** (the owner's decision, 17 Dec 2026: an owner-only
+  "allow N more rounds", offered where the stop is shown). Where a review line is stopped
+  at its limit, its row has **Allow 1 more round** and **More…**, a menu of 2, 3, 5, 10 and
+  20 (`workflow.allow` takes any number from 1 to 20; the menu is the deck's choice of
+  them). Nothing else in the strip is pressed or typed in. A deck shows the two only for a
+  station that says it has the call (`workflow_allow` in its capabilities).
 - **An agent's words are text** (rule 6): a name and a verdict are put in as text. The test
   sends a verdict that is an image tag with a script.
 - **Kept up to date by itself**: the station's event `workflow.passed` (to the owner's
@@ -3197,8 +3264,13 @@ they are used".
 Tests: `workflow.rs` in `crates/cli/tests`, merge tier, in a real browser: the strip over
 Watch and over the diagram as stand-in agents write to each other, the lit line, the marked
 box, the rows, a line at its limit, a verdict of HTML shown as its letters, typing into the
-diagram while it is brought up to date, the dialog's sentence, a phone's width; with
-pictures. Not verified: a real phone; a project on another station; real agents.
+diagram while it is brought up to date, the dialog's sentence, a phone's width; the two
+buttons on a stopped line and nowhere else, the menu of numbers, two more rounds allowed
+from the diagram and one from Watch at a phone's width (each used by the agents, and the
+line stopped again after them), a new job said on the strip, and the strip under Agents
+where a short Watch is two tabs; with pictures. Not
+verified: a real phone; a project on another station (a station without `workflow_allow`
+is shown no buttons: not tried); real agents.
 
 ## A pane's Chat header in a narrow pane (17 Dec 2026, the owner's report from a folding phone)
 
@@ -3406,7 +3478,8 @@ a keyboard stood in for by a shorter view; no device was measured).
   phone). (Files, Watch and the pane typed in are the section before this; a scrubbed
   diagnostic export is the next. A workflow shown as it is used, and its rounds and
   minutes kept by the station rather than told to agents, are built too, the same day:
-  the two sections of "A project's workflow" on them, and what they leave open.)
+  the two sections of "A project's workflow" on them. How a count starts again and how a
+  limit is lifted were the owner's to say, and are said there.)
 - Held for the owner: the one-line header and composer at rest; the terminal's command
   box; and the rows marked `needs owner` or `declined` in `ENHANCEMENTS.md`.
 

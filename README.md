@@ -286,17 +286,23 @@ round is work handed for review and the answer to it; the station does not read 
 written, so a reviewer's question ends a round like any answer. Once the rounds you set
 have their answers, or a round has waited longer than its minutes, the station hands
 nothing more on for review along that line (the answer to work already handed over is
-still delivered), and you get a notice. The count is the station's, kept through a
-restart, and begins again only when you save a change to the workflow: no agent can raise
-a number or begin again. There is no "one more round" button yet: change a number and
-save. The writer and the check command are kept and told to the agents, and not held to;
-the check is never run.
+still delivered), and you get a notice. The rounds are a job's: the count starts again
+when you write to the agent whose work is reviewed, when an agent that is not one of its
+reviewers gives it a task (a lead handing out work), and when you save a change to the
+workflow. Where a line is stopped you can also **allow it more rounds** (Allow 1 more
+round, or More…, where the workflow is shown), without changing the workflow. Neither
+agent on a review line can start its count again or allow itself more, and the count is
+the station's, kept through a restart. A job you give by typing into the agent's own pane
+is not seen as a new one: allow more rounds, or send the job as a message. The writer and
+the check command are kept and told to the agents, and not held to; the check is never
+run.
 
 While agents work, a **strip over the diagram and over Watch** says what the station has
 seen: who was last handed work and by whom, the round ("Round 2 of 3"), who is to answer
 and for how many of its minutes, the last verdict, and a line that is stopped at its
 limit. On the diagram the line last used is lit, the agent that has the work is marked,
-and a stopped line is red. It is read only, and it follows the agents by itself.
+and a stopped line is red. It is read only but for the two buttons on a stopped line, and
+it follows the agents by itself.
 [docs/workflow-api.md](docs/workflow-api.md).
 
 **Who is doing what.** A pane whose agent has others working under it shows an
@@ -844,7 +850,7 @@ is working. To keep it awake whenever spandeckd runs, add `stay_awake = true` to
 | Agents | Claude Code, Codex, OpenCode and Antigravity, each through its own adapter. States, session capture, remote approval of permission prompts where the program can be held (Claude Code and Codex), stuck detection, pause / stop / kill. Install and update them from the deck. An agent starts with the variables your shell files set, read when it starts. |
 | Projects | `.spandeck/project.toml` in the repo. Opening a project restores its panes. |
 | Fleet | Add a machine from the deck (SSH in, install, start, ask to join), over Tailscale or over plain SSH with a password. Rename, update, restart, remove and uninstall stations from the deck. Discovery over Tailscale, one deck for every station, attach through the station you opened, stop-all with three honest states (requested, confirmed, unreachable). |
-| Working together | Messages as records (`send`, `inbox`, `reply`, `ack`) through an MCP server; delegation with task records; worktree per writing helper; checkpoint and diff; sign-off bound to a commit; the review loop; a project's workflow (who hands work to whom, held to by the station; review rounds and minutes counted along a review line; shown as it is used); shared project memory; session archive with `recall`. |
+| Working together | Messages as records (`send`, `inbox`, `reply`, `ack`) through an MCP server; delegation with task records; worktree per writing helper; checkpoint and diff; sign-off bound to a commit; the review loop; a project's workflow (who hands work to whom, held to by the station; review rounds and minutes counted for each job along a review line, with more rounds when you allow them; shown as it is used); shared project memory; session archive with `recall`. |
 | Standing orders | Rules and guidance at five layers. Rules are enforced by hooks and shown as enforced only where the agent can really be blocked. |
 | API keys | Optional [AgentVault](https://github.com/michaelbaker-dev/agentvault) integration: agents use keys through the vault and never see them. See `docs/vault.md`. |
 | Usage | Model, tokens and context per pane; totals per station, project and model for today and all time; cost estimated from a public price list fetched daily. |
@@ -917,13 +923,15 @@ is working. To keep it awake whenever spandeckd runs, add `stay_awake = true` to
   or Codex, refused a message, does the sensible thing next), dragging by finger on a
   phone or tablet, a project with more than a handful of agents, or a project on another
   station than the one the deck is opened at. **Its rounds and minutes, and the strip**
-  (since 0.4.39, not released): the count, the refusal at a limit and the notice were run
-  with stand-in agents on one station; the minutes by ending the station and starting it
-  with its clock moved two minutes on, not by waiting a minute out; the strip and the lit
-  line in a real browser on one machine, at a computer's width and a phone's. Not seen:
-  real agents (whether they keep to rounds they are told are counted, and what they do
-  when a hand-over is refused at a limit), a real phone, a project on another station (the
-  strip is then up to five seconds behind), Windows.
+  (since 0.4.39, not released): the count, the refusal at a limit, the notice, a new job
+  starting the count again and the rounds you allow were run with stand-in agents on one
+  station; the minutes by ending the station and starting it with its clock moved two
+  minutes on, not by waiting a minute out; the strip, its two buttons and the lit line in
+  a real browser on one machine, at a computer's width and a phone's. Not seen: real
+  agents (whether they keep to rounds they are told are counted, what they do when a
+  hand-over is refused at a limit, and whether a lead gives work as a task), a real phone,
+  a project on another station (the strip is then up to five seconds behind, and your
+  message from that station's deck was not tried as a new job), Windows.
 - **A role given to a running pane**: run in the automated tests (the station's call, and the
   chip pressed in a real browser, with a stand-in agent). Not seen with a real Claude Code or
   Codex: whether an agent in a long conversation keeps to a role it is given part-way.

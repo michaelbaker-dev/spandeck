@@ -1704,6 +1704,9 @@ img.web-img:not([src]) { display: none; }
 .workflow-strip-slot:empty { display: none; }
 .wf-strip-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; }
 .wf-strip-row.stopped { color: var(--text); } .wf-stopped { color: var(--red); font-weight: 600; }
+/* "Allow more rounds" on a line that is stopped: the one thing in the strip that is pressed. */
+.wf-allow { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; } .wf-allow .mini { padding: 2px 9px; }
+@media (max-width: 760px), (pointer: coarse) { .wf-allow { flex: 1 1 100%; } .wf-allow .mini { min-height: 44px; padding: 4px 14px; } }
 .wf-dot { align-self: center; width: 8px; height: 8px; border-radius: 50%; background: var(--green); flex: none; }
 .wf-verdict-text { flex: 1 1 12em; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wf-line.lit { stroke: var(--green); stroke-width: 3; } .wf-head.lit { fill: var(--green); }

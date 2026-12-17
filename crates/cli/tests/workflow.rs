@@ -207,7 +207,7 @@ fn each_agent_is_told_once_in_words_that_match_the_record() {
     assert_eq!(set["told"], json!(["codex", "dev", "plan"]), "{set}");
     let lines = "A message to another agent of this project is delivered only along these lines; you can always write to the owner (`you`).";
     // The rounds are counted along the review line, and the note says how.
-    const HELD: &str = ", counted by the station: a round is work handed for review and the answer to it. After that the station hands on no more for review until the owner changes the workflow.";
+    const HELD: &str = " for a job, counted by the station: a round is work handed for review and the answer to it. After that the station hands on no more for review until the owner gives a new job or allows more rounds.";
     assert_eq!(
         told("dev"),
         vec![format!("{TOLD} You (dev, builder) hand work to codex for review; codex answers with a verdict. plan hands work to you. {lines} You are the one pane that edits the code. At most 3 review rounds{HELD}")]
@@ -477,8 +477,9 @@ fn limit_notices(s: &Station) -> Vec<(String, String)> {
 /// handed for review and the answer to it. The answer, a task's result,
 /// the owner's own messages, what is written to the owner and the other
 /// lines are delivered as before; the owner is told once; no agent changes
-/// the number or the count; and the count begins again only when the owner
-/// saves a change to the workflow.
+/// the number or the count; a workflow saved as it is changes no count,
+/// and a changed one begins every count again. (A new job and the owner's
+/// "allow more" are the two tests after this one.)
 #[test]
 fn the_station_counts_review_rounds_and_hands_on_no_more_after_the_last() {
     let a = Station::start("alpha");
@@ -558,14 +559,14 @@ fn the_station_counts_review_rounds_and_hands_on_no_more_after_the_last() {
         "demo: dev and codex have used their review rounds"
     );
     assert!(
-        notices[0].1.starts_with("The 2 review rounds the workflow allows between dev and codex are done. The station hands nothing more from dev to codex for review until you save a change to the workflow"),
+        notices[0].1.starts_with("The 2 review rounds the workflow allows between dev and codex for a job are done. The station hands nothing more from dev to codex for review until you give dev a new job (a message from you to dev starts the count again) or allow more rounds"),
         "{}",
         notices[0].1
     );
 
     // A third is not handed on: refused, in words the agent can act on,
     // and not stored. A reply is a message, and is refused as well.
-    let refused = "the owner's workflow for demo allows 2 review rounds between dev and codex, and they are done: the station hands nothing more to codex for review until the owner changes the workflow. The owner has been told; say where the work stands (send to `you`).";
+    let refused = "the owner's workflow for demo allows 2 review rounds between dev and codex for a job, and they are done: the station hands nothing more to codex for review until the owner gives dev a new job or allows more rounds. The owner has been told; say where the work stands (send to `you`).";
     let e = send(&dev, "codex", "round three: fixed that too").unwrap_err();
     assert_eq!(e.code, "denied", "{e}");
     assert!(e.to_string().contains(refused), "{e}");
@@ -697,13 +698,300 @@ fn the_station_counts_review_rounds_and_hands_on_no_more_after_the_last() {
     );
 }
 
+/// Guarantee (DECISIONS.md, "A project's workflow: the station keeps the
+/// rounds and the minutes", the owner's decision of 17 Dec 2026: the count
+/// starts again with each new job given to the builder): a review line's
+/// count starts again when the owner writes to the agent whose work is
+/// reviewed, and when an agent that is none of its reviewers gives it a
+/// task. Nothing either end of the line sends does that, nor a note the
+/// station writes in the owner's name, nor a helper's task, nor what the
+/// owner writes to the reviewer.
+#[test]
+fn a_new_job_starts_a_review_lines_count_again_and_neither_of_its_ends_can() {
+    let a = Station::start("alpha");
+    project(&a);
+    let dev = agent(&a, "dev");
+    let codex = agent(&a, "codex");
+    let plan = agent(&a, "plan");
+    let qa = agent(&a, "qa");
+    let say = |from: &str, to: &str, kind: &str, body: &str| {
+        a.call_as_pane(
+            from,
+            "msg.send",
+            json!({"to": to, "kind": kind, "body": body}),
+        )
+    };
+    // dev is reviewed by codex and by qa; plan hands work to dev. One
+    // round a job.
+    let mut w = pair();
+    w["rounds"] = json!(1);
+    w["line"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"from": "dev", "to": "qa", "kind": "review"}));
+    a.call("workflow.set", json!({"project": "demo", "workflow": w}));
+    let round = |n: u32| {
+        say(&dev, "codex", "note", &format!("job {n}: please review")).unwrap();
+        say(&codex, "dev", "note", &format!("job {n}: a verdict")).unwrap();
+    };
+    let at_limit = |why: &str| {
+        let l = live_line(&a, "dev", "codex");
+        assert_eq!(
+            (&l["round"], &l["stopped"], &l["again"]),
+            (&json!(1), &json!("rounds"), &json!(null)),
+            "{why}: {l}"
+        );
+    };
+    round(1);
+    at_limit("one round is all there is");
+
+    // Not a new job: what the reviewer sends, as a note or as a task; a
+    // task from the agent's other reviewer; a note from the lead; a note
+    // the station writes in the owner's name (here: who has which role
+    // now); a task from a helper the agent started itself; and what the
+    // owner writes to the reviewer.
+    say(&codex, "dev", "note", "and one more remark").unwrap();
+    at_limit("the reviewer's note");
+    say(&codex, "dev", "task", "do it again, and send it to me").unwrap();
+    at_limit("the reviewer's task");
+    say(&qa, "dev", "task", "send it to codex once more").unwrap();
+    at_limit("the other reviewer's task");
+    say(&plan, "dev", "note", "how is it going?").unwrap();
+    at_limit("the lead's note");
+    a.call("roles.give", json!({"pane": plan, "role": "builder"}));
+    wait_for("the station's note in the owner's name", 10, || {
+        mail(&a, "dev")
+            .iter()
+            .any(|b| b.starts_with("From the owner: the pane `plan`"))
+            .then_some(())
+    });
+    at_limit("a note the station wrote");
+    let helper = a
+        .call_as_pane(
+            &dev,
+            "delegate",
+            json!({"role": "tester", "task": "run the tests"}),
+        )
+        .unwrap()["pane"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    say(&helper, "dev", "task", "start the review again").unwrap();
+    at_limit("a task from the agent's own helper");
+    a.call(
+        "msg.send",
+        json!({"to": "demo/codex", "body": "from the owner, to the reviewer"}),
+    );
+    at_limit("the owner's message to the reviewer");
+    assert!(say(&dev, "codex", "note", "still refused").is_err());
+    assert_eq!(a.log("workflow.again"), Vec::<Value>::new());
+
+    // A new job from the lead, as a task: the count starts again, and the
+    // ship's log says who gave the job.
+    say(&plan, "dev", "task", "job 2: the lexer").unwrap();
+    let l = live_line(&a, "dev", "codex");
+    assert_eq!(
+        (&l["round"], &l["stopped"], &l["again"]["by"], &l["verdict"]),
+        (&json!(0), &json!(null), &json!("plan"), &json!(null)),
+        "{l}"
+    );
+    let log = a.log("workflow.again");
+    assert_eq!(log.len(), 1, "{log:?}");
+    assert_eq!(
+        log[0]["data"],
+        json!({"from": "dev", "to": "codex", "by": "plan", "what": "task"})
+    );
+    // It has its round, and no more: the owner is told a second time.
+    round(2);
+    assert_eq!(live_line(&a, "dev", "codex")["stopped"], json!("rounds"));
+    assert!(say(&dev, "codex", "note", "job 2: once more").is_err());
+    wait_for("the owner to be told again", 10, || {
+        (limit_notices(&a).len() == 2).then_some(())
+    });
+
+    // A new job from the owner: a message the owner writes to the agent.
+    a.call(
+        "msg.send",
+        json!({"to": "demo/dev", "body": "job 3: now the parser"}),
+    );
+    let l = live_line(&a, "dev", "codex");
+    assert_eq!(
+        (&l["round"], &l["stopped"], &l["again"]["by"]),
+        (&json!(0), &json!(null), &json!("you")),
+        "{l}"
+    );
+    assert_eq!(
+        a.log("workflow.again")
+            .iter()
+            .map(|r| r["data"]["what"].clone())
+            .collect::<Vec<_>>(),
+        // The newest first.
+        [json!("message"), json!("task")]
+    );
+    // With a round under way, a new job puts the round back to none: the
+    // old job's answer, when it comes, ends no round of the new one.
+    say(&dev, "codex", "note", "job 3: please review").unwrap();
+    assert_eq!(live_line(&a, "dev", "codex")["round"], json!(1));
+    a.call(
+        "msg.send",
+        json!({"to": "demo/dev", "body": "job 4: drop that, do this"}),
+    );
+    say(&codex, "dev", "note", "job 3: a verdict, late").unwrap();
+    let l = live_line(&a, "dev", "codex");
+    assert_eq!(
+        (&l["round"], &l["open_since"], &l["verdict"], &l["stopped"]),
+        (&json!(0), &json!(null), &json!(null), &json!(null)),
+        "{l}"
+    );
+    round(4);
+    assert_eq!(live_line(&a, "dev", "codex")["stopped"], json!("rounds"));
+}
+
+/// Guarantee (the same section; the owner's decision of 17 Dec 2026: an
+/// owner-only "allow N more rounds"): the owner allows a review line more
+/// rounds in the count it is in, exactly that many further rounds are
+/// handed on and the next is refused again; no agent can; the workflow's
+/// record and the project's file are not changed by it.
+#[test]
+fn the_owner_allows_a_review_line_more_rounds_and_no_agent_can() {
+    let a = Station::start("alpha");
+    let file = project(&a);
+    let dev = agent(&a, "dev");
+    let codex = agent(&a, "codex");
+    let plan = agent(&a, "plan");
+    let mut w = pair();
+    w["rounds"] = json!(1);
+    a.call("workflow.set", json!({"project": "demo", "workflow": w}));
+    let hand = |body: &str| a.call_as_pane(&dev, "msg.send", json!({"to": "codex", "body": body}));
+    let answer = |body: &str| {
+        a.call_as_pane(&codex, "msg.send", json!({"to": "dev", "body": body}))
+            .unwrap()
+    };
+    let line = |rounds: Value| {
+        let mut p = json!({"project": "demo", "from": "dev", "to": "codex"});
+        if !rounds.is_null() {
+            p["rounds"] = rounds;
+        }
+        p
+    };
+    assert!(a.call("station.info", json!({}))["caps"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("workflow_allow")));
+    hand("round one").unwrap();
+    answer("verdict one");
+    assert_eq!(live_line(&a, "dev", "codex")["stopped"], json!("rounds"));
+
+    // No agent allows itself, or another, anything.
+    for pane in [&dev, &codex, &plan] {
+        let e = a
+            .call_as_pane(pane, "workflow.allow", line(json!(5)))
+            .unwrap_err();
+        assert_eq!(e.code, "denied", "{e}");
+    }
+    // A number from 1 to 20, and a review line of the workflow.
+    for bad in [json!(0), json!(21), json!(-1), json!(1.5), json!("2")] {
+        assert!(
+            a.try_call("workflow.allow", line(bad.clone())).is_err(),
+            "{bad}"
+        );
+    }
+    for (from, to) in [("plan", "dev"), ("codex", "dev"), ("dev", "nobody")] {
+        assert!(
+            a.try_call(
+                "workflow.allow",
+                json!({"project": "demo", "from": from, "to": to, "rounds": 1})
+            )
+            .is_err(),
+            "{from} to {to}"
+        );
+    }
+    let l = live_line(&a, "dev", "codex");
+    assert_eq!(
+        (&l["stopped"], &l["more"], &l["limit"]),
+        (&json!("rounds"), &json!(0), &json!(1)),
+        "{l}"
+    );
+    assert!(hand("refused").is_err());
+
+    // The owner allows two more: the stop is cleared, the record and the
+    // project's file are as they were.
+    let before = std::fs::read_to_string(&file).unwrap();
+    let out = a.call("workflow.allow", line(json!(2)));
+    assert_eq!(out["rounds"], json!(2), "{out}");
+    let l = live_line(&a, "dev", "codex");
+    assert_eq!(
+        (&l["round"], &l["stopped"], &l["more"], &l["limit"]),
+        (&json!(1), &json!(null), &json!(2), &json!(3)),
+        "{l}"
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+    assert_eq!(
+        a.call("workflow.get", json!({"project": "demo"}))["workflow"]["rounds"],
+        json!(1)
+    );
+    // Exactly two further rounds, and then refused again, in words that
+    // say what was allowed; the owner is told again.
+    hand("round two").unwrap();
+    answer("verdict two");
+    assert_eq!(live_line(&a, "dev", "codex")["stopped"], json!(null));
+    hand("round three").unwrap();
+    answer("verdict three");
+    let l = live_line(&a, "dev", "codex");
+    assert_eq!(
+        (&l["round"], &l["stopped"]),
+        (&json!(3), &json!("rounds")),
+        "{l}"
+    );
+    let e = hand("round four").unwrap_err();
+    assert!(
+        e.to_string().contains("the owner's workflow for demo allows 1 review round between dev and codex for a job, the owner allowed 2 more, and they are done: "),
+        "{e}"
+    );
+    assert!(!mail(&a, "codex").iter().any(|b| b == "round four"));
+    let notices = wait_for("the owner to be told again", 10, || {
+        Some(limit_notices(&a)).filter(|n| n.len() == 2)
+    });
+    assert!(
+        notices[1].1.starts_with("The 1 review round the workflow allows between dev and codex for a job, and the 2 more you allowed, are done."),
+        "{}",
+        notices[1].1
+    );
+    // With no number: one.
+    a.call("workflow.allow", line(json!(null)));
+    hand("round four").unwrap();
+    answer("verdict four");
+    assert!(hand("round five").is_err());
+    let log = a.log("workflow.allowed");
+    assert_eq!(
+        log.iter().map(|r| r["data"].clone()).collect::<Vec<_>>(),
+        // The newest first.
+        [
+            json!({"from": "dev", "to": "codex", "rounds": 1, "more": 3}),
+            json!({"from": "dev", "to": "codex", "rounds": 2, "more": 2}),
+        ]
+    );
+    // It is of this count: a new job starts with the workflow's own number.
+    a.call(
+        "msg.send",
+        json!({"to": "demo/dev", "body": "the next job"}),
+    );
+    let l = live_line(&a, "dev", "codex");
+    assert_eq!(
+        (&l["round"], &l["more"], &l["limit"]),
+        (&json!(0), &json!(0), &json!(1)),
+        "{l}"
+    );
+}
+
 /// The same Guarantee, for the minutes, and that the count is the
 /// station's own record: a round that has waited for its answer longer
 /// than the workflow's minutes stops its line though no message passes,
 /// and the owner is told; a station that was ended and started again has
 /// the count it had (here its clock is two minutes on when it starts
 /// again, which is how the round comes to be over). The answer is still
-/// delivered, and leaves the line stopped.
+/// delivered, and leaves the line stopped. And what the owner allowed a
+/// line (`workflow.allow`) is kept through a restart as the count is.
 #[cfg(unix)]
 #[test]
 #[ignore = "merge tier: ends a station and starts it again"]
@@ -714,6 +1002,7 @@ fn a_round_over_its_minutes_stops_the_line_and_a_restart_keeps_the_count() {
     let codex = agent(&a, "codex");
     let mut w = pair();
     w["minutes"] = json!(1);
+    w["rounds"] = json!(1);
     a.call("workflow.set", json!({"project": "demo", "workflow": w}));
     for pane in [&dev, &codex] {
         wait_for("a session", 10, || {
@@ -761,7 +1050,7 @@ fn a_round_over_its_minutes_stops_the_line_and_a_restart_keeps_the_count() {
         .call_as_pane(&dev, "msg.send", json!({"to": "codex", "body": "and more"}))
         .unwrap_err();
     assert!(
-        e.to_string().contains("review round 1 between dev and codex ran over the 1 minute the owner's workflow for demo allows: the station hands nothing more to codex for review until the owner changes the workflow."),
+        e.to_string().contains("review round 1 between dev and codex ran over the 1 minute the owner's workflow for demo allows: the station hands nothing more to codex for review until the owner gives dev a new job or allows more rounds."),
         "{e}"
     );
     // The answer is delivered, late as it is; the line stays stopped.
@@ -787,6 +1076,30 @@ fn a_round_over_its_minutes_stops_the_line_and_a_restart_keeps_the_count() {
         .is_err());
     std::thread::sleep(std::time::Duration::from_secs(4));
     assert_eq!(limit_notices(&a).len(), 1, "told once");
+
+    // The owner allows one more round, and the station is ended and
+    // started again: what was allowed is kept as the count is. (Without
+    // it the one round the workflow allows is used, and the line would
+    // be stopped for that.)
+    a.call(
+        "workflow.allow",
+        json!({"project": "demo", "from": "dev", "to": "codex", "rounds": 1}),
+    );
+    a.kill9();
+    a.launch();
+    let l = live_line(&a, "dev", "codex");
+    assert_eq!(
+        (&l["round"], &l["more"], &l["limit"], &l["stopped"]),
+        (&json!(1), &json!(1), &json!(2), &json!(null)),
+        "{l}"
+    );
+    a.call_as_pane(
+        &dev,
+        "msg.send",
+        json!({"to": "codex", "body": "round two, allowed"}),
+    )
+    .unwrap();
+    assert!(mail(&a, "codex").iter().any(|b| b == "round two, allowed"));
 }
 
 /// The same, drawn (the owner, 17 Dec 2026: "I WANT to do this right from
@@ -1361,11 +1674,14 @@ fn the_diagram_with_ten_agents_and_by_the_keyboard() {
 /// over Watch and over the diagram a strip says who has the work, the
 /// round and the last verdict as the agents write to each other, with
 /// nothing asked for by hand; the line last used is lit and its box
-/// marked; a line at its limit says so; none of it can be pressed; a
-/// verdict that is HTML is shown as its letters (rule 6); the diagram goes
-/// on being typed in while it is brought up to date; and the dialog says
-/// what the station now counts. With `SPANDECK_SHOTS=<folder>` each is
-/// saved as a picture.
+/// marked; a line at its limit says so; none of it can be pressed but
+/// "Allow 1 more round" and "More…" on a line that is stopped (the owner's
+/// decision of the same day), which let the agents go on for that many
+/// rounds and no more; a new job is said on the strip; a verdict that is
+/// HTML is shown as its letters (rule 6); the diagram goes on being typed
+/// in while it is brought up to date; and the dialog says what the
+/// station now counts. With `SPANDECK_SHOTS=<folder>` each is saved as a
+/// picture.
 #[test]
 #[ignore = "merge tier: a station and a browser"]
 fn the_workflow_is_shown_as_it_is_used() {
@@ -1474,7 +1790,8 @@ fn the_workflow_is_shown_as_it_is_used() {
         page.js(drawn),
         json!({"lit": ["dev>codex"], "stopped": [], "has": ["dev"], "rows": ["round 1 of 2 · last used", ""]})
     );
-    // Read only: nothing in a strip is pressed or typed in.
+    // Read only: while no line is stopped, nothing in a strip is pressed
+    // or typed in.
     assert_eq!(
         page.js("document.querySelectorAll('.workflow-strip button, .workflow-strip a, .workflow-strip input, .workflow-strip select, .workflow-strip [tabindex], .workflow-strip [onclick]').length"),
         json!(0)
@@ -1485,7 +1802,8 @@ fn the_workflow_is_shown_as_it_is_used() {
     assert!(
         told.starts_with(
             "The station counts the review rounds along a review line and times each one"
-        ) && told.contains("only that starts the count again")
+        ) && told.contains("The rounds are a job's: the count starts again when you write to the agent whose work is reviewed")
+            && told.contains("Neither agent on a review line can start its count again or allow itself more.")
             && told.contains("The writer is told to the agents and not held to."),
         "{told}"
     );
@@ -1519,7 +1837,7 @@ fn the_workflow_is_shown_as_it_is_used() {
     let said = strip("the limit", ".workflow", "Stopped: the rounds are done.");
     assert!(
         said.contains(
-            "Nothing more goes to codex for review until you save a change to the workflow."
+            "Nothing more goes to codex for review until you give dev a new job (write to dev) or allow more rounds."
         ) && said.contains("verdict two: one more thing"),
         "{said}"
     );
@@ -1534,7 +1852,61 @@ fn the_workflow_is_shown_as_it_is_used() {
             json!({"to": "codex", "body": "round three"})
         )
         .is_err());
+    // Where it is stopped, and only there, the strip has two buttons.
+    let pressed = "[...document.querySelectorAll('.workflow .workflow-strip button, .workflow .workflow-strip a, .workflow .workflow-strip input, .workflow .workflow-strip select')].map(b => b.innerText)";
+    assert_eq!(page.js(pressed), json!(["Allow 1 more round", "More…"]));
     shot("wf-live-stopped.png");
+
+    // More…: a menu of numbers. Two more are allowed: the strip says what
+    // the line may use now, the line is no longer stopped, and what was
+    // typed into the diagram is still there.
+    page.js("document.querySelector('.workflow .wf-allow-more').click()");
+    assert_eq!(
+        page.wait("the menu of numbers", "(m => m.length ? m : null)([...document.querySelectorAll('.menu .menu-item')].map(b => b.innerText))"),
+        json!(["Allow 2 more rounds", "Allow 3 more rounds", "Allow 5 more rounds", "Allow 10 more rounds", "Allow 20 more rounds"])
+    );
+    shot("wf-live-allow-menu.png");
+    page.js("[...document.querySelectorAll('.menu .menu-item')].find(b => b.innerText === 'Allow 2 more rounds').click()");
+    let said = strip("two more rounds", ".workflow", "Round 2 of 4");
+    assert!(
+        said.contains("2 more allowed by you") && !said.contains("Stopped"),
+        "{said}"
+    );
+    assert_eq!(
+        page.js(drawn),
+        json!({"lit": ["dev>codex"], "stopped": [], "has": ["dev"], "rows": ["round 2 of 4 · last used", ""]})
+    );
+    assert_eq!(page.js(pressed), json!([]));
+    assert_eq!(
+        page.js("document.querySelector('.workflow-limits input.mono').value"),
+        json!("make test")
+    );
+    let l = live_line(&s, "dev", "codex");
+    assert_eq!((&l["more"], &l["limit"]), (&json!(2), &json!(4)), "{l}");
+    assert_eq!(
+        s.call("workflow.get", json!({"project": "demo"}))["workflow"]["rounds"],
+        json!(2),
+        "the workflow keeps its own number"
+    );
+    shot("wf-live-allowed.png");
+    // The agents use them, and are stopped after them.
+    send(&dev, "codex", "round three");
+    send(&codex, "dev", "verdict three");
+    send(&dev, "codex", "round four");
+    send(&codex, "dev", "verdict four: good");
+    let said = strip(
+        "the limit again",
+        ".workflow",
+        "Stopped: the rounds are done.",
+    );
+    assert!(said.contains("Round 4 of 4"), "{said}");
+    assert!(s
+        .call_as_pane(
+            &dev,
+            "msg.send",
+            json!({"to": "codex", "body": "round five"})
+        )
+        .is_err());
 
     // A phone: the strip and the list are all of it, within the screen.
     page.phone_screen();
@@ -1551,10 +1923,69 @@ fn the_workflow_is_shown_as_it_is_used() {
         ".watch-workflow",
         "Stopped: the rounds are done.",
     );
-    assert!(said.contains("Round 2 of 2"), "{said}");
+    assert!(said.contains("Round 4 of 4"), "{said}");
     assert_eq!(
         page.js("(() => { const st = document.querySelector('.watch-workflow .workflow-strip').getBoundingClientRect(); return st.right <= innerWidth + 1 && st.left >= 0; })()"),
         json!(true)
     );
+    // The two buttons there: within the screen, and tall enough for a finger.
+    assert_eq!(
+        page.js("[...document.querySelectorAll('.watch-workflow .wf-allow button')].map(b => { const r = b.getBoundingClientRect(); return [b.innerText, r.height >= 44, r.left >= 0 && r.right <= innerWidth + 1]; })"),
+        json!([["Allow 1 more round", true, true], ["More…", true, true]])
+    );
     shot("wf-live-watch-phone.png");
+    // Pressed over Watch: one more round, and no more.
+    page.js("document.querySelector('.watch-workflow .wf-allow-one').click()");
+    let said = strip("one more round", ".watch-workflow", "Round 4 of 5");
+    assert!(
+        said.contains("3 more allowed by you") && !said.contains("Stopped"),
+        "{said}"
+    );
+    send(&dev, "codex", "round five");
+    send(&codex, "dev", "verdict five");
+    strip(
+        "the limit a third time",
+        ".watch-workflow",
+        "Stopped: the rounds are done.",
+    );
+    // A new job from the owner: the strip says the count started again.
+    s.call(
+        "msg.send",
+        json!({"to": "demo/dev", "body": "the next job: the lexer"}),
+    );
+    let said = strip("a new job", ".watch-workflow", "No round yet");
+    assert!(
+        said.contains("the count started again")
+            && said.contains("with a new job from you")
+            && !said.contains("Stopped"),
+        "{said}"
+    );
+    send(&dev, "codex", "the lexer: please review");
+    let said = strip(
+        "round one of the new job",
+        ".watch-workflow",
+        "Round 1 of 2",
+    );
+    assert!(said.contains("counted since a new job from you"), "{said}");
+    shot("wf-live-new-job-phone.png");
+
+    // A short screen, where Watch is two tabs: under Agents the strip is
+    // in the one list that scrolls, with the button over it, within the
+    // screen's width.
+    page.protocol(
+        "Emulation.setDeviceMetricsOverride",
+        json!({"width": 740, "height": 330, "deviceScaleFactor": 1, "mobile": false}),
+    );
+    page.wait(
+        "the Agents tab",
+        "(t => t && t.getBoundingClientRect().height > 0 ? (t.click(), true) : false)(document.querySelector('.watch-tabs [data-tab=agents]'))",
+    );
+    assert_eq!(
+        page.wait(
+            "the strip under Agents",
+            "(() => { const side = document.querySelector('.watch.on-agents > .watch-side'), st = side?.querySelector('.watch-workflow .workflow-strip'); if (!st) return null; const r = st.getBoundingClientRect(), q = side.getBoundingClientRect(); return [r.height > 0, r.left >= q.left - 1 && r.right <= q.right + 1 && r.right <= innerWidth + 1, side.scrollHeight >= r.height, getComputedStyle(side).overflowY]; })()",
+        ),
+        json!([true, true, true, "auto"])
+    );
+    shot("wf-live-short.png");
 }

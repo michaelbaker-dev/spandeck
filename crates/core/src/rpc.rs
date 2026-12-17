@@ -272,6 +272,8 @@ const NEEDS_DATABASE: &[&str] = &[
     "roles.give",
     // Each agent is told of the change in a note, which is stored.
     "workflow.set",
+    // The count it adds to is kept in the database.
+    "workflow.allow",
 ];
 
 /// The owner's calls that change nothing but are not on the read-only list
@@ -611,11 +613,10 @@ mod roles_calls {
 /// says which agent may write to which, and how many review rounds and
 /// minutes the station allows along a review line, so setting it is the
 /// owner's alone (rule 7): an agent that could set it could undo it, or
-/// raise its own limit. The count of rounds begins again only inside
-/// `workflow.set`; there is no other call about it. Reading it is for
-/// the owner and a read-only caller; an agent is told what holds for it and
-/// has no call about it by this name, and a station acting for itself has
-/// none.
+/// raise its own limit. Allowing a line more rounds (`workflow.allow`) is
+/// the owner's alone for the same reason. Reading it is for the owner and
+/// a read-only caller; an agent is told what holds for it and has no call
+/// about it by this name, and a station acting for itself has none.
 #[cfg(test)]
 mod workflow_calls {
     use super::*;
@@ -643,6 +644,29 @@ mod workflow_calls {
             Class::Once(crate::rids::Mark::Before)
         );
         assert!(NEEDS_DATABASE.contains(&"workflow.set"));
+    }
+
+    /// The owner's decision, 17 Dec 2026: an owner-only "allow N more
+    /// rounds". It lifts a limit, so it is on no list but the owner's.
+    #[test]
+    fn only_the_owner_allows_a_review_line_more_rounds() {
+        let m = "workflow.allow";
+        assert!(allowed(Authority::Owner, m));
+        for who in [Authority::Agent, Authority::Peer, Authority::ReadOnly] {
+            assert!(!allowed(who, m), "{who:?}");
+        }
+        for list in [AGENT_METHODS, PEER_METHODS, READ_METHODS, OWNER_READS] {
+            assert!(!list.contains(&m));
+        }
+        // It adds to a count: a second try of the same request must not
+        // add a second time, and it is not done while the database that
+        // keeps the count takes nothing.
+        let none = json!({});
+        assert!(!reads(m) && !repeatable(m, &none));
+        assert_eq!(class(m, &none), Class::Once(crate::rids::Mark::Before));
+        assert!(NEEDS_DATABASE.contains(&m));
+        // From another station's deck it is the owner's forwarded request.
+        assert!(!not_forwarded(m));
     }
 }
 
@@ -1006,6 +1030,8 @@ const DONE_ONCE: &[&str] = &[
     // It answers with the record and the names of the panes told: a second
     // try must not tell them a second time.
     "workflow.set",
+    // It adds rounds to a count: a second try must not add them twice.
+    "workflow.allow",
     "deck.layout.save",
     "deck.layout.remove",
     "deck.pin",
@@ -3010,6 +3036,25 @@ impl Daemon {
                 };
                 self.workflow_set(s(&params, "project")?, workflow, by)
                     .await?
+            }
+            // The owner allows a review line more rounds in the count it
+            // is in (workflow.rs). On the owner's list only: no agent, no
+            // station acting for itself and no read-only caller lifts a
+            // limit. One round where no number is given.
+            "workflow.allow" => {
+                let rounds = match params.get("rounds") {
+                    None | Some(Value::Null) => 1,
+                    Some(n) => n
+                        .as_u64()
+                        .ok_or_else(|| invalid("rounds is a number from 1 to 20"))?,
+                };
+                self.workflow_allow(
+                    s(&params, "project")?,
+                    s(&params, "from")?,
+                    s(&params, "to")?,
+                    rounds,
+                    by,
+                )?
             }
             "roles.push" => {
                 let doc: crate::roledoc::RolesDoc = p(params

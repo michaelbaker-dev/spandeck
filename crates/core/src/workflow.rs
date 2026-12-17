@@ -18,8 +18,16 @@
 //! (`Seen`): a round begins when the line's `from` hands work to its `to`
 //! and ends with the answer. Once the rounds are done, or a round has run
 //! over its minutes, nothing more is handed on for review along that line
-//! and the owner is told. Nothing but the owner's `workflow.set` changes a
-//! limit or starts a count again, and no agent has a call about either.
+//! and the owner is told.
+//!
+//! A count is a job's (the owner's decision, the same day). It starts
+//! again with each new job given to the agent whose work is reviewed: a
+//! message the owner writes to it, or a task given to it by an agent that
+//! is none of its reviewers (`workflow_job`). The owner may also allow a
+//! line more rounds in the count it is in (`workflow.allow`), and a changed
+//! `workflow.set` starts every count again. Neither end of a review line
+//! can do any of these: no agent has a call about a limit, and what either
+//! end sends the other never starts a count again.
 //!
 //! The rest (the writer, the check) is recorded and told to the agents, and
 //! nothing here acts on it.
@@ -43,6 +51,9 @@ use crate::project::valid_name;
 /// In `station.info`'s `caps`: this station keeps a project's workflow, has
 /// the `workflow.` calls and holds agents to the workflow's lines.
 pub const CAP: &str = "workflow";
+/// And: it has `workflow.allow`, and a review line's count starts again
+/// with a new job.
+pub const CAP_ALLOW: &str = "workflow_allow";
 /// The owner, as an end of a line.
 pub const OWNER: &str = "you";
 const SHAPES: &[&str] = &["free", "pair", "pipeline", "lead"];
@@ -296,7 +307,7 @@ impl Workflow {
                 if n == 1 { "" } else { "s" }
             ));
             tail.push_str(if counted {
-                ", counted by the station: a round is work handed for review and the answer to it. After that the station hands on no more for review until the owner changes the workflow."
+                " for a job, counted by the station: a round is work handed for review and the answer to it. After that the station hands on no more for review until the owner gives a new job or allows more rounds."
             } else {
                 "."
             });
@@ -307,7 +318,7 @@ impl Workflow {
                 if n == 1 { "" } else { "s" }
             ));
             tail.push_str(if counted {
-                ": when the answer takes longer the owner is told, and no further round begins until the owner changes the workflow."
+                ": when the answer takes longer the owner is told, and no further round begins until the owner gives a new job or allows more rounds."
             } else {
                 "."
             });
@@ -368,13 +379,24 @@ pub struct Seen {
     /// The owner has been told that the line is at its limit.
     #[serde(default)]
     pub told: bool,
+    /// Rounds the owner allowed on top of the workflow's number, in this
+    /// count (`workflow.allow`).
+    #[serde(default)]
+    pub more: u32,
+    /// This count began with a new job: when, and who gave it (`you`, or
+    /// an agent's name). None for a count that began with the workflow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub again_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub again_by: Option<String>,
 }
 
 /// Why nothing more is handed on for review along a line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stop {
-    /// The rounds the workflow allows are done.
-    Rounds { limit: u32 },
+    /// The rounds are done: the `limit` the workflow allows for a job,
+    /// and the `more` the owner allowed on top of it.
+    Rounds { limit: u32, more: u32 },
     /// This round ran over the minutes the workflow allows.
     Minutes { round: u32, limit: u32 },
 }
@@ -400,29 +422,38 @@ impl Stop {
     /// the record's names and numbers.
     pub fn refusal(&self, project: &str, from: &str, to: &str) -> String {
         let what = match self {
-            Stop::Rounds { limit } => format!(
-                "the owner's workflow for {project} allows {limit} review round{} between {from} and {to}, and {} done",
+            Stop::Rounds { limit, more: 0 } => format!(
+                "the owner's workflow for {project} allows {limit} review round{} between {from} and {to} for a job, and {} done",
                 plural(*limit),
                 if *limit == 1 { "it is" } else { "they are" },
+            ),
+            Stop::Rounds { limit, more } => format!(
+                "the owner's workflow for {project} allows {limit} review round{} between {from} and {to} for a job, the owner allowed {more} more, and they are done",
+                plural(*limit),
             ),
             Stop::Minutes { round, limit } => format!(
                 "review round {round} between {from} and {to} ran over the {limit} minute{} the owner's workflow for {project} allows",
                 plural(*limit),
             ),
         };
-        format!("{what}: the station hands nothing more to {to} for review until the owner changes the workflow. The owner has been told; say where the work stands (send to `you`).")
+        format!("{what}: the station hands nothing more to {to} for review until the owner gives {from} a new job or allows more rounds. The owner has been told; say where the work stands (send to `you`).")
     }
 
     /// What the owner is told, once: a title and a sentence or two.
     pub fn notice(&self, project: &str, from: &str, to: &str) -> (String, String) {
-        let rest = format!("The station hands nothing more from {from} to {to} for review until you save a change to the workflow (the Workflow button on the project's layout or over its Watch); what {to} answers is still delivered.");
+        let rest = format!("The station hands nothing more from {from} to {to} for review until you give {from} a new job (a message from you to {from} starts the count again) or allow more rounds (where the workflow is shown: over the project's Watch, or under its Workflow button); what {to} answers is still delivered.");
         match self {
-            Stop::Rounds { limit } => (
+            Stop::Rounds { limit, more } => (
                 format!("{project}: {from} and {to} have used their review rounds"),
                 format!(
-                    "The {limit} review round{} the workflow allows between {from} and {to} {} done. {rest}",
+                    "The {limit} review round{} the workflow allows between {from} and {to} for a job{} {} done. {rest}",
                     plural(*limit),
-                    if *limit == 1 { "is" } else { "are" },
+                    if *more == 0 {
+                        String::new()
+                    } else {
+                        format!(", and the {more} more you allowed,")
+                    },
+                    if *limit == 1 && *more == 0 { "is" } else { "are" },
                 ),
             ),
             Stop::Minutes { round, limit } => (
@@ -482,13 +513,64 @@ impl Seen {
             return Some(Stop::Minutes { round, limit });
         }
         match w.rounds {
-            Some(limit) if self.rounds >= limit && self.open_since.is_none() => {
-                Some(Stop::Rounds { limit })
+            Some(limit)
+                if self.rounds >= limit.saturating_add(self.more) && self.open_since.is_none() =>
+            {
+                Some(Stop::Rounds {
+                    limit,
+                    more: self.more,
+                })
             }
             _ => None,
         }
     }
+
+    /// A new job for the agent whose work is reviewed along this line: the
+    /// count starts again. What was counted (the rounds, a round under
+    /// way, a stop, what the owner allowed on top, the last verdict) is of
+    /// the job before; when the line was last used stays. False, and
+    /// nothing changed, where nothing was counted.
+    pub fn again(&mut self, now: u64, by: &str) -> bool {
+        let counted = self.rounds > 0
+            || self.open_since.is_some()
+            || self.over.is_some()
+            || self.more > 0
+            || self.told;
+        if !counted {
+            return false;
+        }
+        *self = Seen {
+            at: self.at,
+            by: self.by.take(),
+            again_at: Some(now),
+            again_by: Some(by.to_string()),
+            ..Seen::default()
+        };
+        true
+    }
+
+    /// The owner allows `n` more rounds in this count: exactly `n` rounds
+    /// may still begin, on top of whatever is left of the workflow's own
+    /// number (`limit`, when it has one). A stop is cleared, and a round
+    /// under way that ran over its minutes has them again from `now`.
+    pub fn allow(&mut self, n: u32, limit: Option<u32>, now: u64) {
+        let base = limit.unwrap_or(0);
+        // Where more rounds were begun than allowed (the result of a task
+        // is counted and never refused), the allowance is on top of those.
+        self.more = self
+            .rounds
+            .max(base.saturating_add(self.more))
+            .saturating_sub(base)
+            .saturating_add(n);
+        if self.over.take().is_some() && self.open_since.is_some() {
+            self.open_since = Some(now);
+        }
+        self.told = false;
+    }
 }
+
+/// How many rounds `workflow.allow` adds at once, at most.
+pub const ALLOW_MAX: u32 = 20;
 
 /// What the station keeps of a project's workflow as it is used: for each
 /// line that something passed along, what was seen (`Seen`), since the
@@ -673,6 +755,152 @@ impl Daemon {
         );
     }
 
+    /// A new job for the agent in the pane `to`: the count of each review
+    /// line its work is reviewed along starts again (the owner's decision,
+    /// 17 Dec 2026). Called by messages.rs once the message is stored, for
+    /// two things only:
+    ///
+    /// - a message the owner wrote to that pane (`giver` None). What the
+    ///   station writes in the owner's name (a role, a workflow, a review
+    ///   loop's findings) is not one, and never comes here;
+    /// - a message of the kind `task` from another agent (`giver` its
+    ///   pane), where that agent is a pane of the same project, is no
+    ///   helper (a helper is started by an agent, and could be started for
+    ///   this), and is none of this agent's reviewers.
+    ///
+    /// So neither end of a review line can start its own count again: the
+    /// reviewed agent is the one the job is given to, and a task from one
+    /// of its reviewers starts none of its counts again.
+    pub(crate) fn workflow_job(&self, to: &PaneEntry, giver: Option<&str>) {
+        let b = to.meta();
+        let Some(project) = b.project.clone().filter(|_| b.agent.is_agent()) else {
+            return;
+        };
+        let by = match giver {
+            None => OWNER.to_string(),
+            Some(id) => {
+                let Ok(a) = self.pane(id).map(|p| p.meta()) else {
+                    return;
+                };
+                if a.id == b.id
+                    || a.project.as_deref() != Some(project.as_str())
+                    || !a.agent.is_agent()
+                    || a.parent_pane.is_some()
+                {
+                    return;
+                }
+                a.name
+            }
+        };
+        let Some(w) = self.workflow_of(&project).filter(Workflow::counts) else {
+            return;
+        };
+        let reviewed: Vec<&Line> = w
+            .lines
+            .iter()
+            .filter(|l| l.kind == "review" && l.from == b.name)
+            .collect();
+        if giver.is_some() && reviewed.iter().any(|l| l.to == by) {
+            return;
+        }
+        let now = now_ms();
+        let begun: Vec<&Line> = {
+            let _one = live_writer();
+            let mut live = self.workflow_live(&project);
+            let begun: Vec<&Line> = reviewed
+                .into_iter()
+                .filter(|l| {
+                    live.lines
+                        .get_mut(&line_key(l))
+                        .is_some_and(|seen| seen.again(now, &by))
+                })
+                .collect();
+            if !begun.is_empty() {
+                self.workflow_live_save(&project, &live);
+            }
+            begun
+        };
+        for l in &begun {
+            self.record(
+                "workflow.again",
+                Some(&b.id),
+                Some(&project),
+                None,
+                None,
+                json!({
+                    "from": l.from, "to": l.to, "by": by,
+                    "what": if giver.is_some() { "task" } else { "message" },
+                }),
+            );
+        }
+        if !begun.is_empty() {
+            self.emit("workflow.passed", Some(&b.id), Some(&project), json!({}));
+        }
+    }
+
+    /// `workflow.allow`: the owner allows a review line `rounds` more
+    /// rounds (1 to 20) in the count it is in. A stop is cleared; a round
+    /// under way that ran over its minutes has them again from now. The
+    /// workflow's record and the project's file are not touched: it is of
+    /// this count only, and gone when the count starts again. The owner's
+    /// alone (rpc.rs).
+    pub(crate) fn workflow_allow(
+        &self,
+        project: &str,
+        from: &str,
+        to: &str,
+        rounds: u64,
+        by: &str,
+    ) -> Result<Value> {
+        self.project_file(project)?;
+        let w = self
+            .workflow_of(project)
+            .filter(Workflow::counts)
+            .ok_or_else(|| {
+                invalid(format!(
+                    "the workflow of {project} has no review line whose rounds the station counts"
+                ))
+            })?;
+        if !w
+            .lines
+            .iter()
+            .any(|l| l.kind == "review" && l.from == from && l.to == to)
+        {
+            return Err(invalid(format!(
+                "the workflow of {project} has no review line from {from} to {to}"
+            )));
+        }
+        let n = u32::try_from(rounds)
+            .ok()
+            .filter(|n| (1..=ALLOW_MAX).contains(n))
+            .ok_or_else(|| invalid(format!("rounds is a number from 1 to {ALLOW_MAX}")))?;
+        let now = now_ms();
+        let more = {
+            let _one = live_writer();
+            let mut live = self.workflow_live(project);
+            let seen = live.lines.entry(format!("{from}>{to}")).or_default();
+            // A round that has just run over is one that ran over.
+            seen.timed(w.minutes, now);
+            seen.allow(n, w.rounds, now);
+            let more = seen.more;
+            self.workflow_live_save(project, &live);
+            more
+        };
+        self.record(
+            "workflow.allowed",
+            None,
+            Some(project),
+            None,
+            Some(by),
+            json!({"from": from, "to": to, "rounds": n, "more": more}),
+        );
+        self.emit("workflow.passed", None, Some(project), json!({}));
+        Ok(json!({
+            "station": self.station, "project": project, "from": from, "to": to,
+            "rounds": n, "live": self.workflow_live_view(project, &w),
+        }))
+    }
+
     /// What is kept of a project's workflow as it is used.
     fn workflow_live(&self, project: &str) -> Live {
         self.db
@@ -790,6 +1018,15 @@ impl Daemon {
                 if l.kind == "review" {
                     seen.timed(w.minutes, now);
                     out["round"] = json!(seen.rounds);
+                    // What the line may use in this count: the workflow's
+                    // number and what the owner allowed on top of it.
+                    out["limit"] = json!(w.rounds.map(|r| r.saturating_add(seen.more)));
+                    out["more"] = json!(seen.more);
+                    // The job this count began with, when it began with one.
+                    out["again"] = match (seen.again_at, &seen.again_by) {
+                        (Some(at), Some(by)) => json!({"at": at, "by": by}),
+                        _ => Value::Null,
+                    };
                     out["open_since"] = json!(seen.open_since);
                     out["stopped"] = json!(seen.stop(w).map(|s| s.word()));
                     // The verdict's words are an agent's: data, cut short.
@@ -903,8 +1140,8 @@ impl Daemon {
             file.save(&path)?;
         }
         // The counts are of the workflow as the owner set it: with a new
-        // one they begin again. This is the only place they do, and
-        // `workflow.set` is the owner's alone.
+        // one every count begins again (as one line's does with a new job,
+        // `workflow_job`). `workflow.set` is the owner's alone.
         {
             let _one = live_writer();
             self.workflow_live_save(
@@ -1098,11 +1335,11 @@ mod tests {
         let w = pair();
         assert_eq!(
             w.note("dev", Some("builder")),
-            "From the owner: how this project works from now on. You (dev, builder) hand work to codex for review; codex answers with a verdict. plan hands work to you. A message to another agent of this project is delivered only along these lines; you can always write to the owner (`you`). You are the one pane that edits the code. At most 3 review rounds, counted by the station: a round is work handed for review and the answer to it. After that the station hands on no more for review until the owner changes the workflow."
+            "From the owner: how this project works from now on. You (dev, builder) hand work to codex for review; codex answers with a verdict. plan hands work to you. A message to another agent of this project is delivered only along these lines; you can always write to the owner (`you`). You are the one pane that edits the code. At most 3 review rounds for a job, counted by the station: a round is work handed for review and the answer to it. After that the station hands on no more for review until the owner gives a new job or allows more rounds."
         );
         assert_eq!(
             w.note("codex", Some("not a role's name")),
-            "From the owner: how this project works from now on. You are codex. dev hands work to you for review; you answer with a verdict. A message to another agent of this project is delivered only along these lines; you can always write to the owner (`you`). Only dev edits the code. At most 3 review rounds, counted by the station: a round is work handed for review and the answer to it. After that the station hands on no more for review until the owner changes the workflow."
+            "From the owner: how this project works from now on. You are codex. dev hands work to you for review; you answer with a verdict. A message to another agent of this project is delivered only along these lines; you can always write to the owner (`you`). Only dev edits the code. At most 3 review rounds for a job, counted by the station: a round is work handed for review and the answer to it. After that the station hands on no more for review until the owner gives a new job or allows more rounds."
         );
         assert!(w
             .note("bystander", None)
@@ -1134,7 +1371,7 @@ mod tests {
         }
         .note("codex", None);
         assert!(
-            timed.ends_with("At most 1 minute a round: when the answer takes longer the owner is told, and no further round begins until the owner changes the workflow."),
+            timed.ends_with("At most 1 minute a round: when the answer takes longer the owner is told, and no further round begins until the owner gives a new job or allows more rounds."),
             "{timed}"
         );
         assert!(told.contains("ask the owner for it"), "{told}");
@@ -1204,7 +1441,7 @@ mod tests {
         assert!(s.handed(5000));
         assert_eq!(s.stop(&w), None, "the second is under way");
         assert!(s.answered(6000, "m-3"));
-        assert_eq!(s.stop(&w), Some(Stop::Rounds { limit: 2 }));
+        assert_eq!(s.stop(&w), Some(Stop::Rounds { limit: 2, more: 0 }));
         // With no number of rounds, or a larger one, it is not stopped.
         assert_eq!(
             s.stop(&Workflow {
@@ -1254,17 +1491,26 @@ mod tests {
 
         // What the agent and the owner are told, from names and numbers.
         assert_eq!(
-            Stop::Rounds { limit: 2 }.refusal("shop", "dev", "codex"),
-            "the owner's workflow for shop allows 2 review rounds between dev and codex, and they are done: the station hands nothing more to codex for review until the owner changes the workflow. The owner has been told; say where the work stands (send to `you`)."
+            Stop::Rounds { limit: 2, more: 0 }.refusal("shop", "dev", "codex"),
+            "the owner's workflow for shop allows 2 review rounds between dev and codex for a job, and they are done: the station hands nothing more to codex for review until the owner gives dev a new job or allows more rounds. The owner has been told; say where the work stands (send to `you`)."
         );
+        assert!(Stop::Rounds { limit: 2, more: 3 }
+            .refusal("shop", "dev", "codex")
+            .starts_with("the owner's workflow for shop allows 2 review rounds between dev and codex for a job, the owner allowed 3 more, and they are done: "));
         assert_eq!(
             Stop::Minutes { round: 1, limit: 1 }.refusal("shop", "dev", "codex"),
-            "review round 1 between dev and codex ran over the 1 minute the owner's workflow for shop allows: the station hands nothing more to codex for review until the owner changes the workflow. The owner has been told; say where the work stands (send to `you`)."
+            "review round 1 between dev and codex ran over the 1 minute the owner's workflow for shop allows: the station hands nothing more to codex for review until the owner gives dev a new job or allows more rounds. The owner has been told; say where the work stands (send to `you`)."
         );
-        let (title, body) = Stop::Rounds { limit: 1 }.notice("shop", "dev", "codex");
+        let (title, body) = Stop::Rounds { limit: 1, more: 0 }.notice("shop", "dev", "codex");
         assert_eq!(title, "shop: dev and codex have used their review rounds");
         assert!(
-            body.starts_with("The 1 review round the workflow allows between dev and codex is done. The station hands nothing more from dev to codex for review until you save a change to the workflow"),
+            body.starts_with("The 1 review round the workflow allows between dev and codex for a job is done. The station hands nothing more from dev to codex for review until you give dev a new job (a message from you to dev starts the count again) or allow more rounds"),
+            "{body}"
+        );
+
+        let (_, body) = Stop::Rounds { limit: 2, more: 1 }.notice("shop", "dev", "codex");
+        assert!(
+            body.starts_with("The 2 review rounds the workflow allows between dev and codex for a job, and the 1 more you allowed, are done. "),
             "{body}"
         );
 
@@ -1289,5 +1535,107 @@ mod tests {
             ..pair()
         }
         .counts());
+    }
+
+    /// The owner's decisions of 17 Dec 2026: a count is a job's and starts
+    /// again with a new one; and the owner may allow a line more rounds in
+    /// the count it is in.
+    #[test]
+    fn a_new_job_starts_the_count_again_and_the_owner_allows_more_rounds() {
+        const MIN: u64 = 60_000;
+        let w = Workflow {
+            rounds: Some(2),
+            minutes: Some(20),
+            ..pair()
+        };
+        let done = |n: u32| {
+            let mut s = Seen::default();
+            for i in 0..n {
+                s.handed(u64::from(i) * 10);
+                s.answered(u64::from(i) * 10 + 5, "m");
+            }
+            s
+        };
+
+        // A new job: the rounds, a stop, what was allowed and the verdict
+        // are the last job's; when the line was last used is kept.
+        let mut s = done(2);
+        s.at = Some(15);
+        s.by = Some("codex".into());
+        s.told = true;
+        assert!(s.stop(&w).is_some());
+        assert!(s.again(100, "you"));
+        assert_eq!(
+            s,
+            Seen {
+                at: Some(15),
+                by: Some("codex".into()),
+                again_at: Some(100),
+                again_by: Some("you".into()),
+                ..Seen::default()
+            }
+        );
+        assert_eq!(s.stop(&w), None);
+        // Where nothing was counted, nothing starts again.
+        assert!(!s.again(200, "plan"));
+        assert_eq!(s.again_by.as_deref(), Some("you"));
+        // A round that ran over, and one under way, go with the old job:
+        // its late answer ends no round of the new one.
+        let mut o = Seen::default();
+        o.handed(0);
+        o.timed(Some(20), 21 * MIN);
+        assert!(o.again(22 * MIN, "you"));
+        assert_eq!((o.rounds, o.open_since, o.over), (0, None, None));
+        assert!(!o.answered(23 * MIN, "late"));
+
+        // Allowed more: exactly that many further rounds, then stopped
+        // again, and the owner is told again.
+        let mut a = done(2);
+        a.told = true;
+        a.allow(2, w.rounds, 100);
+        assert_eq!((a.more, a.told, a.stop(&w)), (2, false, None));
+        a.handed(110);
+        a.answered(120, "m");
+        assert_eq!(a.stop(&w), None, "three of four");
+        a.handed(130);
+        assert_eq!(a.stop(&w), None, "the fourth is under way");
+        a.answered(140, "m");
+        assert_eq!(a.stop(&w), Some(Stop::Rounds { limit: 2, more: 2 }));
+        // Allowed before the workflow's own are used: on top of them.
+        let mut early = done(1);
+        early.allow(1, w.rounds, 0);
+        assert_eq!(early.more, 1);
+        early.handed(50);
+        early.answered(60, "m");
+        assert_eq!(early.stop(&w), None, "two of three");
+        // More begun than allowed (a task's result is counted and never
+        // refused): the allowance is on top of what was begun.
+        let mut past = done(4);
+        past.allow(1, w.rounds, 0);
+        assert_eq!(past.more, 3);
+        assert_eq!(past.stop(&w), None);
+        past.handed(50);
+        past.answered(60, "m");
+        assert!(past.stop(&w).is_some());
+
+        // A round that ran over and still waits has its minutes again
+        // from now; one that was answered late is only let go.
+        let mut t = Seen::default();
+        t.handed(0);
+        assert!(t.timed(Some(20), 21 * MIN));
+        t.allow(1, w.rounds, 30 * MIN);
+        assert_eq!((t.over, t.open_since), (None, Some(30 * MIN)));
+        assert_eq!(t.stop(&w), None);
+        assert!(!t.timed(Some(20), 50 * MIN), "twenty minutes from then");
+        assert!(t.timed(Some(20), 50 * MIN + 1));
+        let mut late = Seen::default();
+        late.handed(0);
+        late.timed(Some(20), 21 * MIN);
+        late.answered(25 * MIN, "m");
+        late.allow(1, w.rounds, 30 * MIN);
+        assert_eq!(
+            (late.over, late.open_since, late.stop(&w)),
+            (None, None, None)
+        );
     }
 }

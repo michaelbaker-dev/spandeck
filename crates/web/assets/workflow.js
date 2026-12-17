@@ -14,9 +14,12 @@
 // day: "who has the work, verdicts, rounds"): a strip of words over the
 // diagram and over Watch, and the line last used lit on the drawing. It is
 // what the station counted (`live` in `workflow.get`) and is only read
-// here: nothing in it is pressed. A name and a verdict are an agent's
-// words, and are put in as text.
-import { h, dialog, toast } from './ui.js';
+// here, but for one thing (the owner's decision, the same day): where a
+// review line is stopped at its limit, the strip offers "Allow 1 more
+// round" and a menu of other numbers (`workflow.allow`, the owner's
+// alone). A name and a verdict are an agent's words, and are put in as
+// text.
+import { h, dialog, toast, showMenu } from './ui.js';
 
 const SHAPES = [['pair', 'Builder and reviewer'], ['pipeline', 'Plan, build, review'], ['lead', 'Lead and workers'], ['free', 'Free']];
 const KINDS = [['hand', 'One-way', 'hands work to'], ['both', 'Two-way', 'talks with'], ['review', 'Review', 'is reviewed by']];
@@ -63,11 +66,30 @@ const since = (c, at) => { const sec = Math.round(msSince(c, at) / 1000); return
 // The line a message last passed along.
 const lastUsed = (live) => (live?.lines || []).reduce((m, l) => (l.at && (!m || l.at > m.at) ? l : m), null);
 
+// The owner allows a stopped review line more rounds in the count it is in
+// (`workflow.allow`): the workflow itself is not changed. Then the strip
+// and an open diagram are brought up to date, as when a message passes.
+const ALLOW = [2, 3, 5, 10, 20];
+const rounds = (n) => `${n} more ${n === 1 ? 'round' : 'rounds'}`;
+function allow(ctx, st, project, l, n) {
+  return ctx.rpc(st, 'workflow.allow', { project, from: l.from, to: l.to, rounds: n }).then(() => {
+    toast(`Allowed ${rounds(n)} from ${l.from} to ${l.to}.`);
+    return askAgain(ctx, st, project).then(() => { for (const f of watchers) f(st, project); ctx.update(); }, () => {});
+  }, () => { /* the call has said why */ });
+}
+function allowButtons(ctx, st, project, l) {
+  return h('span', { class: 'wf-allow' },
+    h('button', { type: 'button', class: 'mini wf-allow-one', onclick: () => allow(ctx, st, project, l, 1) }, 'Allow 1 more round'),
+    h('button', { type: 'button', class: 'mini wf-allow-more', 'aria-haspopup': 'menu', title: `Allow ${l.from} and ${l.to} another number of rounds`, onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); showMenu(r.left, r.bottom + 2, [{ title: `More rounds from ${l.from} to ${l.to}` }, ...ALLOW.map(n => ({ label: `Allow ${rounds(n)}`, action: () => allow(ctx, st, project, l, n) })), { note: 'For the job they are on. The workflow keeps its own number.' }]); } }, 'More…'));
+}
+
 // The workflow as it is being used, in words: who was last handed work; for
 // each review line its round, whether it waits for its answer and for how
-// long, and whether it is at its limit; and the last verdict. Read only.
+// long, and whether it is at its limit; and the last verdict. Read only,
+// but for "allow more rounds" on a line that is stopped, where the station
+// has that call (`act`: {ctx, st, project}).
 // Every word here that is an agent's (a name, a verdict) is put in as text.
-function strip(c) {
+function strip(c, act) {
   const v = c?.v, live = v?.live, w = v?.workflow;
   if (!w || !live) return null;
   const has = live.has, rows = [];
@@ -75,11 +97,20 @@ function strip(c) {
     ? [h('span', { class: 'wf-dot', 'aria-hidden': 'true' }), h('b', {}, has.name), h('span', {}, 'has the work'), h('span', { class: 'muted' }, `from ${has.from}, ${since(c, has.at)} ago`)]
     : h('span', { class: 'muted' }, 'Nothing has passed along a line since the workflow was saved.')));
   for (const l of live.lines || []) {
-    if (l.kind !== 'review' || (!l.round && !l.stopped)) continue;
-    const parts = [h('b', {}, `Round ${l.round}${w.rounds ? ` of ${w.rounds}` : ''}`), h('span', { class: 'muted' }, `${l.from} to ${l.to}`)];
+    if (l.kind !== 'review' || (!l.round && !l.stopped && !l.again)) continue;
+    // `limit`: the workflow's number and what was allowed on top of it.
+    const limit = l.limit ?? w.rounds, job = l.again ? `a new job from ${l.again.by === 'you' ? 'you' : l.again.by}` : '';
+    const parts = l.round || l.stopped
+      ? [h('b', {}, `Round ${l.round}${limit ? ` of ${limit}` : ''}`), h('span', { class: 'muted' }, `${l.from} to ${l.to}${l.more ? ` · ${l.more} more allowed by you` : ''}${job ? ` · counted since ${job}` : ''}`)]
+      : [h('b', {}, 'No round yet'), h('span', { class: 'muted wf-again' }, `${l.from} to ${l.to} · the count started again ${since(c, l.again.at)} ago, with ${job}`)];
     if (l.open_since) parts.push(h('span', {}, `${l.to} is to answer`), h('span', { class: 'muted' }, w.minutes ? `${Math.floor(msSince(c, l.open_since) / 60000)} of ${w.minutes} min` : `for ${since(c, l.open_since)}`));
-    if (l.stopped) parts.push(h('span', { class: 'wf-stopped' }, l.stopped === 'minutes' ? `Stopped: a round ran over its ${w.minutes} min.` : 'Stopped: the rounds are done.'), h('span', { class: 'muted' }, `Nothing more goes to ${l.to} for review until you save a change to the workflow.`));
-    rows.push(h('div', { class: 'wf-strip-row wf-round' + (l.stopped ? ' stopped' : ''), dataset: { line: `${l.from}>${l.to}` } }, parts));
+    if (l.stopped) {
+      const can = act && act.ctx.hasCap(act.st, 'workflow_allow');
+      parts.push(h('span', { class: 'wf-stopped' }, l.stopped === 'minutes' ? `Stopped: a round ran over its ${w.minutes} min.` : 'Stopped: the rounds are done.'),
+        h('span', { class: 'muted' }, `Nothing more goes to ${l.to} for review until you give ${l.from} a new job (write to ${l.from})${can ? ' or allow more rounds' : ''}.`),
+        can ? allowButtons(act.ctx, act.st, act.project, l) : null);
+    }
+    rows.push(h('div', { class: 'wf-strip-row wf-round' + (l.stopped ? ' stopped' : ''), dataset: { line: `${l.from}>${l.to}` } }, parts.filter(Boolean)));
     if (l.verdict) rows.push(h('div', { class: 'wf-strip-row wf-verdict' },
       h('span', { class: 'muted' }, `Last verdict, ${l.verdict.by} to ${l.from}, ${since(c, l.verdict.at)} ago:`),
       h('span', { class: 'wf-verdict-text', title: l.verdict.text || '' }, l.verdict.text ?? '(the message is no longer kept)')));
@@ -87,7 +118,7 @@ function strip(c) {
   return h('div', { class: 'workflow-strip', role: 'group', 'aria-label': `The workflow of ${v.project} as it is being used` }, rows);
 }
 // The strip for Watch, from what the button last asked.
-export function workflowStrip(ctx, st, project) { return ctx.hasCap(st, 'workflow') ? strip(seen.get(key(st, project))) : null; }
+export function workflowStrip(ctx, st, project) { return ctx.hasCap(st, 'workflow') ? strip(seen.get(key(st, project)), { ctx, st, project }) : null; }
 
 // The button on a project's layout and over its Watch: the workflow in a
 // few words, and the way to the diagram.
@@ -308,7 +339,7 @@ export function workflowPanel(ctx, st, project, order) {
           num('Review rounds', 'rounds', 'no limit'), num('Minutes a round', 'minutes', 'no limit'),
           h('label', { class: 'field grow' }, h('span', {}, 'Must pass before a stage moves on'), h('input', { class: 'mono', maxlength: 400, placeholder: 'a command, such as your tests', value: w.check || '', oninput: (e) => { if (e.target.value.trim()) w.check = e.target.value.trim(); else delete w.check; dirty = true; } }))),
         h('p', { class: 'muted small workflow-told' }, (counted
-          ? 'The station counts the review rounds along a review line and times each one: a round is work handed for review and the answer to it. After the last round, or once a round has run over its minutes, it hands nothing more on for review along that line and tells you; the answer to work already handed over is still delivered. It counts from when you save a change to this workflow, and only that starts the count again. '
+          ? 'The station counts the review rounds along a review line and times each one: a round is work handed for review and the answer to it. After the last round, or once a round has run over its minutes, it hands nothing more on for review along that line and tells you; the answer to work already handed over is still delivered. The rounds are a job\'s: the count starts again when you write to the agent whose work is reviewed, when an agent that is not one of its reviewers gives it a task, and when you save a change here. You can also allow a stopped line more rounds, where the workflow is shown. Neither agent on a review line can start its count again or allow itself more. '
           : 'The rounds and the minutes are counted by the station along a review line that is held to. What is drawn here has none, so they are only told to the agents. ')
           + 'The writer is told to the agents and not held to. Of the command they are told only that there is one, and to ask you for it: its text stays with you and the project\'s file, and it is never run.'),
         h('div', { class: 'row end' },
@@ -329,7 +360,7 @@ export function workflowPanel(ctx, st, project, order) {
     function paint() {
       const c = seen.get(key(st, project)), live = c?.v?.live, last = lastUsed(live);
       const of = (l) => (l && live?.lines?.find(x => x.from === l.from && x.to === l.to)) || null;
-      root.querySelector('.workflow-strip-slot')?.replaceChildren(...[strip(c)].filter(Boolean));
+      root.querySelector('.workflow-strip-slot')?.replaceChildren(...[strip(c, { ctx, st, project })].filter(Boolean));
       for (const path of root.querySelectorAll('path.wf-line[data-i]')) {
         const i = Number(path.dataset.i), l = w.line[i], lv = of(l), lit = !!lv && lv === last;
         if (!l) continue;
@@ -344,7 +375,7 @@ export function workflowPanel(ctx, st, project, order) {
       root.querySelectorAll('.workflow-row:not(.add)').forEach((row, i) => {
         const chip = row.querySelector('.wf-row-live'), lv = of(w.line[i]);
         if (!chip) return;
-        const words = [lv?.round ? `round ${lv.round}${c.v.workflow?.rounds ? ` of ${c.v.workflow.rounds}` : ''}` : '', lv?.stopped ? 'stopped at its limit' : lv?.open_since ? 'waits for its answer' : '', lv && lv === last ? 'last used' : ''].filter(Boolean);
+        const limit = lv?.limit ?? c.v.workflow?.rounds, words = [lv?.round ? `round ${lv.round}${limit ? ` of ${limit}` : ''}` : '', lv?.stopped ? 'stopped at its limit' : lv?.open_since ? 'waits for its answer' : '', lv && lv === last ? 'last used' : ''].filter(Boolean);
         chip.textContent = words.join(' · ');
         chip.hidden = !words.length;
         chip.classList.toggle('stopped', !!lv?.stopped);

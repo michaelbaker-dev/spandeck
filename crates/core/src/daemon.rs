@@ -3451,6 +3451,8 @@ impl Daemon {
         // A project's workflow: the `workflow.` calls, and its lines held
         // to (workflow.rs).
         caps.push(crate::workflow::CAP);
+        // And has `workflow.allow` (the owner allows a line more rounds).
+        caps.push(crate::workflow::CAP_ALLOW);
         // An update or install of an agent program is a job this station
         // keeps (`agents.status` rows carry `job` and `latest`), and
         // `agents.check` asks whether each is the newest.

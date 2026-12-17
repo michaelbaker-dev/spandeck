@@ -33,6 +33,18 @@ enum Road {
     Completes,
 }
 
+/// Whose words a message is. The station writes notes in the owner's name
+/// (a role, a workflow, a review loop's findings) with the owner's
+/// authority; they are not the owner's own hand, and a project's workflow
+/// does not take one for a new job (workflow.rs, `workflow_job`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Written {
+    /// By whoever called `msg.send` or `msg.reply`, or reported a task.
+    ByCaller,
+    /// By this station, for the caller it names.
+    ByStation,
+}
+
 fn not_linked(own: &str, other: &str) -> Error {
     Error::Denied(not_linked_text(own, other))
 }
@@ -256,6 +268,10 @@ impl Daemon {
             .unwrap_or_else(|_| pane.to_string())
     }
 
+    /// A message this station writes itself, in the name of the caller it
+    /// is given (a note "From the owner" when a role or a workflow is set,
+    /// a review loop's findings). What a caller sends with its own hand
+    /// goes by `msg_send_marked`.
     #[allow(clippy::too_many_arguments)]
     pub async fn msg_send(
         &self,
@@ -267,12 +283,23 @@ impl Daemon {
         thread: Option<String>,
         task: Option<String>,
     ) -> Result<Value> {
-        self.msg_send_marked(caller, to, kind, body, refs, thread, task, None)
-            .await
+        self.msg_send_inner(
+            caller,
+            to,
+            kind,
+            body,
+            refs,
+            thread,
+            task,
+            None,
+            Road::Plain,
+            Written::ByStation,
+        )
+        .await
     }
 
-    /// `msg_send` for a request that carries an id: `mark` is written with
-    /// the message (relay.rs, `send_marked`).
+    /// The caller's own `msg.send` (rpc.rs). `mark` is written with the
+    /// message for a request that carries an id (relay.rs, `send_marked`).
     #[allow(clippy::too_many_arguments)]
     pub async fn msg_send_marked(
         &self,
@@ -295,6 +322,7 @@ impl Daemon {
             task,
             mark,
             Road::Plain,
+            Written::ByCaller,
         )
         .await
     }
@@ -319,6 +347,7 @@ impl Daemon {
             Some(task.to_string()),
             None,
             Road::Completes,
+            Written::ByCaller,
         )
         .await
     }
@@ -335,6 +364,7 @@ impl Daemon {
         task: Option<String>,
         mark: Option<&SendMark>,
         road: Road,
+        written: Written,
     ) -> Result<Value> {
         // A station named by a name it had before is that station.
         let to = &self.address_now(to);
@@ -352,6 +382,9 @@ impl Daemon {
         // An agent's message to a pane here: once it is stored, the
         // project's workflow is told which line it passed along.
         let mut passes: Option<(String, Arc<PaneEntry>)> = None;
+        // A new job for a pane here, and the agent's pane that gave it
+        // (None: the owner).
+        let mut job: Option<(Arc<PaneEntry>, Option<String>)> = None;
         let mut recipient = to.to_string();
         if remote {
             let dest = station.unwrap_or_default();
@@ -419,6 +452,17 @@ impl Daemon {
             if let (true, Some(from)) = (agent, &caller.pane) {
                 passes = Some((from.clone(), target.clone()));
             }
+            // A new job for the pane: what the owner writes to it with
+            // their own hand, or a task another agent gives it (not the
+            // answer to one). The count of its review rounds starts again
+            // (workflow.rs, which says whose task does that).
+            if caller.authority == Authority::Owner && written == Written::ByCaller {
+                job = Some((target.clone(), None));
+            } else if let (true, Some(from), "task", false) =
+                (agent, &caller.pane, kind, road == Road::Completes)
+            {
+                job = Some((target.clone(), Some(from.clone())));
+            }
             // Mail is kept by name, and every project may have a pane of
             // this name: what was written as a bare name is stored as the
             // pane's full name, so no other project's pane is shown it.
@@ -453,6 +497,9 @@ impl Daemon {
         }
         if let Some((from, target)) = &passes {
             self.workflow_passed(from, target, &env.id);
+        }
+        if let Some((target, giver)) = &job {
+            self.workflow_job(target, giver.as_deref());
         }
         // For a pane here: its agent is told now if it is idle (wake.rs).
         if let Some(pane) = &local_pane {
@@ -599,6 +646,7 @@ impl Daemon {
             orig.task.clone(),
             mark,
             road,
+            Written::ByCaller,
         )
         .await
     }
