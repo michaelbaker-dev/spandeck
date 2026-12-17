@@ -45,7 +45,7 @@ Read `DECISIONS.md` before changing anything. It wins over every other document.
 
 ## Status
 
-Version 0.4.38. It is built on one Linux arm64 machine and tested there and in CI on
+Version 0.4.39. It is built on one Linux arm64 machine and tested there and in CI on
 macOS, Linux and Windows, and is in daily use on a fleet of Linux machines, Macs and one
 Windows 11 PC, mostly from a phone. Windows is new since 0.3.0 and its programs are not
 code-signed yet: where Smart App Control is on, Windows blocks them. It is young: see
@@ -273,7 +273,7 @@ Workspaces, the other kind of tab, are kept in the browser only and can hold any
 
 **Workflow.** A project's **Workflow** button, on its layouts and over its Watch, opens a
 diagram: a box for each of the project's agents and one for you, and a line for who hands
-work to whom. Start from a shape (builder and reviewer; plan, build, review; lead and
+work to whom. The boxes stand as the layout's panes do, from the left. Start from a shape (builder and reviewer; plan, build, review; lead and
 workers; free), drag from a box to another to join them (or press one, then the other),
 press a line to make it one-way, two-way or a review, and press a box's role to give that
 agent another. Under the picture the same lines are a list, which is all of it on a phone.
