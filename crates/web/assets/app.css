@@ -529,6 +529,30 @@ button.agent-row:hover { border-color: var(--blue); }
   .watch-strip { flex: 0 1 auto; max-height: none; min-height: 0; }
   .watch-open { display: none; }
 }
+/* Watch where it is short: two tabs, Agents and Conversation, and the one
+   chosen has the room (a review of 0.4.39, A-10: on a folding phone's outer
+   screen on its side the conversation had 23px under its agents). What is
+   measured is the Watch itself, not the screen: where its own room (inside
+   its edges) is under 340px tall, where four agents leave the conversation some
+   120px or less, and where its two parts stand one over the other (a window under
+   1000px wide, and any cell of a layout). Side by side, and where there is
+   room, it is as it was. Which tab is `on-agents` on the Watch (app.js).
+   Under Agents nothing is left out: the Workflow button, the agents and the
+   Open buttons are one list that scrolls. */
+.watch { container: watch / size; }
+.watch-tabs { display: none; flex: none; gap: 6px; }
+.watch-tab { flex: 1 1 0; min-width: 0; justify-content: center; gap: 6px; background: none; color: var(--muted); }
+.watch-tab[aria-selected="true"] { color: var(--text); font-weight: 600; border-color: var(--blue-line); background: var(--sel-bg); }
+.watch-tab.attn .watch-tab-calls { color: var(--amber); font-weight: 600; }
+@media (pointer: coarse) { .watch-tab { min-height: 44px; } }
+@media (max-width: 999px) {
+  @container watch (max-height: 340px) {
+    .watch > .watch-tabs { display: flex; }
+    .watch:not(.on-agents) > .watch-side, .watch.on-agents > .watch-talk { display: none; }
+    .watch.on-agents > .watch-side { display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+    .watch.on-agents .watch-strip, .watch.on-agents .watch-workflow, .watch.on-agents .watch-open { flex: none; max-height: none; overflow: visible; }
+  }
+}
 /* The lines between panes of a layout that are talking */
 .workspace { position: relative; }
 .links { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1; overflow: visible; }
@@ -1271,6 +1295,11 @@ html.kbd .chat-card.held > .ask-opts, html.kbd .chat-card.held > .ask-plan { fle
    Every colour is one of the theme's. ---- */
 body { --files-w: 440px; }
 body.files-open #app { margin-right: var(--files-w); }
+/* Where the pane it was opened for would be left less than a pane's least
+   width, the panel has that pane's whole room, and the pane has it back when
+   the panel is closed (files.js, `place`, which also says where that is). */
+body.files-open.files-whole #app { margin-right: 0; }
+#files-panel.fx-whole { border-right: 1px solid var(--line); animation: none; } #files-panel.fx-whole .fx-grip { display: none; }
 #files-panel { position: fixed; top: 0; right: 0; bottom: 0; width: var(--files-w); z-index: 40; display: flex; flex-direction: column; min-width: 0; background: var(--panel); color: var(--text); border-left: 1px solid var(--line); padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) 0; animation: fx-in .16s ease-out; }
 @keyframes fx-in { from { transform: translateX(28px); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { #files-panel { animation: none; } }
@@ -1371,6 +1400,7 @@ body.fx-sizing { cursor: col-resize; }
 .strip-cwd.opens:focus-visible, .chat-cwd.opens:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
 /* A touch screen: a tap opens, so rows are tall enough for a finger. */
 .fx-touch .fx-cols { display: none; } .fx-touch .fx-row { min-height: 46px; }
+@media (pointer: coarse) { .fx-close { min-width: 44px; min-height: 44px; justify-content: center; } }
 @media (max-width: 760px) {
   body.files-open #app { margin-right: 0; }
   #files-panel { left: 0; width: auto; top: var(--vv-top, 0px); bottom: auto; height: var(--vv-height, 100dvh); border-left: none; padding-left: env(safe-area-inset-left); background: var(--bg); }
@@ -1456,6 +1486,13 @@ button.gchip { cursor: pointer; } button.gchip:hover:not(:disabled) { border-col
 .view-cell .watch-strip { flex: none; max-height: 45%; min-height: 0; }
 .view-cell .watch-open { display: none; }
 .view-cell .watch-msg { min-width: min(60%, 200px); }
+/* (Short, it is two tabs, as above: a cell's Watch is one column at every width.) */
+@container watch (max-height: 340px) {
+  .view-cell .watch > .watch-tabs { display: flex; }
+  .view-cell .watch:not(.on-agents) > .watch-side, .view-cell .watch.on-agents > .watch-talk { display: none; }
+  .view-cell .watch.on-agents > .watch-side { display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+  .view-cell .watch.on-agents .watch-strip, .view-cell .watch.on-agents .watch-workflow { flex: none; max-height: none; overflow: visible; }
+}
 /* A narrow cell lists names only, as a phone does. */
 @container (max-width: 430px) { .view-cell .fx-cols, .view-cell .fx-size, .view-cell .fx-when { display: none; } .view-count { display: none; } }
 .view-flash { outline: 2px solid var(--blue); outline-offset: -2px; }
@@ -1718,6 +1755,18 @@ path.wf-line, path.wf-hit { fill: none; }
 
 /* A layout's row of buttons says there is more to the side, as the top bar
    does. */
+/* A layout on a screen used with a finger and wider than a phone (app.js,
+   `layoutView`; a review of 0.4.39, B-10). Where its panes would be narrower
+   than a pane's least width they are one at a time, with a tab for each; and
+   while a keyboard is up the pane being typed in has the layout's room: the
+   tabs and the layout's own row step aside for it, as the bar at the top
+   does, and are back with the keyboard down. */
+.lay-tabs { flex: none; display: flex; gap: 6px; padding: 4px 8px; background: var(--panel); border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; } .lay-tabs::-webkit-scrollbar { display: none; }
+.lay-tab { flex: 1 1 0; min-width: 96px; min-height: 44px; justify-content: center; gap: 6px; background: none; color: var(--muted); }
+.lay-tab-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lay-tab.on { color: var(--text); font-weight: 600; border-color: var(--blue-line); background: var(--sel-bg); }
+.lay-tab.attn { border-color: var(--amber-line); }
+#app.kbd .lay-tabs, #app.kbd .lay-typing > .lay-head { display: none; }
 .lay-head.slides.more-right { -webkit-mask-image: linear-gradient(to left, transparent, #000 44px); mask-image: linear-gradient(to left, transparent, #000 44px); }
 .lay-head.slides.more-left { -webkit-mask-image: linear-gradient(to right, transparent, #000 44px); mask-image: linear-gradient(to right, transparent, #000 44px); }
 .lay-head.slides.more-left.more-right { -webkit-mask-image: linear-gradient(to right, transparent, #000 44px, #000 calc(100% - 44px), transparent); mask-image: linear-gradient(to right, transparent, #000 44px, #000 calc(100% - 44px), transparent); }

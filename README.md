@@ -766,6 +766,14 @@ finger, a folding phone opened out included; **Send** sends, and so does Ctrl or
 Enter. Such a screen also keeps finger-sized buttons and your reading size when it is
 wider than a phone. A menu never runs past the screen: it scrolls inside itself.
 
+On such a screen (a folding phone opened out), a layout gives the pane you are typing in
+all of its room while the keyboard is up, and the other panes are back when it goes down;
+and where the panes of a layout would be narrower than 300px each, they are shown one at
+a time with a tab for each, as on a phone. Where a pane would be left less than that
+beside the **Files** panel, on any screen, Files takes that pane's room and gives it back
+when it is closed. **Watch**, where it is short (a phone on its side, a short pane of a
+layout), is two tabs, **Agents** and **Conversation**.
+
 <p>
 <img src="docs/images/phone-list.png" width="300" alt="The deck on a phone: what needs you first, with Allow and Deny, then your sessions">
 <img src="docs/images/phone-terminal.png" width="300" alt="A pane's terminal on a phone, with the row of keys a phone keyboard lacks">

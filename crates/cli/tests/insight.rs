@@ -570,3 +570,770 @@ fn the_station_check_shows_a_text_to_share_and_copies_it() {
     );
     shot(&page, "station-check-share-phone.png");
 }
+
+/// What is measured for a Files panel beside a pane: the pane (`pane` is
+/// an expression for it), the panel, the pane's Send, and the list on the
+/// left.
+fn files_seen(page: &Page, pane: &str) -> Value {
+    page.js(&format!(r#"((pane) => {{
+        const r = (e) => (e ? (b => ({{ left: Math.round(b.left), right: Math.round(b.right), top: Math.round(b.top), bottom: Math.round(b.bottom), wide: Math.round(b.width) }}))(e.getBoundingClientRect()) : null);
+        if (!pane) return null;
+        const fx = document.getElementById('files-panel'), p = r(pane), f = r(fx), s = r(pane.querySelector('.chat-send'));
+        return {{ pane: p, files: f, send: s, side: r(document.querySelector('.sidebar')),
+            // How much of Send's width the panel lies over, and whether Send is inside its pane.
+            covered: f && s ? Math.max(0, Math.min(s.right, f.right) - Math.max(s.left, f.left)) : 0,
+            sendIn: !!s && s.wide > 0 && s.left >= p.left - 0.5 && s.right <= p.right + 0.5 && s.right <= innerWidth,
+            touch: matchMedia('(pointer: coarse)').matches }};
+    }})({pane})"#))
+}
+
+fn click(page: &Page, what: &str, el: &str) {
+    page.wait(
+        what,
+        &format!("(e => e && !e.disabled ? (e.dispatchEvent(new MouseEvent('click', {{bubbles: true, cancelable: true}})), true) : false)({el})"),
+    );
+}
+
+/// The least a pane is given beside something else (app.js, `PANE_LEAST`).
+const LEAST: i64 = 300;
+
+/// Files and a conversation, where there is room for one (ENHANCEMENTS.md,
+/// A-04). The panel stands at the right of the window and the panes give it
+/// its width. Before: on a folding phone opened out and on its side (1000
+/// by 585) that left the conversation 272px, and in a small window (800 by
+/// 600) 92px, with Send outside what was left. Now, where the pane would be
+/// left with less than a pane's least width, Files takes the pane's whole
+/// room and the pane has it back, as wide as it was, when Files is closed;
+/// where there is room for both it stands beside, as before. What is
+/// measured is the pane, not the window: in a layout of two panes in a
+/// window where one pane has room beside the panel, each of two has not.
+#[test]
+#[ignore = "merge tier: a station and a browser"]
+fn files_take_the_whole_pane_where_there_is_no_room_for_both() {
+    let s = Station::start("alpha");
+    let dir = s.root.join("home/mere");
+    std::fs::create_dir_all(dir.join("out")).unwrap();
+    std::fs::write(dir.join("survey.csv"), b"herons,9\n").unwrap();
+    let dir = std::fs::canonicalize(&dir).unwrap();
+    let spawn = |name: &str| {
+        let script = s.script_file(&json!({"steps": [{"prompt": "Count the herons"}, said("Nine herons, counted from the far bank."), {"turn_end": "ok"}], "on_input": [{"turn_end": "ok"}]}));
+        s.call(
+            "pane.spawn",
+            json!({"agent": "claude", "name": name, "program": FAKE, "args": ["--script", script], "cwd": dir}),
+        )["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let (lead, second) = (spawn("lead"), spawn("second"));
+    let page = Page::open(&s, 1280, 900);
+    let fx = "document.getElementById('files-panel')";
+    let one = "document.querySelector('.chat-pane')";
+    // What is not as it should be, at every size: said together at the end.
+    let mut wrong: Vec<String> = vec![];
+    let same = |a: &Value, b: &Value| {
+        ["left", "right", "top", "bottom"]
+            .iter()
+            .all(|k| (a[k].as_i64().unwrap() - b[k].as_i64().unwrap()).abs() <= 1)
+    };
+
+    // (name, width, height, a finger's screen, is there room for both)
+    for (n, (name, w, h, touch, room)) in [
+        ("folding phone, open, on its side", 1000, 585, true, false),
+        ("a small computer window", 800, 600, false, false),
+        ("a computer window", 1280, 720, false, true),
+    ]
+    .iter()
+    .enumerate()
+    {
+        size(&page, *w, *h, *touch);
+        page.goto("#/fleet");
+        page.wait("the fleet", "!document.querySelector('.chat-pane')");
+        page.goto(&format!("#/s/alpha/p/{lead}"));
+        page.wait(
+            "the conversation",
+            &format!("(v => !!v && v.log > 0 && v.box)({CHAT})"),
+        );
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let before = files_seen(&page, one);
+        assert_eq!(before["sendIn"], json!(true), "{name}: {before}");
+        click(
+            &page,
+            "the pane's folder",
+            "document.querySelector('.chat-pane .chat-cwd.opens')",
+        );
+        page.wait(
+            "the panel, with the folder's files",
+            &format!("[...({fx}?.querySelectorAll('.fx-row .fx-name') || [])].some(e => e.textContent === 'survey.csv')"),
+        );
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let v = files_seen(&page, one);
+        println!("{name}, Files open: {v}");
+        shot(&page, &format!("files-{n}.png"));
+        let whole = same(&v["files"], &before["pane"]);
+        // The one thing that must hold at every size: the conversation has
+        // a pane's least width beside the panel, or the panel has its room.
+        if !(v["pane"]["wide"].as_i64().unwrap() >= LEAST && v["covered"] == json!(0) || whole) {
+            wrong.push(format!(
+                "{name}: the conversation is {}px wide beside Files, and Files lies over {}px of Send: {v}",
+                v["pane"]["wide"], v["covered"]
+            ));
+        } else if whole == *room {
+            wrong.push(format!("{name}: {v}, before {before}"));
+        } else if *room {
+            // Beside, as before: the pane gave the panel its width.
+            assert!(
+                (v["files"]["left"].as_i64().unwrap() - v["pane"]["right"].as_i64().unwrap()).abs()
+                    <= 1
+                    && v["pane"]["wide"].as_i64().unwrap()
+                        == before["pane"]["wide"].as_i64().unwrap()
+                            - v["files"]["wide"].as_i64().unwrap()
+                    && v["sendIn"] == json!(true),
+                "{name}: {v}, before {before}"
+            );
+        } else {
+            // The whole pane and no more: the list on the left is still
+            // there, and the conversation under the panel is as wide as
+            // it was (nothing was fitted to a sliver).
+            assert!(
+                v["files"]["left"].as_i64().unwrap() >= v["side"]["right"].as_i64().unwrap()
+                    && v["pane"]["wide"] == before["pane"]["wide"],
+                "{name}: {v}, before {before}"
+            );
+            // The panel can be used there: a folder is opened in it.
+            click(
+                &page,
+                "the folder out",
+                &format!("[...{fx}.querySelectorAll('.fx-row')].find(r => r.querySelector('.fx-name')?.textContent === 'out')?.querySelector('.fx-tri')"),
+            );
+            // On a finger's screen Close is a finger's size.
+            if *touch {
+                let close = page.js(&format!("(b => [Math.round(b.width), Math.round(b.height)])({fx}.querySelector('.fx-close').getBoundingClientRect())"));
+                assert!(
+                    close[0].as_i64().unwrap() >= 44 && close[1].as_i64().unwrap() >= 44,
+                    "{name}: Close is {close}"
+                );
+            }
+        }
+        click(&page, "Close", &format!("{fx}.querySelector('.fx-close')"));
+        page.wait("the panel closed", &format!("!{fx}"));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let after = files_seen(&page, one);
+        assert!(
+            same(&after["pane"], &before["pane"]) && after["sendIn"] == json!(true),
+            "{name}, Files closed: {after}, before {before}"
+        );
+    }
+
+    // Two panes side by side in a window where one pane has room beside
+    // the panel: each of the two would be left 284px. Files takes the room
+    // of the pane it was opened for; the other keeps its own.
+    s.call(
+        "deck.layout.save",
+        json!({"layout": {"name": "pair", "tree": {"dir": "row", "ratio": 500,
+            "a": {"id": lead, "station": "alpha"}, "b": {"id": second, "station": "alpha"}}}}),
+    );
+    size(&page, 1280, 720, false);
+    page.goto("#/l/pair");
+    let pane =
+        |id: &str| format!("document.querySelector('.workspace .chat-pane[data-pane=\"{id}\"]')");
+    page.wait(
+        "both conversations",
+        &format!(
+            "!!{}?.querySelector('.chat-log p') && !!{}?.querySelector('.chat-log p')",
+            pane(&lead),
+            pane(&second)
+        ),
+    );
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let (a, b) = (
+        files_seen(&page, &pane(&lead)),
+        files_seen(&page, &pane(&second)),
+    );
+    click(
+        &page,
+        "the first pane's folder",
+        &format!("{}.querySelector('.chat-cwd.opens')", pane(&lead)),
+    );
+    page.wait(
+        "the panel, with the folder's files",
+        &format!("[...({fx}?.querySelectorAll('.fx-row .fx-name') || [])].some(e => e.textContent === 'survey.csv')"),
+    );
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let (v, other) = (
+        files_seen(&page, &pane(&lead)),
+        files_seen(&page, &pane(&second)),
+    );
+    println!("two panes, Files open for the first: {v}, the second {other}");
+    shot(&page, "files-pair.png");
+    if !(v["pane"]["wide"].as_i64().unwrap() >= LEAST || same(&v["files"], &a["pane"])) {
+        wrong.push(format!(
+            "two panes: the one Files was opened for is {}px wide beside it, the other {}px: {v}",
+            v["pane"]["wide"], other["pane"]["wide"]
+        ));
+    } else {
+        assert!(
+            same(&v["files"], &a["pane"])
+                && same(&other["pane"], &b["pane"])
+                && other["sendIn"] == json!(true),
+            "two panes: {v}, the second {other}, before {a} and {b}"
+        );
+    }
+    click(&page, "Close", &format!("{fx}.querySelector('.fx-close')"));
+    page.wait("the panel closed", &format!("!{fx}"));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let (v, other) = (
+        files_seen(&page, &pane(&lead)),
+        files_seen(&page, &pane(&second)),
+    );
+    assert!(
+        same(&v["pane"], &a["pane"]) && same(&other["pane"], &b["pane"]),
+        "two panes, Files closed: {v} and {other}, before {a} and {b}"
+    );
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+
+    // Open over a pane, and the window made wide enough for both: beside
+    // it. Made narrow again: over it again.
+    size(&page, 800, 600, false);
+    page.goto(&format!("#/s/alpha/p/{lead}"));
+    page.wait(
+        "the conversation",
+        &format!("(v => !!v && v.log > 0 && v.box)({CHAT})"),
+    );
+    click(
+        &page,
+        "the pane's folder",
+        "document.querySelector('.chat-pane .chat-cwd.opens')",
+    );
+    let over = format!("(r => (f => !!f && Math.abs(f.left - r.left) <= 1 && Math.abs(f.right - r.right) <= 1)({fx}?.getBoundingClientRect()))({one}.getBoundingClientRect())");
+    let beside = format!("(r => (f => !!f && Math.abs(f.left - r.right) <= 1 && r.width >= {LEAST})({fx}?.getBoundingClientRect()))({one}.getBoundingClientRect())");
+    page.wait("the panel over the pane", &over);
+    size(&page, 1280, 720, false);
+    page.wait("the panel beside the pane, in a wider window", &beside);
+    size(&page, 800, 600, false);
+    page.wait("the panel over the pane again", &over);
+}
+
+/// What of a Watch is in sight: its agents, its conversation, and its two
+/// tabs where it has them. `WATCH_EL` is the Watch on screen.
+const WATCH_EL: &str =
+    "[...document.querySelectorAll('.watch')].find(e => e.getBoundingClientRect().height > 0)";
+fn watch_seen(page: &Page) -> Value {
+    page.js(&format!(r#"((w) => {{
+        if (!w) return null;
+        const vv = window.visualViewport, top = Math.round(vv.offsetTop), bottom = Math.round(vv.offsetTop + vv.height);
+        const r = (e) => e.getBoundingClientRect();
+        const tall = (e) => (e && r(e).height > 0 ? Math.round(Math.max(0, Math.min(r(e).bottom, bottom) - Math.max(r(e).top, top))) : 0);
+        const strip = w.querySelector('.watch-strip'), thread = w.querySelector('.watch-thread'), side = w.querySelector('.watch-side');
+        // Every agent can be reached: in sight, or by scrolling what holds them.
+        const scroller = [side, strip].find(e => r(e).height > 0 && e.scrollHeight > e.clientHeight + 1);
+        const insight = (e) => r(e).height > 0 && r(e).top >= top - 0.5 && r(e).bottom <= bottom + 0.5;
+        const rows = [...w.querySelectorAll('.watch-agent')], at = scroller ? scroller.scrollTop : 0;
+        const reach = rows.length > 0 && rows.every(a => {{ if (scroller) a.scrollIntoView({{ block: 'nearest' }}); return insight(a); }});
+        if (scroller) scroller.scrollTop = at;
+        const tabs = [...w.querySelectorAll('.watch-tabs [role=tab]')].filter(t => r(t).height > 0);
+        return {{ watch: tall(w), wide: Math.round(r(w).width), agents: tall(strip), side: tall(side), thread: tall(thread), reach,
+            rows: w.querySelectorAll('.watch-agent').length, msgs: w.querySelectorAll('.watch-msg').length,
+            tabs: tabs.map(t => t.textContent.trim()), on: tabs.find(t => t.getAttribute('aria-selected') === 'true')?.textContent.trim() || null,
+            tabTall: tabs.length ? Math.min(...tabs.map(t => Math.round(r(t).height))) : 0 }};
+    }})({WATCH_EL})"#))
+}
+
+/// Watch where it is short (ENHANCEMENTS.md, A-10). Watch is its agents
+/// and, under them, what they say to each other. Before: on a folding
+/// phone's outer screen on its side (594 by 368) the agents and the Open
+/// buttons took the room, and the conversation had 25 of the Watch's 229px. Now,
+/// where the Watch is short and its two parts stand one over the other, it
+/// has two tabs, Agents and Conversation, and the one chosen has the room;
+/// where there is room it is as it was. In a layout's cell too.
+#[test]
+#[ignore = "merge tier: a station and a browser"]
+fn watch_is_two_tabs_where_it_is_short() {
+    let s = Station::start("alpha");
+    let dir = s.root.join("home/proj");
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = std::fs::canonicalize(&dir).unwrap();
+    s.call(
+        "project.new",
+        json!({"path": dir, "panes": [{"name": "dev", "agent": "shell"}], "open": true}),
+    );
+    for name in ["claude", "builder", "reviewer"] {
+        s.fake(
+            json!({"steps": [{"wait_file": "go"}, {"turn_end": "Done."}]}),
+            json!({"name": name, "project": "proj", "cwd": dir}),
+        );
+    }
+    let dev = s
+        .call("pane.list", json!({}))
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == json!("dev"))
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let says: Vec<Value> = (0..6)
+        .map(|i| json!({"rpc": {"method": "msg.send", "params": {"to": "claude", "kind": "question", "body": format!("Question {i}: three wide shots still use the first-round layout. Keep them, or cut them to the new one?")}}}))
+        .collect();
+    s.fake(
+        json!({"steps": says}),
+        json!({"name": "critic", "project": "proj", "cwd": dir}),
+    );
+    let page = Page::open(&s, 1280, 900);
+    let mut wrong: Vec<String> = vec![];
+    let open = |page: &Page, at: &str| {
+        page.goto("#/fleet");
+        page.wait("the fleet", &format!("!{WATCH_EL}"));
+        page.goto(at);
+        page.wait(
+            "the Watch, with its agents and what they said",
+            &format!("(w => !!w && w.querySelectorAll('.watch-agent').length === 4 && w.querySelectorAll('.watch-msg').length === 6)({WATCH_EL})"),
+        );
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    };
+    let tab = |page: &Page, says: &str| {
+        click(
+            page,
+            says,
+            &format!("[...{WATCH_EL}.querySelectorAll('.watch-tabs [role=tab]')].find(t => t.textContent.trim().startsWith('{says}'))"),
+        );
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    };
+
+    // (name, width, height, a finger's screen, is it short)
+    for (n, (name, w, h, touch, short)) in [
+        ("folding phone, outer, on its side", 594, 368, true, true),
+        ("phone, on its side", 874, 402, true, true),
+        ("folding phone, outer, upright", 382, 580, true, false),
+        ("folding phone, open, upright", 780, 867, true, false),
+        ("a small computer window", 800, 600, false, false),
+        ("a computer window", 1280, 720, false, false),
+    ]
+    .iter()
+    .enumerate()
+    {
+        size(&page, *w, *h, *touch);
+        open(&page, "#/s/alpha/w/proj");
+        let v = watch_seen(&page);
+        println!("{name}: {v}");
+        shot(&page, &format!("watch-{n}.png"));
+        let (watch, thread, agents) = (
+            v["watch"].as_i64().unwrap(),
+            v["thread"].as_i64().unwrap(),
+            v["agents"].as_i64().unwrap(),
+        );
+        if !*short {
+            // As it was: both in sight, and no tabs. (The outer screen
+            // upright leaves the conversation 106px of 389: it is not
+            // short, and is not changed.)
+            if !(v["tabs"] == json!([]) && thread >= 100 && agents >= 40) {
+                wrong.push(format!("{name}, where there is room: {v}"));
+            }
+            continue;
+        }
+        // Short: the conversation has the Watch's room but for the tabs.
+        if thread < 120 || thread * 10 < watch * 6 {
+            wrong.push(format!(
+                "{name}: the conversation has {thread}px of the Watch's {watch}px, its agents {agents}px: {v}"
+            ));
+            continue;
+        }
+        assert_eq!(
+            (
+                v["tabs"].as_array().unwrap().len(),
+                v["on"].clone(),
+                v["agents"].clone()
+            ),
+            (2, json!("Conversation"), json!(0)),
+            "{name}: {v}"
+        );
+        assert!(
+            v["tabs"][0].as_str().unwrap().starts_with("Agents")
+                && (!*touch || v["tabTall"].as_i64().unwrap() >= 44),
+            "{name}: {v}"
+        );
+        // Agents: every one of them can be reached, and the room is theirs.
+        tab(&page, "Agents");
+        let a = watch_seen(&page);
+        println!("{name}, Agents: {a}");
+        shot(&page, &format!("watch-{n}-agents.png"));
+        assert!(
+            a["on"].as_str().unwrap().starts_with("Agents")
+                && a["thread"] == json!(0)
+                && a["side"].as_i64().unwrap() * 10 >= watch * 6
+                && a["reach"] == json!(true)
+                && a["rows"] == json!(4),
+            "{name}, Agents: {a}"
+        );
+        // The tab chosen is kept when the page is drawn again for new data.
+        let draws = page.js("document.documentElement.dataset.draws");
+        s.call(
+            "pane.rename",
+            json!({"pane": dev, "name": format!("dev-{n}")}),
+        );
+        page.wait(
+            "the page drawn again",
+            &format!("document.documentElement.dataset.draws !== {draws}"),
+        );
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let again = watch_seen(&page);
+        assert!(
+            again["on"].as_str().unwrap().starts_with("Agents") && again["thread"] == json!(0),
+            "{name}, drawn again: {again}"
+        );
+        tab(&page, "Conversation");
+        let c = watch_seen(&page);
+        assert!(
+            c["on"] == json!("Conversation")
+                && c["thread"].as_i64().unwrap() == thread
+                && c["agents"] == json!(0),
+            "{name}, Conversation again: {c}"
+        );
+    }
+
+    // In a layout's cell that is short (over a pane, in a window 585 tall).
+    s.call(
+        "project.layout.save",
+        json!({"project": "proj", "layout": {"name": "studio", "tree": {"dir": "col", "ratio": 500,
+            "a": {"id": "view.watch.w1"}, "b": {"pane": "claude"}}}}),
+    );
+    for (name, w, h, short) in [
+        ("a cell in a short window", 1100, 585, true),
+        ("a cell in a tall window", 1100, 1000, false),
+    ] {
+        size(&page, w, h, false);
+        open(&page, "#/s/alpha/l/proj/studio");
+        let v = watch_seen(&page);
+        println!("{name}: {v}");
+        shot(&page, &format!("watch-cell-{short}.png"));
+        let (watch, thread) = (v["watch"].as_i64().unwrap(), v["thread"].as_i64().unwrap());
+        if short && (thread < 120 || thread * 10 < watch * 6) {
+            wrong.push(format!(
+                "{name}: the conversation has {thread}px of the Watch's {watch}px: {v}"
+            ));
+        } else if short != (v["tabs"].as_array().unwrap().len() == 2)
+            || (!short && (thread < 120 || v["agents"].as_i64().unwrap() < 40))
+        {
+            wrong.push(format!("{name}: {v}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What of a layout is on screen: the room its panes share, each pane's
+/// width, the tabs where the panes are one at a time, and what is being
+/// typed in.
+fn layout_seen(page: &Page) -> Value {
+    page.js(r#"(() => {
+        const ws = document.querySelector('.workspace');
+        if (!ws) return null;
+        const vv = window.visualViewport, top = Math.round(vv.offsetTop), bottom = Math.round(vv.offsetTop + vv.height);
+        const r = (e) => e.getBoundingClientRect();
+        const seen = (e) => !!e && r(e).height > 0 && r(e).top >= top - 0.5 && r(e).bottom <= bottom + 0.5 && r(e).left >= -0.5 && r(e).right <= innerWidth + 0.5;
+        const tall = (e) => (e && r(e).height > 0 ? Math.round(Math.max(0, Math.min(r(e).bottom, bottom) - Math.max(r(e).top, top))) : 0);
+        const panes = [...ws.querySelectorAll('.pane, .view-cell')].filter(e => r(e).width > 0);
+        const tabs = [...document.querySelectorAll('.lay-tabs [role=tab]')].filter(t => r(t).height > 0);
+        const a = document.activeElement, typed = a?.closest?.('.workspace .pane');
+        return { room: Math.round(r(ws).width), tall: tall(ws), sight: bottom - top,
+            panes: panes.map(e => ({ id: e.dataset.pane || e.dataset.view, wide: Math.round(r(e).width), tall: tall(e) })),
+            tabs: tabs.map(t => t.textContent.trim()), on: tabs.find(t => t.getAttribute('aria-selected') === 'true')?.textContent.trim() || null,
+            tabTall: tabs.length ? Math.min(...tabs.map(t => Math.round(r(t).height))) : 0,
+            kbd: document.getElementById('app').classList.contains('kbd'),
+            typed: typed?.dataset.pane || null, what: a ? String(a.className).split(' ')[0] : null, draft: typed?.querySelector('.chat-box')?.value ?? null,
+            box: seen(typed?.querySelector('.chat-box')), send: seen(typed?.querySelector('.chat-send')), log: tall(typed?.querySelector('.chat-log')),
+            cols: typed?.paneTerm?.term.cols ?? null };
+    })()"#)
+}
+
+/// A layout on a screen used with a finger and wider than a phone
+/// (ENHANCEMENTS.md, B-10). Before: on a folding phone opened out, the
+/// pane being typed in kept its share of the layout above the keyboard
+/// (354 of 712px on its side), and upright two panes stood side by side at
+/// 244px each, narrower than any phone. Now the pane being typed in has
+/// the layout's room while the keyboard is up, and the others are back when
+/// it goes down; and where a pane would be narrower than a pane's least
+/// width the layout shows one pane at a time, as a phone does, with a tab
+/// for each. A computer's layout is as its owner dragged it.
+#[test]
+#[ignore = "merge tier: a station and a browser"]
+fn a_layout_on_a_fingers_screen_gives_the_pane_typed_in_its_room() {
+    let s = Station::start("alpha");
+    let dir = s.root.join("home/mere");
+    std::fs::create_dir_all(&dir).unwrap();
+    let spawn = |name: &str| {
+        let script = s.script_file(&json!({"steps": [{"prompt": "Count the herons"}, said("Nine herons, counted from the far bank."), {"turn_end": "ok"}], "on_input": [{"turn_end": "ok"}]}));
+        s.call(
+            "pane.spawn",
+            json!({"agent": "claude", "name": name, "program": FAKE, "args": ["--script", script], "cwd": dir}),
+        )["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let (lead, second) = (spawn("lead"), spawn("second"));
+    let sh = s.call(
+        "pane.spawn",
+        json!({"agent": "shell", "name": "sh", "cwd": dir}),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let row = |name: &str, a: &str, b: &str| {
+        s.call(
+            "deck.layout.save",
+            json!({"layout": {"name": name, "tree": {"dir": "row", "ratio": 500,
+                "a": {"id": a, "station": "alpha"}, "b": {"id": b, "station": "alpha"}}}}),
+        );
+    };
+    row("pair", &lead, &second);
+    row("desk", &lead, &sh);
+    let page = Page::open(&s, 1280, 900);
+    let mut wrong: Vec<String> = vec![];
+    let chat =
+        |id: &str| format!("document.querySelector('.workspace .chat-pane[data-pane=\"{id}\"]')");
+    let open = |page: &Page, at: &str| {
+        page.goto("#/fleet");
+        page.wait("the fleet", "!document.querySelector('.workspace')");
+        page.goto(at);
+        page.wait(
+            "the layout",
+            "!!document.querySelector('.workspace .pane') && !!document.querySelector('.workspace .chat-log p')",
+        );
+        std::thread::sleep(std::time::Duration::from_millis(700));
+    };
+    let down = |page: &Page| {
+        page.js("document.activeElement.blur()");
+        keyboard(page, 0);
+        page.wait(
+            "the keyboard to be down",
+            "!document.getElementById('app').classList.contains('kbd')",
+        );
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    };
+    let wide = |v: &Value, id: &str| {
+        v["panes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == json!(id))
+            .map_or(0, |p| p["wide"].as_i64().unwrap())
+    };
+
+    // Opened out, on its side: two panes have room side by side.
+    size(&page, 1000, 585, true);
+    open(&page, "#/l/pair");
+    let rest = layout_seen(&page);
+    println!("on its side, at rest: {rest}");
+    assert!(
+        rest["panes"].as_array().unwrap().len() == 2
+            && wide(&rest, &lead) >= LEAST
+            && wide(&rest, &second) >= LEAST
+            && rest["tabs"] == json!([]),
+        "on its side, at rest: {rest}"
+    );
+    // One is typed in, and the keyboard comes up.
+    page.js(&format!(
+        "{}.querySelector('.chat-box').focus()",
+        chat(&lead)
+    ));
+    keyboard(&page, 302);
+    page.type_str("half a thought");
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    let v = layout_seen(&page);
+    println!("on its side, typing: {v}");
+    shot(&page, "layout-typing.png");
+    assert_eq!(
+        (
+            v["kbd"].clone(),
+            v["typed"].clone(),
+            v["what"].clone(),
+            v["draft"].clone()
+        ),
+        (
+            json!(true),
+            json!(lead),
+            json!("chat-box"),
+            json!("half a thought")
+        ),
+        "on its side, typing: {v}"
+    );
+    if v["panes"].as_array().unwrap().len() != 1
+        || (wide(&v, &lead) - v["room"].as_i64().unwrap()).abs() > 1
+    {
+        wrong.push(format!(
+            "on its side, a keyboard up: the pane typed in is {}px of the layout's {}px, with {} beside it: {v}",
+            wide(&v, &lead),
+            v["room"],
+            v["panes"].as_array().unwrap().len() - 1
+        ));
+    } else {
+        assert!(
+            v["box"] == json!(true) && v["send"] == json!(true) && v["log"].as_i64().unwrap() >= 90,
+            "on its side, typing: {v}"
+        );
+    }
+    // The keyboard goes down: the others are back where they were, and
+    // what was written is still in its box.
+    down(&page);
+    let back = layout_seen(&page);
+    assert!(
+        back["panes"].as_array().unwrap().len() == 2
+            && wide(&back, &lead) == wide(&rest, &lead)
+            && wide(&back, &second) == wide(&rest, &second),
+        "on its side, the keyboard down: {back}, at rest {rest}"
+    );
+    assert_eq!(
+        page.js(&format!("{}.querySelector('.chat-box').value", chat(&lead))),
+        json!("half a thought")
+    );
+    page.js(&format!("(b => {{ b.value = ''; b.dispatchEvent(new Event('input', {{ bubbles: true }})); return true; }})({}.querySelector('.chat-box'))", chat(&lead)));
+
+    // A terminal typed in has the room too, and is fitted to it; it has
+    // its own size back afterwards.
+    open(&page, "#/l/desk");
+    let term = format!("document.querySelector('.workspace .pane[data-pane=\"{sh}\"]')");
+    page.wait(
+        "the terminal",
+        &format!("!!{term}?.paneTerm?.term.cols && !!{term}.querySelector('.xterm-rows')"),
+    );
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    page.js(&format!("({term}.paneTerm.focus(), true)"));
+    let rest = layout_seen(&page);
+    assert_eq!(
+        rest["typed"],
+        json!(sh),
+        "the terminal has the keys: {rest}"
+    );
+    keyboard(&page, 302);
+    std::thread::sleep(std::time::Duration::from_millis(900));
+    let v = layout_seen(&page);
+    println!("on its side, a terminal typed in: {v}, at rest {rest}");
+    shot(&page, "layout-typing-term.png");
+    if v["panes"].as_array().unwrap().len() != 1
+        || (wide(&v, &sh) - v["room"].as_i64().unwrap()).abs() > 1
+    {
+        wrong.push(format!(
+            "on its side, a keyboard up: the terminal typed in is {}px of the layout's {}px, {} columns: {v}",
+            wide(&v, &sh),
+            v["room"],
+            v["cols"]
+        ));
+    } else {
+        assert!(
+            v["typed"] == json!(sh)
+                && v["cols"].as_i64().unwrap() > rest["cols"].as_i64().unwrap() + 20,
+            "a terminal typed in: {v}, at rest {rest}"
+        );
+    }
+    down(&page);
+    let cols = page.wait(
+        "both panes again, the terminal at its own size",
+        &format!("document.querySelectorAll('.workspace .pane').length === 2 && {term}?.paneTerm?.term.cols"),
+    );
+    assert_eq!(
+        cols, rest["cols"],
+        "the terminal's columns, the keyboard down"
+    );
+
+    // Opened out, upright: two panes side by side would be 244px each.
+    size(&page, 780, 867, true);
+    open(&page, "#/l/pair");
+    let v = layout_seen(&page);
+    println!("upright: {v}");
+    shot(&page, "layout-one.png");
+    let narrowest = v["panes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["wide"].as_i64().unwrap())
+        .min()
+        .unwrap();
+    if narrowest < LEAST {
+        wrong.push(format!(
+            "upright: {} panes side by side, the narrowest {narrowest}px: {v}",
+            v["panes"].as_array().unwrap().len()
+        ));
+    } else {
+        // One at a time, a tab for each, a finger's size.
+        assert_eq!(
+            (
+                v["panes"].as_array().unwrap().len(),
+                wide(&v, &lead),
+                v["tabs"].clone(),
+                v["on"].clone()
+            ),
+            (
+                1,
+                v["room"].as_i64().unwrap(),
+                json!(["lead", "second"]),
+                json!("lead")
+            ),
+            "upright: {v}"
+        );
+        assert!(v["tabTall"].as_i64().unwrap() >= 44, "upright: {v}");
+        click(
+            &page,
+            "the second pane's tab",
+            "[...document.querySelectorAll('.lay-tabs [role=tab]')].find(t => t.textContent.trim() === 'second')",
+        );
+        page.wait(
+            "the second pane",
+            &format!("!!{} && !{}", chat(&second), chat(&lead)),
+        );
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let v = layout_seen(&page);
+        assert_eq!(
+            (wide(&v, &second), v["on"].clone()),
+            (v["room"].as_i64().unwrap(), json!("second")),
+            "upright, the second tab: {v}"
+        );
+        // Typed in there: it is the one shown, and its box and Send are in sight.
+        page.js(&format!(
+            "{}.querySelector('.chat-box').focus()",
+            chat(&second)
+        ));
+        keyboard(&page, 430);
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        let v = layout_seen(&page);
+        println!("upright, typing: {v}");
+        shot(&page, "layout-one-typing.png");
+        assert!(
+            v["kbd"] == json!(true)
+                && v["typed"] == json!(second)
+                && v["what"] == json!("chat-box")
+                && v["box"] == json!(true)
+                && v["send"] == json!(true)
+                && v["log"].as_i64().unwrap() >= 90
+                && v["panes"].as_array().unwrap().len() == 1,
+            "upright, typing: {v}"
+        );
+        down(&page);
+        let v = layout_seen(&page);
+        assert_eq!(
+            (v["tabs"].clone(), v["on"].clone(), wide(&v, &second)),
+            (
+                json!(["lead", "second"]),
+                json!("second"),
+                v["room"].as_i64().unwrap()
+            ),
+            "upright, the keyboard down: {v}"
+        );
+        // Turned on its side there is room for both: they are side by side.
+        size(&page, 1000, 585, true);
+        page.wait("both panes", "document.querySelectorAll('.workspace .pane').length === 2 && !document.querySelector('.lay-tabs')");
+    }
+
+    // A computer's window of that size: its panes are as they were.
+    size(&page, 780, 867, false);
+    open(&page, "#/l/pair");
+    let v = layout_seen(&page);
+    println!("a computer's window, 780 wide: {v}");
+    assert!(
+        v["panes"].as_array().unwrap().len() == 2
+            && v["tabs"] == json!([])
+            && wide(&v, &lead) < LEAST,
+        "a computer's window: {v}"
+    );
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

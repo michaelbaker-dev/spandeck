@@ -49,6 +49,14 @@ const isPhone = () => matchMedia('(max-width: 760px)').matches;
 // comes up, no Shift+Enter worth the name, and needs its targets a finger's
 // size. What depends on the finger asks this one.
 const isTouch = () => matchMedia('(pointer: coarse)').matches;
+// The least a pane is given beside something else, in px: the least the
+// Files panel has always kept for itself, and narrower than any phone the
+// deck is drawn for. Where a pane would have less, what stands beside it
+// gives way instead: the Files panel takes the pane's room (files.js,
+// `place`), and on a screen used with a finger a layout shows its panes one
+// at a time (`layoutView`). Both measure the pane, not the window (a review
+// of 0.4.39, A-04 and B-10).
+const PANE_LEAST = 300;
 
 const S = {
   route: { view: 'fleet' },
@@ -3864,7 +3872,26 @@ function watchView(st, project, opts = {}) {
   k.prepend = false;
   const where = linked.length ? `${project} or ${linked.join(', ')}` : project;
   const earlier = (words) => h('button', { type: 'button', class: 'watch-earlier', disabled: k.asking, onclick: () => watchEarlier(st, k) }, k.asking ? 'Asking…' : words);
-  return h('div', { class: 'watch' },
+  // Where the Watch is short and its two parts stand one over the other (a
+  // phone on its side, a short cell of a layout), it is two tabs, and the
+  // one chosen has the room: the conversation first, since that is what had
+  // none (a review of 0.4.39, A-10: 23px of it on a folding phone's outer
+  // screen on its side). The tabs are always made; whether they show,
+  // and with them only one part, is the style sheet's, which measures the
+  // Watch itself (app.css, `@container watch`). Which tab is this Watch's
+  // own, kept while it is open.
+  const calls = agents.filter(p => ['needs_you', 'error'].includes(stateOf(p))).length;
+  const tabOf = (name, ...says) => h('button', { type: 'button', class: 'watch-tab' + (name === 'agents' && calls ? ' attn' : ''), role: 'tab', 'aria-selected': String((k.tab || 'talk') === name), dataset: { tab: name, keep: `watchtab:${k.key}:${name}` },
+    onclick: (e) => {
+      k.tab = name;
+      const w = e.currentTarget.closest('.watch');
+      w.classList.toggle('on-agents', name === 'agents');
+      for (const b of w.querySelectorAll(':scope > .watch-tabs > .watch-tab')) b.setAttribute('aria-selected', String(b.dataset.tab === name));
+    } }, says);
+  return h('div', { class: 'watch' + (k.tab === 'agents' ? ' on-agents' : '') },
+    h('div', { class: 'watch-tabs', role: 'tablist', 'aria-label': `Watch ${project}` },
+      tabOf('agents', 'Agents', h('span', { class: 'muted' }, agents.length), calls ? h('span', { class: 'watch-tab-calls' }, calls === 1 ? '1 needs you' : `${calls} need you`) : null),
+      tabOf('talk', 'Conversation')),
     h('div', { class: 'watch-side' },
       (b => (b ? h('div', { class: 'watch-workflow' }, b) : null))(workflowButton(workflowCtx, st, project, 'name')),
       h('div', { class: 'watch-strip', role: 'list', 'aria-label': `Agents in ${project}` }, agents.length ? agents.map(row) : h('p', { class: 'muted watch-none' }, `No agent is running in ${where}.`)),
@@ -3935,6 +3962,60 @@ let layCtx = null;             // the layout on screen: how it names, finds and 
 let dragState = null;
 let dragEnded = 0;             // when the last drag from the list finished
 let autoArrange = false;       // Arrange was turned on by a drag from the list, and ends with it
+// On a screen used with a finger and wider than a phone (a folding phone
+// opened out; a review of 0.4.39, B-10), a layout gives way in two places:
+//   - While a keyboard is up, the pane being typed in has the layout's
+//     whole room, and the others are back when the keyboard goes down
+//     (`layTyped`: which pane, set by `layoutTyping` as the page is fitted).
+//   - Where a pane would be narrower than a pane's least width, the layout
+//     shows one pane at a time, as a phone does, with a tab for each
+//     (`layOne`: the layout drawn so). Which pane is the one a phone would
+//     show (`phoneAt`), so turning or folding the screen keeps the place.
+// A computer's layout is as its owner dragged it: the line between two
+// panes is dragged with a mouse, and what was made narrow can be made wide.
+let layTyped = null;           // { key, ref }: the layout on screen, and its pane being typed in with a keyboard up
+let layOne = null;             // { key, narrow }: how the layout on screen was drawn
+const GUTTER = 5;              // the line between two panes (app.css, `.gutter`)
+// The narrowest a pane of `node` is drawn in a room `wide` across: the two
+// sides of a row share it by the split's ratio, less the line between them.
+function leastWide(node, wide) {
+  if (!shows(node)) return Infinity;
+  if (isLeaf(node)) return wide;
+  if (!(shows(node.a) && shows(node.b))) return leastWide(shows(node.a) ? node.a : node.b, wide);
+  if (node.dir !== 'row') return Math.min(leastWide(node.a, wide), leastWide(node.b, wide));
+  return Math.min(leastWide(node.a, (wide - GUTTER) * node.ratio), leastWide(node.b, (wide - GUTTER) * (1 - node.ratio)));
+}
+// Whether a layout's panes are one at a time: measured, from the room the
+// panes have on the page as it is (the window less the list on the left and
+// the Files panel beside it) and the layout's own splits.
+function layoutNarrow(lay) {
+  if (!isTouch() || isPhone() || arranging === lay.key) return false;
+  const room = document.querySelector('.workspace') || document.querySelector('#app main');
+  return !!room && room.clientWidth > 0 && leastWide(lay.cache.tree, room.clientWidth) < PANE_LEAST;
+}
+// The page was fitted to what is in sight (`fit`): `keyboard` says whether
+// one is up. The pane that has the keys then is the one being typed in, and
+// stays so until the keyboard goes down, whatever a redraw or a press of
+// Send does to the keys meanwhile.
+function layoutTyping(keyboard) {
+  const on = keyboard && isTouch() && !isPhone() && S.route?.view === 'layout';
+  const leaf = on ? document.activeElement?.closest?.('.workspace [data-leaf]') : null;
+  const want = !on ? null : leaf ? { key: S.route.layout, ref: leaf.dataset.leaf } : layTyped;
+  if ((want && want.key) === (layTyped && layTyped.key) && (want && want.ref) === (layTyped && layTyped.ref)) return;
+  layTyped = want;
+  // Drawn as new data is, so what is being typed in keeps the keys.
+  update();
+}
+// The page was drawn: if the room the panes have is not what the layout was
+// drawn for (the first drawing of a layout, before there was a page to
+// measure), it is drawn once more.
+let layAgain = false;
+function layoutFitted() {
+  const lay = layOne && S.route.view === 'layout' ? findLayout(layOne.key) : null;
+  if (!lay || layAgain || layOne.key !== S.route.layout || layoutNarrow(lay) === layOne.narrow) return;
+  layAgain = true;
+  try { render(); } finally { layAgain = false; }
+}
 
 const isLeaf = (n) => !!n && n.dir === undefined;
 const leaves = (n, out = []) => { if (!n) return out; if (isLeaf(n)) out.push(n); else { leaves(n.a, out); leaves(n.b, out); } return out; };
@@ -4118,6 +4199,8 @@ function ctxFor(lay) {
       if (!(n = ctx.live(n))) return;
       if (on && !ctx.shown().some(x => x !== n)) return toast('This is the only pane showing. Show another one first.');
       setHidden(n, on);
+      // (Shown again where the panes are one at a time: it is the one shown.)
+      if (!on && layOne?.key === lay.key && layOne.narrow) phoneAt.set(lay.key, refOf(n));
       saveLayout(lay);
       render();
       if (!on) focusLeafSoon(ctx, n);
@@ -4171,8 +4254,9 @@ function addLeaf(lay, leaf, dir) {
   const seen = all.filter(n => !n.hidden), focused = focusedLeaf(ctx);
   const beside = (focused && !focused.hidden ? focused : null) || seen[seen.length - 1] || all[all.length - 1];
   lay.cache.tree = beside ? treeInsert(lay.cache.tree, ctx.refOf(beside), dir === 'col' ? 'below' : 'right', leaf, ctx.refOf) : leaf;
-  // On a phone, where a layout is one pane at a time, it is the one shown.
-  if (isPhone()) phoneAt.set(lay.key, ctx.refOf(leaf));
+  // On a phone, where a layout is one pane at a time, it is the one shown
+  // (and on a finger's wider screen where its panes are one at a time).
+  if (isPhone() || (layOne?.key === lay.key && layOne.narrow)) phoneAt.set(lay.key, ctx.refOf(leaf));
   saveLayout(lay);
   render();
 }
@@ -4184,6 +4268,8 @@ function toPaneFrom(lay, st, p) {
   const ctx = ctxFor(lay), leaf = ctx.leafOf(st, p);
   if (!leaf) return go(paneUrl(st, p.id));
   if (isPhone()) { phoneAt.set(lay.key, ctx.refOf(leaf)); return render(); }
+  // (One pane at a time on a finger's wider screen: stepped to, the same.)
+  if (layOne?.key === lay.key && layOne.narrow) { phoneAt.set(lay.key, ctx.refOf(leaf)); if (leaf.hidden) return ctx.hide(leaf, false); return render(); }
   if (leaf.hidden) ctx.hide(leaf, false); else focusLeafSoon(ctx, leaf);
   setTimeout(() => {
     const el = [...document.querySelectorAll('.workspace .pane')].find(x => x.dataset.pane === p.id);
@@ -4330,8 +4416,10 @@ function renderTree(node, ctx) {
     // The last pane on screen has no Hide: a layout always shows something.
     if (t) t.setHide(ctx.shown().length > 1 ? () => ctx.hide(node, true) : null);
     const body = chat ? chat.frame() : t ? t.el : ctx.missing(node);
-    if (!ctx.arrange) return body;
     const ref = ctx.refOf(node), label = ctx.label(node);
+    // (Which leaf this is, for `layoutTyping`.)
+    body.dataset.leaf = ref;
+    if (!ctx.arrange) return body;
     return h('div', { class: 'arr-wrap' }, body,
       h('div', { class: 'arr', 'data-ref': ref, onmousedown: (e) => { if (!e.target.closest('button')) startArrange(e, ref, label); } },
         h('div', { class: 'arr-zone' }),
@@ -4602,15 +4690,29 @@ function layoutView(key) {
     ctx.arrange ? h('div', { class: 'arr-zone' }) : null,
     h('p', {}, 'Every pane in this layout is hidden. They are still running: choose one above, or show them all.'),
     h('button', { class: 'primary', onclick: () => showAll(lay) }, 'Show all')) : null;
-  const content = h('div', { class: 'workspace-col' }, bar, h('div', { class: 'workspace' + (ctx.arrange ? ' arranging' : '') }, allHidden || renderTree(c.tree, ctx)));
-  if (c.lines && !ctx.arrange) {
+  // On a finger's screen: the pane being typed in while a keyboard is up
+  // has the room; and panes that would be too narrow are one at a time.
+  const shown = ctx.shown(), narrow = !allHidden && shown.length > 1 && layoutNarrow(lay);
+  const typed = layTyped && layTyped.key === lay.key && isTouch() && !ctx.arrange ? shown.find(n => ctx.refOf(n) === layTyped.ref) : null;
+  const one = typed || (narrow ? shown.find(n => ctx.refOf(n) === phoneAt.get(lay.key)) || shown[0] : null);
+  layOne = { key: lay.key, narrow };
+  if (one && narrow) phoneAt.set(lay.key, ctx.refOf(one));
+  const tabs = narrow ? h('div', { class: 'lay-tabs', role: 'tablist', 'aria-label': `The panes of ${lay.name}, one at a time` }, shown.map((n) => {
+    const p = ctx.resolve(n)?.p || null, ref = ctx.refOf(n), name = ctx.label(n), guest = ctx.guest(n);
+    const state = p ? stateOf(p) : isView(n) ? viewState(lay, n) : 'missing', calls = state === 'needs_you' || state === 'error';
+    return h('button', { type: 'button', class: 'lay-tab' + (n === one ? ' on' : '') + (calls ? ' attn' : ''), role: 'tab', 'aria-selected': String(n === one), dataset: { keep: 'laytab:' + ref },
+      title: `${name}${guest ? ' ' + guest : ''}${p ? ', ' + (STATE_LABEL[state] || state) : ''}`, onclick: () => { phoneAt.set(lay.key, ref); if (!update()) render(); } },
+    h('span', { class: 'dot ' + state }), h('span', { class: 'lay-tab-name' }, name));
+  })) : null;
+  const content = h('div', { class: 'workspace-col' }, bar, h('div', { class: 'workspace' + (ctx.arrange ? ' arranging' : '') }, allHidden || renderTree(one || c.tree, ctx)));
+  if (c.lines && !ctx.arrange && !one) {
     // Messages stay on a station, so the lines are worked out for each.
     const by = new Map();
     for (const r of ctx.shown().map(n => ctx.resolve(n)).filter(Boolean)) by.set(r.st, [...(by.get(r.st) || []), r.p]);
     pendingLinks = { selector: '.workspace', links: [...by].flatMap(([st, panes]) => linksFor(st, panes)).filter(x => x.kind === 'message') };
   }
   // The list on the left is drawn after the layout, so it can say what is in it.
-  return shell(h('main', { class: 'station-main' }, slidingHead(head, 'layout:' + lay.id), content));
+  return shell(h('main', { class: 'station-main' + (typed ? ' lay-typing' : '') }, slidingHead(head, 'layout:' + lay.id), tabs, content));
 }
 
 // The hidden panes of the layout on screen, beside its name: one chip each,
@@ -5476,6 +5578,7 @@ function render() {
   closeMenu();
   pendingLinks = null;
   layCtx = null;
+  layOne = null;
   S.route = parseRoute();
   for (const t of S.terms.values()) { t._used = false; t.leaving(); }
   chatBeforeRender();
@@ -5541,6 +5644,7 @@ function render() {
   const links = pendingLinks;
   pendingLinks = null;
   if (links) requestAnimationFrame(() => { const box = document.querySelector(links.selector); if (box) drawLinks(box, links.links); });
+  layoutFitted();
 }
 
 // Data changed: redraw everything except live terminals, which are reused.
@@ -5775,6 +5879,9 @@ if (window.visualViewport) {
     keepInView(document.activeElement);
     // A conversation's log keeps its place in its new room, now.
     chatResized();
+    // In a layout on a finger's wider screen, the pane being typed in has
+    // the layout's room while the keyboard is up (it draws the page).
+    layoutTyping(keyboard);
   };
   window.visualViewport.addEventListener('resize', fit);
   window.visualViewport.addEventListener('scroll', fit);
@@ -5811,7 +5918,7 @@ initViews({
   has: (lay, st, p) => ctxFor(lay).has(st, p),
 });
 initFiles({
-  api, isPhone, findPane,
+  api, isPhone, findPane, paneLeast: PANE_LEAST,
   stations: () => S.fleet.stations,
   // Move agent here: the pane's program is started again in `cwd`.
   movePane: (st, p, cwd) => api.on(st, 'pane.restart', { pane: p.id, cwd }).then((r) => { reattach(st, p.id); stationSoon(st, 60); return r; }),

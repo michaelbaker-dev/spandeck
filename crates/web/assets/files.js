@@ -1001,6 +1001,8 @@ class Panel {
     this.drag = null;
     this.showHidden = store.get('hidden', '0') === '1';
     this.width = Number(store.get('w', 440)) || 440;
+    this.whole = false;       // over the whole room of the pane it was opened for (`place`)
+    this.placing = () => this.place();
     this.build();
   }
 
@@ -1115,9 +1117,12 @@ class Panel {
       document.body.classList.add('files-open');
       this.setWidth(this.width, false);
       this.ticking();
+      addEventListener('resize', this.placing);
       for (const v of this.views.slice(1)) v.refresh();
     }
     view.show(station, null, pane ? pane.id : null).then(() => this.askJobs());
+    // (Another pane's folder, with the panel already open: its place is asked again.)
+    this.placed = '';
     this.sync();
     this.drawFoot();
     this.refit();
@@ -1131,6 +1136,9 @@ class Panel {
     closeMenu();
     this.el.remove();
     this.badge.remove();
+    removeEventListener('resize', this.placing);
+    this.stand(false);
+    this.watch(null);
     document.body.classList.remove('files-open');
     this.drawFoot();
     this.refit();
@@ -1138,9 +1146,79 @@ class Panel {
   // The panes beside the panel are as wide as what is left: say so.
   refit() { dispatchEvent(new Event('resize')); }
 
+  // Where the panel stands. Beside the panes, which give it its width, as it
+  // always did; or, where that would leave the pane it was opened for less
+  // than a pane's least width (`env.paneLeast`), over that pane's whole room,
+  // which the pane has back, as wide as it was, when the panel is closed (a
+  // review of 0.4.39, A-04: on a folding phone opened out and on its side a
+  // conversation was left 272px beside the panel, and in a window 800 wide
+  // 92px, with Send under the panel). What is asked is how wide the pane
+  // would be, measured on the page, and not how wide the window is: two
+  // panes side by side have no room where one has. With no pane of its own
+  // on the page, the room all the panes share is what is measured and
+  // taken. On a phone the panel is a sheet over the screen, as before.
+  place() {
+    if (!this.shown) return;
+    const room = document.querySelector('#app main'), id = this.pane?.id;
+    const mine = id ? [...document.querySelectorAll('#app main .pane')].find(e => e.dataset.pane === id && e.getBoundingClientRect().width > 0) : null;
+    const target = env.isPhone() ? null : mine || room;
+    this.watch(target);
+    if (!target) { if (this.stand(false)) this.refit(); return; }
+    const rect = (e) => e.getBoundingClientRect(), near = (r) => [r.left, r.top, r.width, r.height].map(Math.round).join(' ');
+    // (Asked again only when something it depends on is not as it was: the
+    // page is drawn every few seconds, and the answer is found by laying it
+    // out both ways.)
+    const sig = () => [innerWidth, innerHeight, this.width, this.whole, near(rect(target))].join(' ');
+    if (this.placedFor === target && this.placed === sig()) return;
+    let changed = false;
+    if (this.whole) {
+      // As it would be with the panel beside it.
+      document.body.classList.remove('files-whole');
+      const beside = rect(target).width;
+      document.body.classList.add('files-whole');
+      if (beside >= env.paneLeast) changed = this.stand(false);
+    } else if (rect(target).width < env.paneLeast) changed = this.stand(true);
+    if (this.whole) {
+      // The pane's room; of all the panes', where its own is narrower than the panel can be.
+      const own = rect(target), r = own.width >= env.paneLeast || !room ? own : rect(room);
+      Object.assign(this.el.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px', right: 'auto', bottom: 'auto' });
+    }
+    this.placedFor = target;
+    this.placed = sig();
+    if (changed) this.refit();
+  }
+  // Over a pane's room (`whole`), or beside the panes. True if that is a change.
+  stand(whole) {
+    const changed = whole !== !!this.whole;
+    this.whole = whole;
+    this.placed = '';
+    document.body.classList.toggle('files-whole', whole);
+    this.el.classList.toggle('fx-whole', whole);
+    if (!whole) for (const k of ['left', 'top', 'width', 'height', 'right', 'bottom']) this.el.style.removeProperty(k);
+    return changed;
+  }
+  // The pane measured is measured again when its size changes (a keyboard,
+  // the line between two panes dragged).
+  watch(target) {
+    if (this.watched === target) return;
+    this.watched = target;
+    if (typeof ResizeObserver !== 'function') return;
+    this.sizes ||= new ResizeObserver(() => this.place());
+    this.sizes.disconnect();
+    if (target) this.sizes.observe(target);
+  }
+
   setWidth(w, keep) {
+    const was = this.width;
     this.width = Math.round(Math.max(300, Math.min(w, Math.max(300, innerWidth - 380))));
     document.body.style.setProperty('--files-w', this.width + 'px');
+    // Made wider by hand, it stops where the pane beside it would have less
+    // than a pane's least width (it would then take the pane's room, and
+    // there is no edge to drag it back by there).
+    if (this.shown && !this.whole && this.width > was && this.watched && this.watched.getBoundingClientRect().width < env.paneLeast) {
+      this.width = was;
+      document.body.style.setProperty('--files-w', this.width + 'px');
+    }
     if (keep) { store.set('w', this.width); this.refit(); }
   }
   resize(e) {
@@ -1176,6 +1254,7 @@ class Panel {
 
   // The head: what the panel is for, the pane's move, the second view, Close.
   sync() {
+    this.place();
     this.syncHead();
     for (const c of this.cells.values()) c.el.classList.toggle('fx-touch', this.tapOpens());
     for (const v of this.live()) { v.drawBar(); v.drawTools(); }

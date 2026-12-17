@@ -3214,14 +3214,60 @@ a phone on its side nothing could be reached: the pane's bar took 148 of 175px.
   keeps 120px and takes a row of its own when the bar is short. (Neither was checked in a
   browser.)
 
+### Where there is no room for two
+
+Three rows of the review that were agreed and built after the rest (A-04, A-10, B-10).
+Measured first, as above (`crates/cli/tests/insight.rs`, a browser at the review's sizes,
+a keyboard stood in for by a shorter view; no device was measured).
+
+- **A pane's least width is 300px** (`PANE_LEAST` in `app.js`): what the Files panel
+  already kept for itself, and narrower than any phone the deck is drawn for. It is asked
+  of the pane as it stands on the page, never of the window: two panes side by side have
+  no room where one has.
+- **Files takes a pane's room where there is none for both.** The panel stood at the
+  right of the window whatever was left: a conversation had 272px beside it on a folding
+  phone opened out and on its side (1000 by 585), 92px in a window 800 wide with Send
+  wholly under the panel, and two panes in a window 1280 wide had 284px each. (Send was
+  not found half covered at 1000 by 585, as the review had it: it was inside its 272px.)
+  Now, where the pane the panel was opened for would be left under the least width, the
+  panel stands over that pane, exactly: the list on the left and the other panes stay,
+  and the pane is as wide as it was when the panel is closed. A window made wider puts
+  the panel beside again. Opened for no pane on the page, it measures and takes the room
+  all the panes share. Dragged wider by hand, it stops where the pane beside it would go
+  under the least. A phone has its sheet, as before.
+- **Watch is two tabs where it is short**, Agents and Conversation, the conversation
+  first. Short is the Watch's own room under 340px tall with its two parts one over the
+  other (a window under 1000px wide, or any cell of a layout): where four agents leave the
+  conversation under some 120px. The conversation had 25 of the Watch's 229px on a
+  folding phone's outer screen on its side, 81 of 305px on a phone on its side, and 65 of
+  222px in a short cell; it has 177, 229 and 167px. Under Agents nothing is left out: the
+  Workflow button, the agents and the Open buttons are one list that scrolls. Not
+  changed: the outer screen upright, where the Watch is 389px and the conversation has
+  106px of it. The mark is one number in `app.css`.
+- **In a layout on a finger's screen wider than a phone, the pane being typed in has the
+  layout's room while a keyboard is up.** The others are not drawn meanwhile, as a hidden
+  pane is not, and are back where they were when the keyboard goes down; the layout's
+  own row steps aside too, as the bar at the top does. Which pane is the one that had the
+  keys when the keyboard came up, kept until it goes down whatever a redraw does to the
+  keys. It had 354 of 712px with 99px of its conversation in sight; it has 712px and
+  186px. A terminal is fitted to the room and has its own size back afterwards (43
+  columns, 89, 43).
+- **On such a screen, panes that would be under the least width are one at a time, with
+  a tab for each**, as a phone shows a layout; which pane is the one a phone would show,
+  so folding or turning the screen keeps the place. Two panes stood at 244px each on a
+  folding phone opened out and upright. **A computer's layout is as it was**, however
+  narrow: the line between two panes is dragged with a mouse, so what its owner made
+  narrow can be made wide, and a finger cannot do that.
+- **Not decided here (the owner's):** whether a computer's layout should go one at a
+  time too; and where the mark for a short Watch lies.
+
 ### Not done from the review, and why
 
-- Agreed and not yet built: Files taking the whole pane where there is no room for both;
-  Watch as two tabs on a short screen; the pane being typed in filling a layout while a
-  keyboard is up on a wide touch screen; a workflow shown live; rounds and minutes kept
-  by the station rather than told to agents; dialog close buttons and the side insets
-  (needs a real phone). (A scrubbed diagnostic export was on this list: it is the next
-  section.)
+- Agreed and not yet merged: a workflow shown live, and rounds and minutes kept by the
+  station rather than told to agents (built in a side branch on 17 Dec 2026 and held:
+  how a count starts again and how a limit is lifted are the owner's to say). Not built:
+  dialog close buttons and the side insets (needs a real phone). (Files, Watch and the
+  pane typed in are the section before this; a scrubbed diagnostic export is the next.)
 - Held for the owner: the one-line header and composer at rest; the terminal's command
   box; and the rows marked `needs owner` or `declined` in `ENHANCEMENTS.md`.
 
