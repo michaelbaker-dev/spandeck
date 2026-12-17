@@ -48,10 +48,34 @@ pub fn free_port() -> u16 {
     let base = 20000 + (std::process::id() * 131) % 9000;
     loop {
         let port = (base + NEXT.fetch_add(1, Ordering::SeqCst) % 1000) as u16;
-        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() && claim_port(port) {
             return port;
         }
     }
+}
+
+/// A port is one test's alone: files of tests run side by side
+/// (scripts/check.sh) chose the same free port before either's station had
+/// taken it, and one station could not listen (seen twice on 17 Dec 2026).
+/// The claim is a file made only if it is not there; one left by a run that
+/// ended more than ten minutes ago is taken over.
+fn claim_port(port: u16) -> bool {
+    let dir = std::env::temp_dir().join("spandeck-test-ports");
+    let _ = std::fs::create_dir_all(&dir);
+    let file = dir.join(port.to_string());
+    let stale = std::fs::metadata(&file)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age > Duration::from_secs(600));
+    if stale {
+        let _ = std::fs::remove_file(&file);
+    }
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&file)
+        .is_ok()
 }
 
 /// Like `wait_for`, and on a timeout says what `context` returns.

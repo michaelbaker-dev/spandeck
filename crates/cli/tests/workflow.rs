@@ -533,6 +533,9 @@ fn the_workflow_is_drawn_and_saved_from_watch() {
 /// saved workflow opened again and removed, the button on a layout, a
 /// project of one agent, a phone, and what was drawn holding an agent's
 /// message back. With `SPANDECK_SHOTS=<folder>` each is saved as a picture.
+/// In the browser: every drawn line that passes inside a box it does not join.
+const THROUGH: &str = r#"(() => { const st = document.querySelector('.workflow-stage').getBoundingClientRect(); const bs = [...document.querySelectorAll('.workflow-box')].map(x => ({ n: x.dataset.box, r: x.getBoundingClientRect() })); const bad = []; for (const p of document.querySelectorAll('path.wf-line[data-from]')) { const len = p.getTotalLength(); for (let k = 1; k < 40; k++) { const q = p.getPointAtLength(len * k / 40), x = st.left + q.x, y = st.top + q.y; for (const b of bs) if (b.n !== p.dataset.from && b.n !== p.dataset.to && x > b.r.left && x < b.r.right && y > b.r.top && y < b.r.bottom) bad.push(p.dataset.from + '>' + p.dataset.to + ' through ' + b.n); } } return [...new Set(bad)]; })()"#;
+
 #[test]
 #[ignore = "merge tier: a station and a browser"]
 fn the_diagram_in_every_way_it_is_used() {
@@ -600,6 +603,8 @@ fn the_diagram_in_every_way_it_is_used() {
         ".workflow-shapes button",
         "Lead and workers",
     );
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    eprintln!("DEBUGROWS {} {}", page.js(rows), page.js("[...document.querySelectorAll('.workflow-box')].map(x => x.dataset.box + '@' + x.style.left).join(' ')"));
     lines(
         "the first agent joined to each other",
         json!(["codex both dev", "codex both plan", "codex both qa"]),
@@ -625,6 +630,8 @@ fn the_diagram_in_every_way_it_is_used() {
     // No box is drawn over another, and no line's end is inside a box.
     let clear = page.js("(() => { const b = [...document.querySelectorAll('.workflow-box')].map(x => x.getBoundingClientRect()); for (let i = 0; i < b.length; i++) for (let j = i + 1; j < b.length; j++) if (b[i].left < b[j].right && b[j].left < b[i].right && b[i].top < b[j].bottom && b[j].top < b[i].bottom) return false; return true; })()");
     assert_eq!(clear, json!(true), "boxes overlap");
+    let through = page.js(THROUGH);
+    assert_eq!(through, json!([]), "a line through a third box");
 
     // A line turned round, its kind changed, one removed, one added by the row.
     page.wait("turned round", "(() => { const r = document.querySelectorAll('.workflow-row:not(.add)')[1]; const b = [...r.querySelectorAll('button')].find(b => b.innerText === 'Turn round'); if (!b) return false; b.click(); return true; })()");
@@ -714,9 +721,14 @@ fn the_diagram_in_every_way_it_is_used() {
     // Opened again from a layout's bar: as saved. Then removed.
     s.call(
         "project.layout.save",
-        json!({"project": "demo", "layout": {"name": "all", "tree": {"pane": "dev"}}}),
+        json!({"project": "demo", "layout": {"name": "all", "tree": {"dir": "row", "ratio": 500, "a": {"pane": "qa"}, "b": {"dir": "row", "ratio": 500, "a": {"pane": "dev"}, "b": {"pane": "codex"}}}}}),
     );
     page.goto("#/s/alpha/l/demo/all");
+    page.wait(
+        "the layout's three panes",
+        "document.querySelectorAll('.workspace .pane').length === 3 && !!document.querySelector('.lay-head button.workflow-btn')",
+    );
+    shot("wf-layout.png");
     page.wait(
         "the layout's own Workflow button, saying it",
         "(() => { const b = document.querySelector('.lay-head button.workflow-btn'); if (!b || !b.innerText.includes('4 lines')) return false; b.click(); return true; })()",
@@ -730,6 +742,18 @@ fn the_diagram_in_every_way_it_is_used() {
             "plan both dev"
         ]),
     );
+    // The boxes stand as the layout's panes do, from the left (the owner's
+    // report of 17 Dec 2026: dev was on the left of the layout and not of
+    // the diagram); an agent the layout does not show comes after them.
+    let stood = page.js("[...document.querySelectorAll('.workflow-box:not(.you)')].sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left).map(x => x.dataset.box)");
+    assert_eq!(
+        stood,
+        json!(["qa", "dev", "codex", "plan"]),
+        "the layout's order"
+    );
+    // And no line runs through a box that is not one of its ends.
+    let through = page.js(THROUGH);
+    assert_eq!(through, json!([]), "a line through a third box");
     shot("wf-reopened.png");
 
     // A phone: no picture, the list is all of it, and it fits.

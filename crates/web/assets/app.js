@@ -3800,7 +3800,7 @@ function watchView(st, project, opts = {}) {
   const earlier = (words) => h('button', { type: 'button', class: 'watch-earlier', disabled: k.asking, onclick: () => watchEarlier(st, k) }, k.asking ? 'Asking…' : words);
   return h('div', { class: 'watch' },
     h('div', { class: 'watch-side' },
-      (b => (b ? h('div', { class: 'watch-workflow' }, b) : null))(workflowButton(workflowCtx, st, project)),
+      (b => (b ? h('div', { class: 'watch-workflow' }, b) : null))(workflowButton(workflowCtx, st, project, 'name')),
       h('div', { class: 'watch-strip', role: 'list', 'aria-label': `Agents in ${project}` }, agents.length ? agents.map(row) : h('p', { class: 'muted watch-none' }, `No agent is running in ${where}.`)),
       agents.length ? h('div', { class: 'watch-open' }, agents.map(p => h('a', { class: 'btn', href: paneUrl(st, p.id), ...opens(p) }, 'Open ' + p.name))) : null),
     h('div', { class: 'watch-talk' },
@@ -4495,6 +4495,18 @@ function stationView(st) {
     live.length ? h('div', { class: 'tiles' }, live.map(p => paneTile(st, p))) : h('div', { class: 'empty' }, S.loaded && heard(st) ? 'Nothing is running here. Start a pane or a project from the left.' : waitWords(st)))));
 }
 
+// The names of a project's agents in the order they stand in, for the
+// workflow's diagram: a layout's panes from the left, Watch's rows from the
+// top. Asked when the diagram is drawn, not when its button was: the button
+// outlives the panes it was drawn with.
+function layoutOrder(key) {
+  const lay = findLayout(key);
+  if (!lay?.cache?.tree) return [];
+  // A leaf that says its pane by name needs no list of panes, which this
+  // page may not have heard yet for a pane just started.
+  return leaves(lay.cache.tree).filter(n => !isView(n)).map(n => n.pane !== undefined ? ((n.project || lay.project) === lay.project && (!n.station || n.station === lay.station) ? n.pane : null) : (p => (p && p.project === lay.project ? p.name : null))(leafPane(lay, n))).filter(Boolean);
+}
+
 // A layout: its name and where it is saved, Arrange and Lines, then the panes.
 function layoutView(key) {
   const lay = findLayout(key);
@@ -4508,7 +4520,8 @@ function layoutView(key) {
     lay.project ? linkedChip(lay.station, (S.projects.get(lay.station) || []).find(pr => pr.name === lay.project)) : null,
     hiddenStrip(ctx),
     h('span', { class: 'grow' }),
-    lay.project ? workflowButton(workflowCtx, lay.station, lay.project) : null,
+    // Its boxes stand as this layout's panes do, from the left.
+    lay.project ? workflowButton(workflowCtx, lay.station, lay.project, () => layoutOrder(key)) : null,
     h('button', { class: 'add-pane', title: 'Add a pane to this layout: an agent, a shell, a web browser, Files or Watch', onclick: () => addPaneDialog(lay) }, '＋ Add pane'),
     h('button', { class: 'toggle' + (ctx.arrange ? ' on' : ''), 'aria-pressed': String(ctx.arrange), title: 'Move panes around by dragging them', onclick: () => { arranging = ctx.arrange ? null : lay.key; render(); } }, ctx.arrange ? 'Done arranging' : 'Arrange'),
     h('button', { class: 'toggle' + (c.lines ? ' on' : ''), 'aria-pressed': String(!!c.lines), title: 'Draw lines between panes whose agents are talking', onclick: () => { c.lines = !c.lines; saveLayout(lay); render(); } }, c.lines ? 'Lines: on' : 'Lines: off'),

@@ -3036,10 +3036,18 @@ Tests: `workflow.rs` in `crates/cli/tests` (set and read back, the file, what is
 
 The owner: "in a watch window, should we show the agents workflow designer, like Visio design, where I can connect dev to codex", and, of five pictures, "I like E lets build this": the roles as chips on the panes, and a diagram behind a Workflow button on the layout and on Watch.
 
-- **A diagram of what there is, not a drawing tool.** A box is an agent of the project, or the owner; the deck places them, round an oval so that no line between two runs through a third (the first placing, in rows, drew a line from the first box to the third straight through the second: seen in a picture of it). The only things made are lines. Frameworks that grew a free graph editor are the ones whose users stopped keeping it (the research of the same day).
+- **A diagram of what there is, not a drawing tool.** A box is an agent of the project, or the owner; the deck places them, from the left in the order of the panes where the diagram was opened (a layout's panes from the left, Watch's rows by name; an agent the layout does not show comes after), on two rows by turns where there are three or more, the owner under them, and a line that would run through a third box bends round it (17 Dec 2026, the owner's report: dev was on the left of the layout and not of the diagram. Before that they stood round an oval, which kept lines clear of boxes and kept no order; the first placing, in plain rows, drew a line from the first box to the third straight through the second). "Lead and workers" takes the first of that order as the lead. The only things made are lines. Frameworks that grew a free graph editor are the ones whose users stopped keeping it (the research of the same day).
 - **A line is made by dragging from a box to another, or by pressing one and then the other**, so that it can be done without a mouse and by keyboard. Its kind (one-way, two-way, review) is changed in the list under the picture, where every line is a row; on a phone the list is the whole of it.
 - **Four shapes to start from**, which draw their lines from the agents there are and their roles; they are then the owner's to change.
 - **A role is given in the diagram as on a pane**: the same chip and the same call.
 - **The dialog says what is held to and what is not**: the lines are; the writer, rounds, minutes and check are told to the agents and kept.
 - **Not built yet**: the stage a project is at, whose turn it is and the last verdict, shown as a strip (the station does not track them); the limits held to by the station; the lines in use lit as they are used; a project's workflow read from a station other than the deck's own being refreshed when it changes there.
 
+## A pane's Chat header in a narrow pane (17 Dec 2026, the owner's report from a folding phone)
+
+Two Chat panes side by side on a folding phone had headers nobody could read: the name was
+two letters, the role chip lay under the Chat/Terminal switch. The header's name, role,
+station and folder now keep a line of their own where the pane is narrow, and the switch and
+the buttons go under them; a wide pane and the phone's own one-pane header are as before. A
+layout's head (Workflow, Add pane, Arrange, Lines) slides where it is wider than its pane,
+as the top bar does: its last button ran off the edge.

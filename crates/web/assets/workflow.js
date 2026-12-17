@@ -14,8 +14,10 @@ import { h, dialog, toast } from './ui.js';
 const SHAPES = [['pair', 'Builder and reviewer'], ['pipeline', 'Plan, build, review'], ['lead', 'Lead and workers'], ['free', 'Free']];
 const KINDS = [['hand', 'One-way', 'hands work to'], ['both', 'Two-way', 'talks with'], ['review', 'Review', 'is reviewed by']];
 const shapeName = (s) => (SHAPES.find(x => x[0] === s) || [s, s])[1];
-// Boxes stand round an oval, so that no line between two of them runs
-// through a third.
+// Boxes stand from left to right in the order of the panes they were
+// opened from (a layout's, or Watch's rows), on two rows by turns where
+// there are three or more, with the owner under them. A line that would
+// run through a third box bends round it.
 const BOX = { w: 170, h: 72 };
 
 // What each project's workflow was when last asked, for the button that
@@ -33,13 +35,13 @@ export function workflowChanged(st, project) { if (project) seen.delete(key(st, 
 
 // The button on a project's layout and over its Watch: the workflow in a
 // few words, and the way to the diagram.
-export function workflowButton(ctx, st, project) {
+export function workflowButton(ctx, st, project, order) {
   if (!ctx.hasCap(st, 'workflow')) return null;
   const c = seen.get(key(st, project));
   if (!c || (!c.asking && Date.now() - c.at > 20000)) ask(ctx, st, project).then(() => ctx.update(), () => {});
   const w = c?.v?.workflow;
   const says = !c?.v ? '' : !w ? 'not set' : `${shapeName(w.shape)}${w.line?.length ? ` · ${w.line.length} ${w.line.length === 1 ? 'line' : 'lines'}` : ''}${w.writer ? ` · ${w.writer} writes` : ''}`;
-  return h('button', { type: 'button', class: 'toggle workflow-btn' + (w ? ' on' : ''), title: 'Who hands work to whom in this project: roles, lines between agents, review rounds and your sign-off', onclick: () => workflowPanel(ctx, st, project) },
+  return h('button', { type: 'button', class: 'toggle workflow-btn' + (w ? ' on' : ''), title: 'Who hands work to whom in this project: roles, lines between agents, review rounds and your sign-off', onclick: () => workflowPanel(ctx, st, project, order) },
     'Workflow', says ? h('span', { class: 'workflow-says' }, says) : null);
 }
 
@@ -58,21 +60,51 @@ function preset(shape, names, roleOf) {
   return { shape, writer: builder, rounds: 3, line };
 }
 
-export function workflowPanel(ctx, st, project) {
+export function workflowPanel(ctx, st, project, order) {
   let w = { shape: 'free', line: [] }, panes = [], chosen = -1, armed = null, drag = null, dirty = false, problem = '';
   dialog(`Workflow for ${project}`, (close, body) => {
     const root = h('div', { class: 'workflow' }, h('p', { class: 'muted' }, 'Asking the station…'));
-    const names = () => panes.filter(p => !p.helper).map(p => p.name);
+    // `order` says how the panes stand where the diagram was opened: a
+    // function that gives a layout's names from the left (an agent it does
+    // not name comes after), or 'name' for Watch, whose rows are by name.
+    const names = () => {
+      const all = panes.filter(p => !p.helper).map(p => p.name);
+      if (order === 'name') return [...all].sort((a, b) => a.localeCompare(b));
+      const o = (typeof order === 'function' ? order() : order) || [];
+      const rank = (n) => { const i = o.indexOf(n); return i < 0 ? o.length + all.indexOf(n) : i; };
+      return [...all].sort((a, b) => rank(a) - rank(b));
+    };
     const roleOf = (n) => panes.find(p => p.name === n)?.role;
     const boxes = () => [...names(), 'you'];
-    const size = () => { const n = boxes().length; return { W: 760, H: Math.max(250, 190 + n * 24), n }; };
+    const TOP = 14, GAP = 34;
+    const size = () => { const m = names().length, two = m >= 3; return { W: Math.max(760, 32 + m * (BOX.w + 24)), H: TOP + BOX.h + (two ? GAP + BOX.h : 0) + 64 + BOX.h + TOP, m, two }; };
     const at = (name) => {
-      const { W, H, n } = size(), i = boxes().indexOf(name), a = -Math.PI / 2 - Math.PI / n + (i / n) * 2 * Math.PI;
-      return { x: Math.round(W / 2 + (W / 2 - BOX.w / 2 - 16) * Math.cos(a) - BOX.w / 2), y: Math.round(H / 2 + (H / 2 - BOX.h / 2 - 14) * Math.sin(a) - BOX.h / 2) };
+      const { W, H, m, two } = size();
+      if (name === 'you') return { x: Math.round(W / 2 - BOX.w / 2), y: H - BOX.h - TOP };
+      const i = names().indexOf(name);
+      return { x: Math.round(16 + (i + 0.5) * (W - 32) / Math.max(m, 1) - BOX.w / 2), y: two && i % 2 ? TOP + BOX.h + GAP : TOP };
     };
     const mid = (n) => { const p = at(n); return { x: p.x + BOX.w / 2, y: p.y + BOX.h / 2 }; };
     // Where the line from a box's middle toward another leaves the box.
     const edge = (a, b) => { const dx = b.x - a.x, dy = b.y - a.y, t = Math.min(dx ? (BOX.w / 2 + 4) / Math.abs(dx) : 9, dy ? (BOX.h / 2 + 4) / Math.abs(dy) : 9); return { x: a.x + dx * t, y: a.y + dy * t }; };
+    // The way a line goes from one box to another: straight where nothing
+    // is in the way, and bent round a box that is.
+    const route = (from, to) => {
+      const A = mid(from), B = mid(to), { H } = size();
+      const others = boxes().filter(n => n !== from && n !== to).map(at);
+      const inBox = (q) => others.some(o => q.x > o.x - 8 && q.x < o.x + BOX.w + 8 && q.y > o.y - 8 && q.y < o.y + BOX.h + 8);
+      const len = Math.hypot(B.x - A.x, B.y - A.y) || 1, nx = -(B.y - A.y) / len, ny = (B.x - A.x) / len;
+      for (const off of [0, 70, -70, 120, -120, 180, -180, 250, -250]) {
+        const C = { x: (A.x + B.x) / 2 + nx * off, y: (A.y + B.y) / 2 + ny * off };
+        const a = edge(A, off ? C : B), b = edge(B, off ? C : A);
+        const pt = (t) => ({ x: (1 - t) * (1 - t) * a.x + 2 * (1 - t) * t * C.x + t * t * b.x, y: (1 - t) * (1 - t) * a.y + 2 * (1 - t) * t * C.y + t * t * b.y });
+        let clear = true;
+        for (let k = 1; k < 32 && clear; k++) { const q = off ? pt(k / 32) : { x: a.x + (b.x - a.x) * k / 32, y: a.y + (b.y - a.y) * k / 32 }; if (inBox(q) || q.y < 3 || q.y > H - 3) clear = false; }
+        if (!clear && off !== -250) continue;
+        const half = off ? pt(0.5) : { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+        return { d: off ? `M${a.x.toFixed(1)} ${a.y.toFixed(1)} Q${C.x.toFixed(1)} ${C.y.toFixed(1)} ${b.x.toFixed(1)} ${b.y.toFixed(1)}` : `M${a.x.toFixed(1)} ${a.y.toFixed(1)} L${b.x.toFixed(1)} ${b.y.toFixed(1)}`, half };
+      }
+    };
     const between = (a, b) => w.line.findIndex(l => (l.from === a && l.to === b) || (l.from === b && l.to === a));
     const touch = () => { dirty = true; draw(); };
     const join = (a, b) => {
@@ -96,14 +128,14 @@ export function workflowPanel(ctx, st, project) {
       art.append(defs);
       w.line.forEach((l, i) => {
         if (!all.includes(l.from) || !all.includes(l.to)) return;
-        const a = edge(mid(l.from), mid(l.to)), b = edge(mid(l.to), mid(l.from)), k = i === chosen ? 'on' : l.kind;
-        const line = svg('line', { x1: a.x, y1: a.y, x2: b.x, y2: b.y, class: `wf-line ${l.kind}` + (i === chosen ? ' on' : ''), 'marker-end': `url(#wf-head-${k})` });
+        const r = route(l.from, l.to), k = i === chosen ? 'on' : l.kind;
+        const line = svg('path', { d: r.d, 'data-from': l.from, 'data-to': l.to, class: `wf-line ${l.kind}` + (i === chosen ? ' on' : ''), 'marker-end': `url(#wf-head-${k})` });
         if (l.kind !== 'hand') line.setAttribute('marker-start', `url(#wf-head-${k})`);
         // A wider line nobody sees, to press.
-        const hit = svg('line', { x1: a.x, y1: a.y, x2: b.x, y2: b.y, class: 'wf-hit' });
+        const hit = svg('path', { d: r.d, class: 'wf-hit' });
         hit.addEventListener('click', () => { chosen = i; draw(); });
         art.append(line, hit);
-        if (l.kind === 'review') { const t = svg('text', { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 - 6, class: 'wf-word', 'text-anchor': 'middle' }); t.textContent = 'review'; art.append(t); }
+        if (l.kind === 'review') { const t = svg('text', { x: r.half.x, y: r.half.y - 6, class: 'wf-word', 'text-anchor': 'middle' }); t.textContent = 'review'; art.append(t); }
       });
       const rubber = svg('line', { class: 'wf-line rubber', x1: 0, y1: 0, x2: 0, y2: 0, visibility: 'hidden' });
       art.append(rubber);

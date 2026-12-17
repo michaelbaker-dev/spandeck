@@ -1659,3 +1659,17 @@ img.web-img:not([src]) { display: none; }
 .workflow-btn .workflow-says { margin-left: 6px; font-weight: 400; opacity: .85; }
 .watch-workflow { padding: 0 0 8px; }
 @media (max-width: 760px) { .workflow-scroll { display: none; } .workflow-how { display: none; } .workflow-row { min-height: 44px; } .workflow-row select, .workflow-row button, .workflow-shapes .mini { min-height: 44px; } .workflow-btn .workflow-says { display: none; } }
+
+/* A pane's Chat header in a narrow pane (two side by side on a folding
+   phone): the name, role and folder keep a line of their own, and the
+   Chat/Terminal switch and the buttons go under them. They were squeezed
+   to a few letters, the role under the switch. */
+:not(.phone-chat) > .chat-bar { flex-wrap: wrap; row-gap: 4px; }
+:not(.phone-chat) > .chat-bar > .chat-title { flex: 1 1 11em; }
+.chat-title > .role-chip { align-self: flex-start; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: none; }
+/* A layout's head slides where its buttons are wider than the pane. */
+.lay-head { overflow-x: auto; scrollbar-width: none; } .lay-head::-webkit-scrollbar { display: none; } .lay-head > * { flex-shrink: 0; } .lay-head > .grow { flex-shrink: 1; }
+path.wf-line, path.wf-hit { fill: none; }
+/* Narrower still, the switch and the two buttons keep one line under the name. */
+.chat-bar { container-type: inline-size; }
+@container (max-width: 300px) { .chat-switch button { padding: 3px 7px; } .chat-bar > .chat-more, .chat-bar > .chat-ring { margin-left: -2px; } }
