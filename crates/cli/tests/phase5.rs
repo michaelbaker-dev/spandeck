@@ -87,10 +87,8 @@ fn a_station_joins_the_fleet_only_when_the_owner_approves_it_there() {
     }
 }
 
-/// The owner's report of 17 Nov 2026, adding the Mac "monitoring" from
-/// spark2's deck: spandeck was installed and started there, and its request
-/// to join ended at once with "no station called spark2 was found". A
-/// station that has only just started has not seen the others yet.
+/// A newly installed station tried to join before discovering its peer.
+/// The request failed immediately instead of waiting for discovery.
 ///
 /// Here bravo is told to join alpha before it can see it (alpha is not
 /// running yet). It goes on looking, and asks as soon as alpha is there:
@@ -601,7 +599,7 @@ async fn a_pane_on_another_station_is_attached_through_the_gateway() {
     drop(tokio::task::spawn_blocking(move || drop((a, b))).await);
 }
 
-/// A fault found on 15 Nov 2026: a pane on another station, shown through the
+/// A pane on another station, shown through the
 /// station the deck was opened on, did not follow the sizing rule. Every tab
 /// reached it as one client (`gw-<station>`), so two windows fought over its
 /// size and neither was offered "Take control", and its resizes never
@@ -1045,7 +1043,7 @@ fn the_phone_view_shows_blockers_answers_an_approval_and_stops_an_agent() {
         "the phone view",
         "!!document.querySelector('main.phone .approval')",
     );
-    // A bug that happened (15 Nov 2026): the list is drawn again for every
+    // The list is drawn again for every
     // change, and each time it jumped back to the top while the owner was
     // scrolling down it. Where it is scrolled to is kept.
     page.js("document.getElementById('app').style.height = '220px'");
@@ -1144,7 +1142,7 @@ fn the_phone_view_shows_blockers_answers_an_approval_and_stops_an_agent() {
     // A shell on the phone: run a command, interrupt it with the Ctrl-C key.
     open("phone-sh");
     // A shell opens as its terminal, and has the choice of Chat or Terminal
-    // like every pane (16 Nov 2026; its Chat is in `chat.rs`). Until then
+    // like every pane (its Chat is in `chat.rs`). Until then
     // the bar said "Terminal only: it runs a shell, not an agent" there.
     assert_eq!(
         page.wait("the shell's bar", "(b => b.length === 2 && [!!document.querySelector('.phone-pane .chat-why'), b.map(x => x.innerText + (x.classList.contains('on') ? '*' : '')).join(' ')])([...document.querySelectorAll('.phone-pane .chat-switch button')])"),
@@ -1164,8 +1162,8 @@ fn the_phone_view_shows_blockers_answers_an_approval_and_stops_an_agent() {
     page.js("document.querySelector('.composer-row button[type=submit]').click()");
     s.wait_text(&sh, "back-42");
 
-    // Nobody else has the pane open, so the phone fitted it to itself (16 Nov
-    // 2026; `a_pane_on_a_phone_is_read_at_the_phones_text_size`). Turned
+    // Nobody else has the pane open, so the phone fitted it to itself (see
+    // `a_pane_on_a_phone_is_read_at_the_phones_text_size`). Turned
     // off, the pane has its size back and is watched.
     let fit = |label: &str| {
         format!("(b => b ? (b.click(), true) : false)([...document.querySelectorAll('.phone-pane button')].find(b => b.innerText === '{label}'))")
@@ -1201,7 +1199,7 @@ fn the_phone_view_shows_blockers_answers_an_approval_and_stops_an_agent() {
 
     // A bug that happened on a real phone: a finger could not scroll the
     // terminal's history. Dragging down shows earlier output. (The history
-    // is the phone's own to scroll since 16 Nov 2026, phonescroll.rs: so
+    // is scrolled by the browser, as in phonescroll.rs, so
     // the finger is a real touch, which the browser scrolls with.)
     set("seq 1000 1300");
     page.js("document.querySelector('.composer-row button[type=submit]').click()");
@@ -1571,14 +1569,14 @@ fn answered_in_place_on(
                   document.querySelector('.ask-plan').innerText.includes('<img src=x onerror='), [...document.querySelectorAll('.chat-answer')].map(a => a.innerText.replace(/\\s+/g, ' '))[1]]"),
         json!(["Tally plan", "grey", 0, false, true, "Which rivers? Avon, Dart"])
     );
-    page.js("(n => (n.value = 'count the egrets too', n.dispatchEvent(new Event('input')), true))(document.querySelector('.ask-note'))");
+    page.js("(n => (n.value = 'test revision 472', n.dispatchEvent(new Event('input')), true))(document.querySelector('.ask-note'))");
     click("Keep planning", "document.querySelector('.ask-keep')");
     s.wait_text(surveyor, "settled the plan");
     assert!(
         s.text(surveyor)
             .split_whitespace()
             .collect::<String>()
-            .contains("keepplanning,anddonotstartthework.Theowner'snote:counttheegretstoo"),
+            .contains("keepplanning,anddonotstartthework.Theowner'snote:testrevision472"),
         "{}",
         s.text(surveyor)
     );
@@ -1586,8 +1584,7 @@ fn answered_in_place_on(
     // as its status, and in the pictures: this tier has no time to wait.)
 }
 
-/// The owner's request (15 Nov 2026): "Can the mobile change colors fonts
-/// etc?" On a phone Appearance is a sheet, opened from the list and from a
+/// On a phone, Appearance is a sheet opened from the list and from a
 /// pane's menu. A theme chosen there is the deck's, kept by the station; the
 /// size of text is this device's own, one for a conversation and (a step
 /// smaller) a terminal: it changes what is on screen, is still there after a
@@ -1656,7 +1653,7 @@ fn the_phones_appearance_sheet(s: &Station, page: &common::browser::Page, pane: 
         "the terminal at this phone's size",
         &format!("{term} === 14 && !!document.querySelector('.phone-pane .xterm-rows')"),
     );
-    // A bug that happened (15 Nov 2026): a terminal left for the list and
+    // A terminal left for the list and
     // opened again had its bar twice.
     page.goto("#/fleet");
     page.wait("the list", "!document.querySelector('.phone-pane')");
@@ -1669,9 +1666,9 @@ fn the_phones_appearance_sheet(s: &Station, page: &common::browser::Page, pane: 
         "the sizes after a reload",
         &format!("document.readyState === 'complete' && {term} === 14 && getComputedStyle(document.documentElement).getPropertyValue('--chat-scale') === '1.2'"),
     );
-    // A bug that happened (15 Nov 2026): a pane wider than the phone, shown
-    // whole and shrunk, was drawn off to the right of its frame. (Since 16
-    // Nov it is fitted to the phone, nobody else having it open.)
+    // A pane wider than the phone, shown
+    // whole and shrunk, was drawn off to the right of its frame. It now fits
+    // the phone when nobody else has it open.
     page.wait(
         "the terminal inside its frame",
         "((a, b) => !!a && a.left >= b.left - 1 && a.right <= b.right + 1 && a.width > b.width / 2)(document.querySelector('.phone-pane .xterm-screen')?.getBoundingClientRect(), document.querySelector('.phone-pane .term-body').getBoundingClientRect())",
@@ -1821,11 +1818,7 @@ async fn live_tailscale_a_local_program_needs_a_token_and_stations_need_the_flee
     drop(tokio::task::spawn_blocking(move || drop(s)).await);
 }
 
-/// The owner's reports (16 Nov 2026, from an iPhone): "the appearance did not
-/// take effect, the colors did but not font", then, of a conversation beside
-/// a 120-column terminal shrunk to the phone's width, "Two different windows
-/// with 2 differ t fonts , should be mobile wide font", and "the Claude chat
-/// screen scrolls really nice but the antigravity terminal doesn't".
+/// Phone text size and scrolling used to differ between panes.
 ///
 /// On a phone every pane is read at the phone's one text size, in either
 /// face. A pane another window has open keeps its size and is drawn at that
@@ -2043,14 +2036,9 @@ fn a_pane_on_a_phone_is_read_at_the_phones_text_size() {
     });
 }
 
-/// A terminal's history on a phone is scrolled by the phone (DECISIONS.md,
-/// "On a phone a terminal's history is scrolled by the phone"; the owner on
-/// an iPhone, 16 Nov 2026: "all terminals are choppy still, not like the
-/// chat window which is smooth.. have to fix terminal to be like chat"). No
-/// iPhone can be driven from here. What is shown is the structure that makes
-/// the chat smooth: rows that stay as drawn, in an element the browser
-/// scrolls itself, with a real touch; no move of the finger refused; and the
-/// terminal drawing nothing meanwhile. The rest is in phonescroll.rs.
+/// Check native touch scrolling on a phone. The browser must move the history
+/// without redrawing terminal rows or capturing finger movements. See also
+/// phonescroll.rs for long scrollback and full-screen programs.
 #[test]
 #[cfg_attr(windows, ignore = "runs a Unix shell script (/bin/sh)")]
 fn a_terminals_history_on_a_phone_is_scrolled_by_the_phone() {
@@ -2074,17 +2062,12 @@ fn a_terminals_history_on_a_phone_is_scrolled_by_the_phone() {
         .to_string();
     let phone = Page::open(&s, 390, 844);
     phone.phone_screen();
-    // The owner, 17 Nov 2026: "when I try and hit a up arrow in a terminal
-    // to quick instead of taking it as another up arrow, it reading it as a
-    // double tap on the app to enlarge the screen". Two taps are two taps,
-    // everywhere on the page.
+    // Quick repeated key presses must not trigger double-tap zoom.
     assert_eq!(
         phone.js("getComputedStyle(document.documentElement).touchAction"),
         json!("manipulation")
     );
-    // The owner, 17 Nov 2026: the password field for secure access made the
-    // iPhone enlarge the page, which then ran off the screen. A field typed
-    // in on a phone is never under 16 px, which is what Safari enlarges for.
+    // Safari zooms small password fields. Keep the text at least 16px.
     assert_eq!(
         phone.js("(() => { const i = document.createElement('input'); i.type = 'password'; document.body.append(i); const f = parseFloat(getComputedStyle(i).fontSize); i.remove(); return f >= 16; })()"),
         json!(true)
@@ -2200,7 +2183,7 @@ fn a_terminals_history_on_a_phone_is_scrolled_by_the_phone() {
     // (Where it is being read is taken once the view has stopped: on a slow
     // CI runner the phone's own scrolling was still coming to rest after the
     // finger lifted, a line further on, and that was read as the new output
-    // moving it. 17 Nov 2026.)
+    // moving it.)
     let mut reading = phone.js(&format!("(t => [t.body.scrollTop, {TOP_ROW}(t)])({T})"));
     for _ in 0..40 {
         std::thread::sleep(Duration::from_millis(250));
@@ -2294,9 +2277,17 @@ fn a_terminals_history_on_a_phone_is_scrolled_by_the_phone() {
         "the history scrolled by the browser again",
         &format!("(t => !t.following && t.body.scrollTop < {before} - 100)({T})"),
     );
-    // A tap on earlier output is not a tap on the terminal: it takes the
-    // keyboard for nothing.
-    drag(&phone, 0.0, 300.0, 12);
+    // Scroll the live terminal entirely out of sight before tapping history.
+    // A tap on history should leave the keyboard closed. The compact
+    // terminal is about 740px tall. Two fixed drags of 200px and 300px
+    // depended on extra momentum, which failed on macOS and Linux.
+    let height = phone
+        .js(&format!("{T}.body.clientHeight"))
+        .as_f64()
+        .unwrap();
+    for _ in 0..2 {
+        drag(&phone, 0.0, height * 0.6, 24);
+    }
     phone.wait(
         "nothing but earlier output in sight",
         &format!("(t => !t.following && !!t._read && t.body.scrollTop < t._metrics().liveTop - t.body.clientHeight)({T})"),
@@ -2324,10 +2315,7 @@ fn a_terminals_history_on_a_phone_is_scrolled_by_the_phone() {
     );
 }
 
-/// A terminal does not jump to the top of its history. The owner, 25 Nov
-/// 2026, of an Antigravity pane whose size had changed several times that
-/// evening: "antigravity terminal window is jumping to the top all the time,
-/// I dont know if its this terminal or all of them".
+/// An Antigravity pane jumped to the top of its history after resizing.
 ///
 /// Which device that was on is not known, and no real Antigravity was run.
 /// Two ways a terminal came to show the top of its history were found with
@@ -2709,9 +2697,7 @@ fn a_phone_steps_through_a_layout_from_its_map() {
     the_pane_of_a_layout_is_the_pane_itself(&s, &page, loose["id"].as_str().unwrap());
 }
 
-/// The owner's report (16 Nov 2026), from a phone: "the window on mobile in a
-/// layout is the old style vs a pane not in a layout. The panes in the layout
-/// should work like the single panes." In a layout of an agent and a shell,
+/// Layout panes should behave like standalone panes. With an agent and a shell
 /// at a phone's width: the agent's pane is its conversation, under the same
 /// bar, with its card and its message box; Chat and Terminal are one tap
 /// apart and the draft goes along; the shell is its terminal, and the bar
@@ -2839,7 +2825,7 @@ fn files_holding(dir: &std::path::Path, needle: &str) -> Vec<std::path::PathBuf>
     found
 }
 
-/// Add a machine (the owner's request, 14 Nov 2026). Done when: the picker
+/// Add a machine. The picker
 /// lists only Mac and Linux machines under the owner's login that are online
 /// and not stations; an add installs spandeck over the SSH command, starts
 /// it, and ends in a join request shown with its code; a wrong password and
@@ -3056,7 +3042,7 @@ exec env -i PATH={remote_bin}:/usr/bin:/bin HOME={c}/home SPANDECK_STATE_DIR={c}
         .iter()
         .map(|m| m["name"].as_str().unwrap())
         .collect();
-    // Windows machines are listed since they can be stations (14 Nov 2026).
+    // Windows machines are listed since they can be stations.
     assert_eq!(names, ["charlie", "studio", "winbox"], "{listed}");
     assert_eq!(listed["machines"][1]["tailscale_ssh"], json!(true));
 
@@ -3126,9 +3112,7 @@ exec env -i PATH={remote_bin}:/usr/bin:/bin HOME={c}/home SPANDECK_STATE_DIR={c}
     );
     assert!(at("charlie/bin/spandeck").exists());
 
-    // ---- "Try again" after the step that asks (the owner's report of 17
-    // Nov 2026: the join failed on a machine spandeck had just been
-    // installed on). Here the request is refused, which ends the add at the
+    // Retry the join after installation. A refusal ends the add at the
     // same step. The dialog is told what had worked, and trying again only
     // asks again: the machine is connected to, nothing is downloaded or
     // installed, and a new code arrives.
@@ -3205,11 +3189,8 @@ exec env -i PATH={remote_bin}:/usr/bin:/bin HOME={c}/home SPANDECK_STATE_DIR={c}
         .collect();
     assert_eq!(left, ["studio", "winbox"], "{listed}");
 
-    // ---- "I shouldnt have to go to that machine, I should just say add to
-    // the fleet", and "I also cant delete the machine then re-add it"
-    // (15 Nov 2026). charlie is removed from the fleet and keeps running,
-    // outside it. The owner adds it back from alpha: alpha connects over
-    // SSH, installs nothing, and has charlie ask; the code is approved here.
+    // Rejoin a removed station that is still running. Connect over SSH to
+    // request a new join code without reinstalling.
     let charlie_state = |a: &Station| a.sees("charlie");
     let listed_machines = |a: &Station| -> Vec<String> {
         a.call("fleet.candidates", json!({}))["machines"]
@@ -3466,9 +3447,7 @@ fn pid_alive(pid: &str) -> bool {
     !stat.is_empty() && !stat.starts_with('Z')
 }
 
-/// The owner's request of 15 Nov 2026, "I should be able to delete a machine
-/// and it should kill all the sessions that are running, or delete all
-/// sessions on a machine". Done when: closing every pane ends agents, shells
+/// Closing every pane ends agents, shells
 /// and what they started, and an agent cannot ask for it; a removed station
 /// has no pane left, is refused by the others and refuses them; the stations
 /// that stay have a new key and still work with each other; nothing that
@@ -3767,11 +3746,8 @@ fn reaches(from: &Station, to: &str) -> bool {
     .is_ok_and(|v| v.is_array())
 }
 
-/// A bug that happened (15 Nov 2026): a station that had two fleet-mates
-/// joined a lone station, took its key and left its mates behind, so the
-/// owner had two fleets. "Should never have multiple fleets": a station that
-/// joins brings the stations of its fleet with it, one that is on at once
-/// and one that was off when it is next seen.
+/// Joining another station should keep the fleet together, including peers
+/// that are offline during the join and reconnect later.
 #[test]
 #[cfg_attr(windows, ignore = "freezes a daemon with a signal")]
 fn a_station_that_joins_another_fleet_brings_its_fleet_mates_with_it() {
@@ -3912,7 +3888,7 @@ fn a_station_that_joins_another_fleet_brings_its_fleet_mates_with_it() {
     });
     assert!(reaches(c, "bravo") && reaches(c, "delta") && reaches(a, "bravo"));
     assert!(reaches(b, "charlie") && reaches(d, "charlie") && reaches(d, "alpha"));
-    // A gap found on 15 Nov 2026: the stations that arrive accept the
+    // The stations that arrive accept the
     // browsers of the fleet they joined, and must refuse the one that was
     // signed out there: the asker, its mate, and the one that was off.
     for s in [a, b, d] {
@@ -3948,9 +3924,7 @@ fn a_station_that_joins_another_fleet_brings_its_fleet_mates_with_it() {
     }
 }
 
-/// The owner's requirement (15 Nov 2026): "Shouldn't all machines get the
-/// request? ... you should be able to approve from any machine you're on at
-/// the time". A request made at one station is listed at its fleet-mate,
+/// A request made at one station is listed at its fleet-mate,
 /// with a notice, and answered there. Guarantee (Trust): an agent never gets
 /// to answer one, wherever it waits.
 #[test]
@@ -4123,11 +4097,7 @@ fn a_request_is_seen_and_answered_at_any_station_of_the_fleet() {
     );
     assert_eq!(answer["result"]["status"], json!("denied"), "{answer}");
 
-    // ---- The owner (15 Nov 2026): "no matter where I go, it's all the
-    // same view ... these must stay the same no matter which machine I'm
-    // on". Measured on the real fleet: one station listed six signed-in
-    // browsers and another station of the same fleet none. The browsers
-    // signed in are one list for the fleet, the same on every station.
+    // All stations should show the same list of signed-in browsers.
     let sign_in = |name: &str| -> (String, String) {
         let asked = post("/api/device/request", json!({"name": name}))["result"].clone();
         a.call("trust.approve", json!({"request": asked["id"]}));
@@ -4353,16 +4323,13 @@ fn notices(s: &Station, holding: &str) -> Vec<Value> {
         .collect()
 }
 
-/// The owner, 15 Nov 2026: "Control deck should have a performance page that
-/// you can see across the fleet", and "a Tailscale token expiring and lost
-/// access to the machine, how can we expose this". Each station answers
+/// The fleet shows performance and expiring keys. Each station answers
 /// `perf.get` for itself, to the owner and to another station and to no
 /// agent; a key that expires in 6 days is warned of once for the fleet, in
 /// the same words by both stations, and pushed by one; none of the owner's
 /// devices is in anything an agent can read.
 ///
-/// And what the owner agreed the same day comes after the warning: the steps
-/// to renew a key or stop it expiring, as Tailscale's help gives them, with a
+/// Explain how to renew a key or stop it expiring, with a
 /// link to its admin console and nothing done by spandeck itself; for a
 /// machine that has already expired, the way back, its last address on its
 /// own network included; and on a signed-out machine's own deck, and nowhere
@@ -4420,7 +4387,7 @@ fn each_station_reports_its_numbers_and_a_key_near_expiry_is_warned_of_once() {
     // Both raise it, in the same words (so the deck shows one entry), and
     // only alpha, the first by name, sends it on.
     // (Each is read as it is found: asked again a moment later, a station
-    // once answered with none, on a loaded Mac, 16 Nov 2026. Not explained.)
+    // once answered with none, on a loaded Mac.)
     let [at_a, at_b] = [a, b].map(|s| {
         wait_for_or(
             "the warning",
@@ -4775,8 +4742,7 @@ fn the_deck_gives_the_steps_and_the_sign_in_address(a: &Station) {
     );
     page.js("document.querySelector('.dialog .primary').click()");
 
-    // Which steps come first is what the owner agreed: a machine nobody
-    // sits at should not expire, a phone keeps its expiry and is renewed.
+    // Offer different renewal steps on unattended stations and phones.
     let first = page.js(
         "import('./perf.js').then(p => [{station: true}, {os: 'iOS'}].map(more => p.keySteps('it', {left: 6}, more).groups[0].title))",
     );
@@ -5203,7 +5169,7 @@ fn pictures_of_the_conversation_view() {
     use headless_chrome::protocol::cdp::Page::CaptureScreenshotFormatOption::Png;
     let out = std::path::PathBuf::from(std::env::var("SPANDECK_SHOTS").expect("SPANDECK_SHOTS"));
     std::fs::create_dir_all(&out).unwrap();
-    let s = Station::start("spark2");
+    let s = Station::start("studio");
     let at = std::cell::Cell::new(0u64);
     // A line of the session file, a few seconds after the one before.
     let line = |mut v: Value, secs: u64| {
@@ -5300,11 +5266,11 @@ fn pictures_of_the_conversation_view() {
     s.wait_state(&heron, "done");
     s.call(
         "deck.pin",
-        json!({"pin": {"kind": "pane", "station": "spark2", "id": worker}}),
+        json!({"pin": {"kind": "pane", "station": "studio", "id": worker}}),
     );
     s.call(
         "deck.layout.save",
-        json!({"layout": {"name": "survey", "tree": {"dir": "row", "ratio": 500, "a": {"id": heron, "station": "spark2"}, "b": {"id": worker, "station": "spark2"}}}}),
+        json!({"layout": {"name": "survey", "tree": {"dir": "row", "ratio": 500, "a": {"id": heron, "station": "studio"}, "b": {"id": worker, "station": "studio"}}}}),
     );
 
     let shot = |page: &Page, name: &str| {
@@ -5312,7 +5278,7 @@ fn pictures_of_the_conversation_view() {
         let png = page.tab.capture_screenshot(Png, None, None, true).unwrap();
         std::fs::write(out.join(format!("{name}.png")), png).unwrap();
     };
-    let pane = |id: &str| format!("#/s/spark2/p/{id}");
+    let pane = |id: &str| format!("#/s/studio/p/{id}");
     let click = |page: &Page, what: &str, el: &str| {
         page.wait(what, &format!("(e => e ? (e.click(), true) : false)({el})"));
     };
@@ -5551,7 +5517,7 @@ fn the_rest_of_the_conversation_view() {
     phone.js("(b => { b.value = ''; b.dispatchEvent(new Event('input')); return true; })(document.querySelector('.chat-box'))");
 
     // ("+" and files: a file waits in the message box and goes with the
-    // message, in `chat.rs`, since 17 Nov 2026.)
+    // message, in `chat.rs`.)
 
     // While the agent works and nothing is written, Send is Stop.
     let busy = s.fake(
@@ -5631,7 +5597,7 @@ fn the_rest_of_the_conversation_view() {
     );
     let wide = Page::open(&s, 1400, 900);
     wide.goto("#/l/two");
-    // (An agent's cell opens as its conversation since 16 Nov 2026:
+    // (An agent's cell opens as its conversation by default.
     // Terminal is picked in each, and it goes on from two terminals.)
     wide.wait(
         "two terminals",
@@ -5675,7 +5641,7 @@ fn pictures_of_a_pane_at_the_phones_text_size() {
     use headless_chrome::protocol::cdp::Page::CaptureScreenshotFormatOption::Png;
     let out = std::path::PathBuf::from(std::env::var("SPANDECK_SHOTS").expect("SPANDECK_SHOTS"));
     std::fs::create_dir_all(&out).unwrap();
-    let s = Station::start("spark2");
+    let s = Station::start("studio");
     s.call(
         "look.set",
         json!({"level": "deck", "choice": {"theme": "solarized-dark"}}),
@@ -5708,7 +5674,7 @@ fn pictures_of_a_pane_at_the_phones_text_size() {
         format!("[...document.querySelectorAll('.chat-switch button')].find(b => b.innerText.trim() === '{text}')")
     };
     let desk = Page::open(&s, 1300, 800);
-    desk.goto(&format!("#/s/spark2/p/{wide}"));
+    desk.goto(&format!("#/s/studio/p/{wide}"));
     desk.wait(
         "the pane on the computer",
         "!!document.querySelector('.pane .xterm-rows')",
@@ -5723,7 +5689,7 @@ fn pictures_of_a_pane_at_the_phones_text_size() {
     );
     s.wait_text(&wide, "18  the quick");
     let phone = Page::open(&s, 390, 844);
-    phone.goto(&format!("#/s/spark2/p/{wide}"));
+    phone.goto(&format!("#/s/studio/p/{wide}"));
     phone.wait(
         "the terminal",
         "!!document.querySelector('.phone-pane .xterm-rows')",
@@ -5754,7 +5720,7 @@ fn pictures_of_a_pane_at_the_phones_text_size() {
         json!({"pane": wide, "text": format!("clear; {print}"), "enter": true}),
     );
     shot(&phone, "4-terminal-nobody-else-has-it");
-    phone.goto(&format!("#/s/spark2/p/{heron}"));
+    phone.goto(&format!("#/s/studio/p/{heron}"));
     phone.wait(
         "the conversation",
         "!!document.querySelector('.phone-chat .chat-text')",
@@ -5784,7 +5750,7 @@ fn pictures_of_the_phones_appearance() {
     use headless_chrome::protocol::cdp::Page::CaptureScreenshotFormatOption::Png;
     let out = std::path::PathBuf::from(std::env::var("SPANDECK_SHOTS").expect("SPANDECK_SHOTS"));
     std::fs::create_dir_all(&out).unwrap();
-    let s = Station::start("spark2");
+    let s = Station::start("studio");
     let line = |v: Value| json!({"transcript": v});
     let said = |blocks: Value| json!({"type": "assistant", "message": {"role": "assistant", "content": blocks}});
     let answer = "**Done: the tally now counts herons only.**\n\n- `tally.py` filters the rows to the heron family before it counts\n- the test for mixed rows passes again (3 of 3)\n\n```python\nherons = [r for r in rows if r.species.strip() == 'heron']\nreturn len(herons)\n```\n\n| Species | Rows |\n|:--|--:|\n| heron | 37 |\n| egret | 112 |";
@@ -5850,7 +5816,7 @@ fn pictures_of_the_phones_appearance() {
         phone.js("(document.querySelector('.backdrop').scrollTop = 99999, true)");
         shot(&phone, &format!("{theme}-2-sheet-bottom"));
         click(&phone, "Done", &button("Done"));
-        phone.goto(&format!("#/s/spark2/p/{heron}"));
+        phone.goto(&format!("#/s/studio/p/{heron}"));
         phone.wait(
             "the conversation",
             "!!document.querySelector('.phone-chat .chat-text')",
@@ -5876,7 +5842,7 @@ fn pictures_of_the_phones_appearance() {
                 click(&phone, "Chat", &button("Chat"));
             }
             // A terminal's size shows in a pane fitted to the phone.
-            phone.goto(&format!("#/s/spark2/p/{sh}"));
+            phone.goto(&format!("#/s/studio/p/{sh}"));
             // (Fitted by itself: nobody else has the pane open.)
             phone.wait("fitted", &button("Fitted"));
             phone.wait(
@@ -5889,7 +5855,7 @@ fn pictures_of_the_phones_appearance() {
                 json!({"pane": sh, "text": "clear; ls -l /; echo '=> != 0O 1lI'", "enter": true}),
             );
             shot(&phone, &format!("{theme}-{}-terminal-{name}", n + 1));
-            phone.goto(&format!("#/s/spark2/p/{heron}"));
+            phone.goto(&format!("#/s/studio/p/{heron}"));
             phone.wait(
                 "the conversation",
                 "!!document.querySelector('.phone-chat .chat-text')",
@@ -5909,7 +5875,7 @@ fn pictures_of_answering_in_place() {
     use headless_chrome::protocol::cdp::Page::CaptureScreenshotFormatOption::Png;
     let out = std::path::PathBuf::from(std::env::var("SPANDECK_SHOTS").expect("SPANDECK_SHOTS"));
     std::fs::create_dir_all(&out).unwrap();
-    let s = Station::start("spark2");
+    let s = Station::start("studio");
     let line = |v: Value| json!({"transcript": v});
     let said = |text: &str| {
         line(
@@ -5935,7 +5901,7 @@ fn pictures_of_answering_in_place() {
         let png = page.tab.capture_screenshot(Png, None, None, true).unwrap();
         std::fs::write(out.join(format!("{name}.png")), png).unwrap();
     };
-    let pane = |id: &str| format!("#/s/spark2/p/{id}");
+    let pane = |id: &str| format!("#/s/studio/p/{id}");
     let click = |page: &Page, what: &str, el: &str| {
         page.wait(what, &format!("(e => e ? (e.click(), true) : false)({el})"));
     };
@@ -5979,7 +5945,7 @@ fn pictures_of_answering_in_place() {
         let moved = spawn(
             &format!("moved-{theme}"),
             "Egrets, yes or no",
-            "Count the egrets too?",
+            "Include another species?",
             "I need to know one thing.",
             json!({"ask": {"questions": [species.clone()]}}),
         );
@@ -6094,9 +6060,7 @@ fn pictures_of_answering_in_place() {
     }
 }
 
-/// Not a test of behaviour: pictures of a layout on a phone, one pane at a
-/// time, where the pane shown is the pane as it is when opened by itself (the
-/// owner's report, 16 Nov 2026), in a dark and a light theme. It also prints
+/// Pictures of a phone layout in dark and light themes. Also print
 /// how much of the screen the pane's conversation gets.
 /// `SPANDECK_SHOTS=<folder> cargo test -p spandeck --test phase5 pictures_of_the_phones_layout -- --ignored --nocapture`
 #[test]
@@ -6106,7 +6070,7 @@ fn pictures_of_the_phones_layout_view() {
     use headless_chrome::protocol::cdp::Page::CaptureScreenshotFormatOption::Png;
     let out = std::path::PathBuf::from(std::env::var("SPANDECK_SHOTS").expect("SPANDECK_SHOTS"));
     std::fs::create_dir_all(&out).unwrap();
-    let s = Station::start("spark2");
+    let s = Station::start("studio");
     let line = |v: Value| json!({"transcript": v});
     let said = |text: &str| {
         line(
@@ -6129,7 +6093,7 @@ fn pictures_of_the_phones_layout_view() {
     let face = |to: &str| {
         format!("[...document.querySelectorAll('.phone-layout .chat-switch button')].find(b => b.innerText === '{to}')")
     };
-    let reply = "The inbox notification is fixed. What changed:\n\n- **The count** is the fleet's, not one station's\n- A notice raised at `spark2` reaches a deck served by any other station at once\n- \"Mark all read\" goes to every station that answers\n\nThe tests pass. One file is left over from the old count, and I would like to remove it.";
+    let reply = "The inbox notification is fixed. What changed:\n\n- **The count** is the fleet's, not one station's\n- A notice raised at `studio` reaches a deck served by any other station at once\n- \"Mark all read\" goes to every station that answers\n\nThe tests pass. One file is left over from the old count, and I would like to remove it.";
     for theme in ["dark", "light"] {
         s.call(
             "look.set",
@@ -6228,13 +6192,9 @@ fn pictures_of_the_phones_layout_view() {
     }
 }
 
-/// The owner's report of 17 Nov 2026, from an iPhone, adding the Mac
-/// "monitoring": "I don't see a place to enter a password ... What does turn
-/// off spark2 mean? What if spark2 is down?", "I can't even see what I am
-/// typing for username" (the box was behind the keyboard), a failure that
-/// said only that it "could not ask to join this fleet" over a log ending
-/// "no station called spark2 was found", and "aren't they all peers. It
-/// sound like spark2 is some master machine".
+/// Adding a machine from an iPhone hid the username behind the keyboard.
+/// The dialog also failed to explain authentication, peer selection and
+/// a failed join.
 ///
 /// At a phone's size, with a keyboard the page is told of as an iPhone
 /// tells it (what is in sight gets shorter and begins further down): Add a
@@ -6274,7 +6234,7 @@ fn add_a_machine_on_a_phone_is_typed_in_sight_and_says_what_happened() {
         "iris",
         "juniper",
         "kestrel",
-        "monitoring",
+        "testserver",
     ];
     let peers: serde_json::Map<String, Value> = names
         .iter()
@@ -6303,11 +6263,9 @@ fn add_a_machine_on_a_phone_is_typed_in_sight_and_says_what_happened() {
         ),
     );
     // "ssh": it asks for the password as ssh does, and then says what a
-    // Mac that cannot reach the release page says (the owner's decision of
-    // 17 Nov 2026: it is sent the release over SSH): it asks for the
-    // release, waits where the test can look at the dialog, takes it, and
-    // then prints what the owner's Mac printed: installed, running, and
-    // nobody found to ask. Told there is no release to send, it ends.
+    // Mac with no download access would say. It asks for the release over
+    // SSH, waits for the dialog check, then reports a missing peer.
+    // If no release is available the installation stops.
     executable(
         &at("standin/ssh"),
         &format!(
@@ -6436,7 +6394,7 @@ exit 1
         "(b => b ? (b.click(), true) : false)(document.querySelector('.top-more'))",
     );
     page.choose("Add a machine");
-    let said = dialog_says("the list of machines", "monitoring");
+    let said = dialog_says("the list of machines", "testserver");
     for words in [
         // Who connects, why that station, and what if it is down.
         "Any station of your fleet can add a machine. alpha does the connecting now because this page is open on it: if alpha is down, open the deck on another station and add the machine from there.",
@@ -6467,17 +6425,17 @@ exit 1
     // user name has the keyboard. With the keyboard up, and the page slid
     // by the browser as iOS slides it, the row and the box are in sight.
     page.wait(
-        "monitoring's row",
-        "(b => b ? (b.click(), true) : false)([...document.querySelectorAll('.dialog .add-machine')].find(b => b.innerText.includes('monitoring')))",
+        "testserver's row",
+        "(b => b ? (b.click(), true) : false)([...document.querySelectorAll('.dialog .add-machine')].find(b => b.innerText.includes('testserver')))",
     );
-    let said = dialog_says("the user name", "Your user name on monitoring");
+    let said = dialog_says("the user name", "Your user name on testserver");
     assert!(
-        said.contains("alpha (the station this page is open on) connects to monitoring over SSH as this user and runs the spandeck install script there. If monitoring asks for a password you will be asked for it next; it is used for that one connection and not kept."),
+        said.contains("alpha (the station this page is open on) connects to testserver over SSH as this user and runs the spandeck install script there. If testserver asks for a password you will be asked for it next; it is used for that one connection and not kept."),
         "{said}"
     );
     assert_eq!(
         page.js("[document.querySelectorAll('.dialog .add-machine').length, document.querySelector('.add-picked .add-change').innerText, document.querySelector('.add-picked b').innerText]"),
-        json!([1, "Change", "monitoring"])
+        json!([1, "Change", "testserver"])
     );
     for (tall, top) in [(420, 0), (400, 130)] {
         keyboard(tall, top);
@@ -6517,8 +6475,8 @@ exit 1
         "{listed}"
     );
     page.wait(
-        "monitoring's row",
-        "(b => b ? (b.click(), true) : false)([...document.querySelectorAll('.dialog .add-machine')].find(b => b.innerText.includes('monitoring')))",
+        "testserver's row",
+        "(b => b ? (b.click(), true) : false)([...document.querySelectorAll('.dialog .add-machine')].find(b => b.innerText.includes('testserver')))",
     );
     page.wait(
         "the one row",
@@ -6528,7 +6486,7 @@ exit 1
     // The password step, keyboard still up: the password's box is in sight.
     page.js("(document.querySelector(\".dialog input[aria-label='User name on that machine']\").value = 'michael', true)");
     press("Connect and install");
-    dialog_says("the password to be asked for", "Password on monitoring");
+    dialog_says("the password to be asked for", "Password on testserver");
     let pass = page.js(PLACE);
     assert_eq!(
         (&pass["typing"], &pass["dialog"][2], &pass["page"]),
@@ -6541,7 +6499,7 @@ exit 1
     );
     shot("3-password-step");
 
-    // The join fails as the owner's did. What worked is said first.
+    // Report the successful steps before the failed join.
     page.js(&format!(
         "(document.querySelector('.dialog input[type=password]').value = {}, true)",
         json!(RIGHT)
@@ -6551,7 +6509,7 @@ exit 1
     // failure. The dialog says, under the steps and not in the warning
     // colour, that alpha is sending it the release, and how large it is.
     let sending = format!(
-        "monitoring cannot reach 127.0.0.1:{}: sending spandeck {} from alpha over SSH (3 KB)…",
+        "testserver cannot reach 127.0.0.1:{}: sending spandeck {} from alpha over SSH (3 KB)…",
         releases.port,
         common::fake_releases::TAG
     );
@@ -6564,7 +6522,7 @@ exit 1
     std::fs::write(at("go"), "").unwrap();
     let said = dialog_says("what happened", "It has not asked to join your fleet");
     assert!(
-        said.contains("Sent 3 KB to monitoring, which is checking and installing it.")
+        said.contains("Sent 3 KB to testserver, which is checking and installing it.")
             && said.contains("Received 2400 bytes, and their SHA-256 matches."),
         "{said}"
     );
@@ -6572,8 +6530,8 @@ exit 1
     assert_eq!(
         page.js("[document.querySelector('.dialog .add-worked').innerText, document.querySelector('.dialog .add-problem').innerText, document.querySelector('.dialog .add-next').innerText, [...document.querySelectorAll('.dialog .row.end button')].map(b => b.innerText.trim())]"),
         json!([
-            "✓ spandeck 0.4.10 was installed on monitoring and is running.",
-            "It has not asked to join your fleet: spandeck on monitoring looked several times for the fleet's stations (alpha) among the machines under your Tailscale login and saw none of them. Check that Tailscale is connected on monitoring and signed in to the same account as your other machines.",
+            "✓ spandeck 0.4.10 was installed on testserver and is running.",
+            "It has not asked to join your fleet: spandeck on testserver looked several times for the fleet's stations (alpha) among the machines under your Tailscale login and saw none of them. Check that Tailscale is connected on testserver and signed in to the same account as your other machines.",
             "Try again: it only asks again, and nothing is downloaded or installed a second time. Or on that machine: `spandeck fleet --join <any station of your fleet>` (its stations: alpha).",
             ["Close", "Try again"]
         ]),
@@ -6604,12 +6562,12 @@ exit 1
         (
             &json!("join"),
             &json!("needs_password"),
-            &json!("monitoring"),
+            &json!("testserver"),
             &json!("0.4.10")
         ),
         "{again}"
     );
-    dialog_says("the password, for the asking", "Password on monitoring");
+    dialog_says("the password, for the asking", "Password on testserver");
     press("Cancel");
     a.call("fleet.add_cancel", json!({}));
 
@@ -6713,8 +6671,7 @@ fn supply_tailnet(dir: &std::path::Path, machines: &[(&str, &str, &str)]) {
     );
 }
 
-/// The owner's decision of 17 Nov 2026 ("Yes I want it"): a machine that
-/// cannot download spandeck is sent it over SSH by the station adding it.
+/// A station can send a release over SSH when a machine cannot download it.
 /// Here the machine is another kind from the station (a Mac, added from
 /// this machine), so the station has to fetch that kind's release itself.
 /// Done when:

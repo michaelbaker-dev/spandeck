@@ -134,3 +134,13 @@ five platform archives before publishing. The browser and recording checks
 used emulated screen sizes and synthetic microphone input. Native Apple
 input, speech accuracy and the installed Home Screen app remain device
 checks in docs/beta-checklist.md.
+
+### Testing a tap on earlier output
+
+The compact terminal can be taller than the two fixed drags used by the
+phone history test. On Linux and macOS, the earlier output sometimes
+failed to fill the screen without extra momentum. The test now drags
+twice by 60% of the measured height after verifying normal scrolling.
+It still requires the live screen to be completely out of sight, a tap
+on history to leave the keyboard closed and a tap on live output to
+give the terminal focus.
