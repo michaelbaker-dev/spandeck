@@ -89,6 +89,10 @@ download the `.tar.gz` for your machine and its `.sha256`, check it, and copy th
 binaries onto your `PATH`. Each release file also carries a GitHub build attestation:
 `gh attestation verify <file> --repo michaelbaker-dev/spandeck`.
 
+[Release preparation](docs/release/DECISIONS.md) runs alongside CI on upcoming
+versions. A version tag selects packages from the same commit and verifies
+all five downloads and their checksums before publishing.
+
 Or build from source with a current Rust toolchain: `cargo build --release`.
 
 ## Quick start

@@ -1,0 +1,105 @@
+# Both main and tags use this recipe. Only release.yml can publish.
+name: packages
+on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+permissions:
+  contents: read
+env:
+  TAG: ${{ inputs.tag }}
+jobs:
+  # Test and release profiles compile separately. Start them together.
+  gate:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, cache: test }
+          - { os: ubuntu-22.04, cache: gate-linux }
+          - { os: ubuntu-22.04-arm, cache: gate-linux }
+          - { os: windows-latest, cache: windows }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # Share the CI test caches on identical runners. Keep older
+          # Ubuntu distinct from ubuntu-latest. Rust-cache includes arch.
+          shared-key: ${{ matrix.cache }}
+          save-if: ${{ github.ref == 'refs/heads/main' && runner.os == 'Linux' }}
+      - name: Handoff acceptance test
+        if: runner.os != 'Windows'
+        run: |
+          cargo test --locked -p spandeck-terminal --test handoff
+          cargo test --locked -p spandeck --test phase1 handoff
+      - name: Windows station scenarios
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cargo test --locked -p spandeck-terminal --test conpty --test local --test host
+          cargo test --locked -p spandeck --test windows --test phase1
+
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          # Built on Apple silicon for Intel Macs; the gate cannot run there.
+          - { os: macos-latest, target: x86_64-apple-darwin }
+          # The oldest hosted Ubuntu, so the binaries need only its glibc.
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, windows: true }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo build --release --locked --bin spandeck --target ${{ matrix.target }}
+        if: ${{ !matrix.windows }}
+      - run: cargo build --release --locked --bin spandeck --bin sd --bin spandeckd --bin spandeck-pane-host --target ${{ matrix.target }}
+        if: matrix.windows
+      - name: Package (Windows)
+        if: matrix.windows
+        shell: pwsh
+        run: |
+          $name = "spandeck-${env:TAG}-${{ matrix.target }}"
+          New-Item -ItemType Directory -Force dist, $name | Out-Null
+          $bin = "target/${{ matrix.target }}/release"
+          Copy-Item "$bin/spandeck.exe", "$bin/sd.exe", "$bin/spandeckd.exe", "$bin/spandeck-pane-host.exe", README.md, LICENSE $name
+          Compress-Archive -Path $name -DestinationPath "dist/$name.zip"
+          $hash = (Get-FileHash -Algorithm SHA256 "dist/$name.zip").Hash.ToLower()
+          # The same form sha256sum writes, in ASCII with a Unix line end.
+          [IO.File]::WriteAllText("dist/$name.zip.sha256", "$hash  $name.zip`n")
+      - name: Package
+        if: ${{ !matrix.windows }}
+        run: |
+          name=spandeck-$TAG-${{ matrix.target }}
+          mkdir -p dist "$name"
+          cp target/${{ matrix.target }}/release/spandeck README.md LICENSE "$name/"
+          # sd is the same program under a shorter name: a hard link, so the
+          # archive holds it once and is half the size to download.
+          ln "$name/spandeck" "$name/sd"
+          tar -czf "dist/$name.tar.gz" "$name"
+          cd dist
+          if command -v sha256sum >/dev/null; then sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"; else shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 7

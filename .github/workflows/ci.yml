@@ -10,6 +10,30 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  plan:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - run: python3 -B scripts/test_release.py
+      - id: version
+        run: python3 scripts/release.py prepare
+
+  prepare:
+    needs: plan
+    if: needs.plan.outputs.tag != ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/packages.yml
+    with:
+      tag: ${{ needs.plan.outputs.tag }}
+
   test:
     strategy:
       fail-fast: false
