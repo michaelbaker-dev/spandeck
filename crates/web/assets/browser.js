@@ -165,6 +165,12 @@ export function browserFace(pane, env) {
 
   // ---- the keys
   const keyOf = (type, e, more) => ({ t: 'key', type, key: e.key, code: e.code, vk: e.keyCode || 0, mods: MOD(e), repeat: !!e.repeat, location: e.location || 0, ...more });
+  let pendingCopy = null, inputRevision = 0;
+  const copy = (cut) => {
+    if (pendingCopy) return pendingCopy;
+    pendingCopy = transfer(cut).finally(() => { pendingCopy = null; });
+    return pendingCopy;
+  };
   keys.addEventListener('keydown', (e) => {
     // Being composed (a dead key, a keyboard that suggests, dictation):
     // the letters arrive in the box, and go to the page as text.
@@ -176,9 +182,10 @@ export function browserFace(pane, env) {
     // selected as the station saw it, or a browser that refused the copy,
     // the text was gone and on no clipboard (found in a review of 0.4.39).
     if (cmd && k === 'v') return;
+    inputRevision++;
     if (cmd && (k === 'c' || k === 'x')) {
       e.preventDefault();
-      v.copy().then((copied) => { if (copied && k === 'x') send(keyOf('down', e, { commands: ['cut'] })); });
+      copy(k === 'x');
       return;
     }
     // The deck's own keys for moving between panes are left to it.
@@ -190,6 +197,7 @@ export function browserFace(pane, env) {
   });
   keys.addEventListener('keyup', (e) => { if (!e.isComposing && e.keyCode !== 229) { e.preventDefault(); send(keyOf('up', e)); } });
   keys.addEventListener('input', () => {
+    inputRevision++;
     if (keys.dataset.composing) return;
     const text = keys.value;
     keys.value = '';
@@ -200,7 +208,13 @@ export function browserFace(pane, env) {
   keys.addEventListener('paste', (e) => {
     e.preventDefault();
     const text = e.clipboardData?.getData('text/plain') || '';
-    if (text) send({ t: 'text', text });
+    if (pendingCopy) {
+      const current = keys, revision = inputRevision;
+      pendingCopy.then(value => {
+        if (value && revision === inputRevision && document.activeElement === current && current.isConnected) v.insert(value);
+        else env.toast('Paste again in the intended field.', 'error');
+      });
+    } else if (text) v.insert(text);
   });
   keys.addEventListener('focus', () => { screen.classList.add('focused'); env.onFocus?.(); });
   keys.addEventListener('blur', () => screen.classList.remove('focused'));
@@ -216,7 +230,7 @@ export function browserFace(pane, env) {
   v.el.addEventListener('focusin', (e) => { held = box(e.target) ? e.target : null; });
   v.el.addEventListener('submit', () => { held = null; }, true);
   v.el.addEventListener('keydown', (e) => { if (e.key === 'Escape') held = null; }, true);
-  const elsewhere = (e) => { if (held && e.target !== held) held = null; };
+  const elsewhere = (e) => { inputRevision++; if (held && e.target !== held) held = null; };
   document.addEventListener('pointerdown', elsewhere, true);
   v.focus = () => {
     if (held && v.el.contains(held)) {
@@ -226,13 +240,21 @@ export function browserFace(pane, env) {
     if (!coarse()) keys.focus({ preventScroll: true });
   };
   v.insert = (text) => { if (text) send({ t: 'text', text }); };
-  v.copy = async () => {
+  v.copy = () => copy(false);
+  v.cut = () => copy(true);
+  v.pendingCopy = () => pendingCopy;
+  const transfer = async (cut) => {
     let r;
-    try { r = await call('browser.do', { do: 'copy' }); } catch (e) { env.toast(e.message, 'error'); return false; }
-    if (!r?.text) { env.toast('Nothing is selected in the page.'); return false; }
+    try { r = await call('browser.do', { do: cut ? 'prepare_cut' : 'copy' }); } catch (e) { env.toast(e.message, 'error'); return false; }
+    if (!r?.text) { env.toast(r?.error || 'Nothing is selected in the page.'); return false; }
     // `env.copy` answers whether the device's clipboard took it, and says
     // so itself when it did not.
-    return (await env.copy(r.text)) === true;
+    const copied = (await env.copy(r.text)) === true;
+    if (cut && r.ticket) {
+      const done = await act('finish_cut', { ticket: r.ticket, copied });
+      if (copied && !done?.ok) env.toast('Copied. Selection changed or could not be removed.', 'error');
+    }
+    return copied ? r.text : false;
   };
 
   // ---- the page's size is this pane's, for whoever used it last

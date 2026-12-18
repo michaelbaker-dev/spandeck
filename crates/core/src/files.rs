@@ -465,6 +465,7 @@ pub enum Conflict {
     Replace,
     KeepBoth,
     Skip,
+    MergeSkip,
 }
 
 impl Conflict {
@@ -473,17 +474,18 @@ impl Conflict {
             None | Some("fail") => Ok(Conflict::Fail),
             Some("replace") => Ok(Conflict::Replace),
             Some("keep_both") => Ok(Conflict::KeepBoth),
+            Some("merge_skip") if skip => Ok(Conflict::MergeSkip),
             Some("skip") if skip => Ok(Conflict::Skip),
             Some(other) => Err(invalid(format!(
                 "conflict is fail, replace{} or keep_both, not {other:?}",
-                if skip { ", skip" } else { "" }
+                if skip { ", skip, merge_skip" } else { "" }
             ))),
         }
     }
 
     fn word(self) -> &'static str {
         match self {
-            Conflict::Fail | Conflict::Skip => "fail",
+            Conflict::Fail | Conflict::Skip | Conflict::MergeSkip => "fail",
             Conflict::Replace => "replace",
             Conflict::KeepBoth => "keep_both",
         }
@@ -537,7 +539,7 @@ fn place_new(part: &Path, to: &Path) -> std::io::Result<bool> {
 fn place(part: &Path, dir: &Path, name: &str, conflict: Conflict) -> Result<Option<PathBuf>> {
     let to = dir.join(name);
     match conflict {
-        Conflict::Fail | Conflict::Skip => Ok(place_new(part, &to)
+        Conflict::Fail | Conflict::Skip | Conflict::MergeSkip => Ok(place_new(part, &to)
             .map_err(|e| io_err(&to, e))?
             .then_some(to)),
         Conflict::KeepBoth => {
@@ -1037,6 +1039,18 @@ fn walk(
     depth: u32,
     f: &mut dyn FnMut(&Path, &Path, Node) -> Flow,
 ) -> Flow {
+    walk_tree(path, rel, depth, false, f)
+}
+
+// In local preserve mode Node::File can also carry link metadata. The
+// destination then gets the link text, including a relative or broken one.
+fn walk_tree(
+    path: &Path,
+    rel: &mut PathBuf,
+    depth: u32,
+    preserve_links: bool,
+    f: &mut dyn FnMut(&Path, &Path, Node) -> Flow,
+) -> Flow {
     let stop = |flow: Flow| match flow {
         Flow::Stop => Flow::Stop,
         _ => Flow::On,
@@ -1047,6 +1061,9 @@ fn walk(
     };
     let ft = meta.file_type();
     if ft.is_symlink() {
+        if preserve_links {
+            return stop(f(path, rel, Node::File(&meta)));
+        }
         let node = match std::fs::metadata(path) {
             Ok(to) if to.is_file() => return stop(f(path, rel, Node::File(&to))),
             Ok(to) if to.is_dir() => {
@@ -1074,7 +1091,13 @@ fn walk(
         Flow::Stop => return Flow::Stop,
     }
     let mut names: Vec<OsString> = match std::fs::read_dir(path) {
-        Ok(rd) => rd.flatten().map(|e| e.file_name()).collect(),
+        Ok(rd) => match rd
+            .map(|e| e.map(|entry| entry.file_name()))
+            .collect::<std::io::Result<Vec<_>>>()
+        {
+            Ok(names) => names,
+            Err(e) => return stop(f(path, rel, Node::Skip("unreadable", e.to_string()))),
+        },
         Err(e) => return stop(f(path, rel, Node::Skip("unreadable", e.to_string()))),
     };
     names.sort();
@@ -1083,7 +1106,7 @@ fn walk(
             continue;
         }
         rel.push(&name);
-        let flow = walk(&path.join(&name), rel, depth + 1, f);
+        let flow = walk_tree(&path.join(&name), rel, depth + 1, preserve_links, f);
         rel.pop();
         if flow == Flow::Stop {
             return Flow::Stop;
@@ -1132,6 +1155,7 @@ pub struct Job {
     to: Option<String>,
     dir: String,
     conflict: Conflict,
+    preserve_links: bool,
     started_ms: u64,
     cancel: AtomicBool,
     seq: AtomicU64,
@@ -1149,6 +1173,7 @@ impl Job {
             to,
             dir: dir.to_string(),
             conflict,
+            preserve_links: false,
             started_ms: now_ms(),
             cancel: AtomicBool::new(false),
             seq: AtomicU64::new(0),
@@ -1264,16 +1289,22 @@ fn count(job: &Job, paths: &[PathBuf]) -> Vec<(u64, u64)> {
     let mut per = vec![];
     for path in paths {
         let (mut files, mut bytes) = (0u64, 0u64);
-        walk(path, &mut PathBuf::new(), 0, &mut |_, _, node| {
-            if let Node::File(meta) = node {
-                files += 1;
-                bytes += meta.len();
-            }
-            match job.cancelled() {
-                true => Flow::Stop,
-                false => Flow::On,
-            }
-        });
+        walk_tree(
+            path,
+            &mut PathBuf::new(),
+            0,
+            job.preserve_links,
+            &mut |_, _, node| {
+                if let Node::File(meta) = node {
+                    files += 1;
+                    bytes += meta.len();
+                }
+                match job.cancelled() {
+                    true => Flow::Stop,
+                    false => Flow::On,
+                }
+            },
+        );
         let mut st = job.st.lock().unwrap();
         st.files_total += files;
         st.bytes_total += bytes;
@@ -1302,6 +1333,25 @@ fn copy_file(
     let parent = to.parent().unwrap_or(Path::new("."));
     let n = job.seq.fetch_add(1, Ordering::Relaxed);
     let part = parent.join(format!("{PART_PREFIX}{}-{n}", job.id));
+    if meta.is_symlink() {
+        #[cfg(unix)]
+        {
+            let target = std::fs::read_link(from).map_err(fail)?;
+            if job.conflict == Conflict::Replace {
+                std::os::unix::fs::symlink(target, &part).map_err(fail)?;
+                if let Err(e) = std::fs::rename(&part, to) {
+                    let _ = std::fs::remove_file(part);
+                    return Err(fail(e));
+                }
+            } else {
+                std::os::unix::fs::symlink(target, to).map_err(fail)?;
+            }
+            job.bytes(meta.len());
+            return Ok(());
+        }
+        #[cfg(not(unix))]
+        return Err(CopyErr::Failed("cannot preserve this link here".into()));
+    }
     let mut src = std::fs::File::open(from).map_err(fail)?;
     parts.add(&part);
     let mut run = || -> std::result::Result<(), CopyErr> {
@@ -1328,7 +1378,13 @@ fn copy_file(
                 "a folder of that name is there, and a file does not replace a folder".into(),
             ));
         }
-        std::fs::rename(&part, to).map_err(fail)
+        if job.conflict == Conflict::MergeSkip {
+            std::fs::hard_link(&part, to).map_err(fail)?;
+            let _ = std::fs::remove_file(&part);
+            Ok(())
+        } else {
+            std::fs::rename(&part, to).map_err(fail)
+        }
     };
     let out = run();
     if out.is_err() {
@@ -1341,41 +1397,161 @@ fn copy_file(
 /// Copy the file or the tree at `from` to `to` on this station. A folder
 /// that is already there is added to; a file that is already there is
 /// replaced. A file that fails is listed and the rest carries on.
-fn copy_tree(job: &Job, parts: &Parts, from: &Path, to: &Path) {
-    walk(from, &mut PathBuf::new(), 0, &mut |src, rel, node| {
+fn copy_tree(
+    job: &Job,
+    parts: &Parts,
+    from: &Path,
+    to: &Path,
+) -> Vec<(PathBuf, std::fs::Metadata)> {
+    let mut copied = Vec::new();
+    let mut created_dirs = std::collections::HashSet::new();
+    walk_tree(
+        from,
+        &mut PathBuf::new(),
+        0,
+        job.preserve_links,
+        &mut |src, rel, node| {
+            if job.cancelled() {
+                return Flow::Stop;
+            }
+            let dest = under(to, rel);
+            match node {
+                Node::Dir(_) => match std::fs::create_dir(&dest) {
+                    Ok(()) => {
+                        created_dirs.insert(rel.to_owned());
+                        Flow::On
+                    }
+                    Err(_) if std::fs::symlink_metadata(&dest).is_ok_and(|m| m.is_dir()) => {
+                        Flow::On
+                    }
+                    Err(e) => {
+                        job.error(src, "failed", e.to_string());
+                        Flow::Prune
+                    }
+                },
+                Node::File(meta) => {
+                    if job.conflict == Conflict::MergeSkip && exists(&dest) {
+                        job.skip(src, "exists", "kept the existing entry");
+                        return Flow::On;
+                    }
+                    job.current(src);
+                    match copy_file(job, parts, src, &dest, meta) {
+                        Ok(()) => {
+                            job.file_done();
+                            if job.op == Op::Move {
+                                copied.push((rel.to_owned(), meta.clone()));
+                            }
+                        }
+                        Err(CopyErr::Cancelled) => return Flow::Stop,
+                        Err(CopyErr::Failed(why)) => job.error(src, "failed", why),
+                    }
+                    Flow::On
+                }
+                Node::Skip(code, why) => {
+                    job.skip(src, code, why);
+                    Flow::On
+                }
+                Node::Leave(meta) => {
+                    if job.op == Op::Move {
+                        copied.push((rel.to_owned(), meta.clone()));
+                    }
+                    if created_dirs.remove(rel) {
+                        set_mode(&dest, mode_of(meta));
+                        set_mtime(&dest, meta.modified().ok());
+                    }
+                    Flow::On
+                }
+            }
+        },
+    );
+    copied
+}
+
+// A merge or a cross-device move can take minutes. Check the whole source
+// against the inventory before deleting anything. In particular a newly
+// arrived file or an in-progress upload must keep the source tree intact.
+fn remove_copied(
+    job: &Job,
+    from: &Path,
+    to: &Path,
+    copied: &[(PathBuf, std::fs::Metadata)],
+) -> std::io::Result<()> {
+    use std::fs;
+    let changed = || std::io::Error::other("the source or destination changed during the move");
+    let check = |path: &Path, old: &fs::Metadata| -> std::io::Result<()> {
+        let now = fs::symlink_metadata(path)?;
+        if !same_file(&now, old)
+            || now.file_type() != old.file_type()
+            || (old.is_file() && (now.len() != old.len() || now.modified()? != old.modified()?))
+        {
+            return Err(changed());
+        }
+        Ok(())
+    };
+    let mut counts = HashMap::new();
+    for (rel, _) in copied {
+        if let Some(parent) = rel.parent() {
+            *counts.entry(parent).or_insert(0usize) += 1;
+        }
+    }
+    let mut a = vec![0u8; 65536];
+    let mut b = vec![0u8; 65536];
+    for (rel, meta) in copied {
         if job.cancelled() {
-            return Flow::Stop;
+            return Ok(());
         }
+        let src = under(from, rel);
         let dest = under(to, rel);
-        match node {
-            Node::Dir(_) => match std::fs::create_dir(&dest) {
-                Ok(()) => Flow::On,
-                Err(_) if std::fs::symlink_metadata(&dest).is_ok_and(|m| m.is_dir()) => Flow::On,
-                Err(e) => {
-                    job.error(src, "failed", e.to_string());
-                    Flow::Prune
-                }
-            },
-            Node::File(meta) => {
-                job.current(src);
-                match copy_file(job, parts, src, &dest, meta) {
-                    Ok(()) => job.file_done(),
-                    Err(CopyErr::Cancelled) => return Flow::Stop,
-                    Err(CopyErr::Failed(why)) => job.error(src, "failed", why),
-                }
-                Flow::On
+        check(&src, meta)?;
+        let saved = fs::symlink_metadata(&dest)?;
+        if saved.file_type() != meta.file_type() {
+            return Err(changed());
+        }
+        if meta.is_dir() {
+            let n = fs::read_dir(src)?.try_fold(0usize, |n, e| e.map(|_| n + 1))?;
+            if n != counts.get(rel.as_path()).copied().unwrap_or(0) {
+                return Err(changed());
             }
-            Node::Skip(code, why) => {
-                job.skip(src, code, why);
-                Flow::On
+        } else if meta.is_symlink() {
+            if fs::read_link(src)? != fs::read_link(dest)? {
+                return Err(changed());
             }
-            Node::Leave(meta) => {
-                set_mode(&dest, mode_of(meta));
-                set_mtime(&dest, meta.modified().ok());
-                Flow::On
+        } else {
+            let mut left = fs::File::open(src)?;
+            let mut right = fs::File::open(dest)?;
+            if saved.len() != meta.len() {
+                return Err(changed());
+            }
+            loop {
+                if job.cancelled() {
+                    return Ok(());
+                }
+                let n = left.read(&mut a)?;
+                if n == 0 {
+                    break;
+                }
+                right.read_exact(&mut b[..n])?;
+                if a[..n] != b[..n] {
+                    return Err(changed());
+                }
             }
         }
-    });
+    }
+    // Only remove verified names, children before parents. Never recursively
+    // delete a directory that may have acquired new contents since the check.
+    for (rel, meta) in copied {
+        if job.cancelled() {
+            break;
+        }
+        let path = under(from, rel);
+        check(&path, meta)?;
+        if meta.is_dir() {
+            fs::remove_dir(path)?;
+        } else {
+            fs::remove_file(path)?;
+        }
+    }
+    Ok(())
 }
 
 /// Where a top-level item goes on this station.
@@ -1395,7 +1571,8 @@ fn top_place(dir: &Path, name: &str, from_dir: bool, conflict: Conflict) -> Top 
             "{} already has something called {name}",
             shown(dir)
         )),
-        Conflict::Skip => Top::Skip,
+        Conflict::MergeSkip if from_dir && there.is_dir() => Top::To(to),
+        Conflict::Skip | Conflict::MergeSkip => Top::Skip,
         Conflict::KeepBoth => match free_name(dir, name) {
             Some(free) => Top::To(dir.join(free)),
             None => Top::Taken("no free name was found".into()),
@@ -1477,7 +1654,11 @@ fn transfer_local(
             }
         };
         let merging = exists(&to) && from_dir;
-        if job.op == Op::Move && !merging && std::fs::rename(from, &to).is_ok() {
+        if job.op == Op::Move
+            && !merging
+            && conflict != Conflict::MergeSkip
+            && std::fs::rename(from, &to).is_ok()
+        {
             let mut st = job.st.lock().unwrap();
             st.files_done += files;
             st.bytes_done += bytes;
@@ -1490,7 +1671,7 @@ fn transfer_local(
         // at the other end either, and removing the source would be the
         // end of it.
         let before = job.left_out();
-        copy_tree(job, parts, from, &to);
+        let copied = copy_tree(job, parts, from, &to);
         job.st.lock().unwrap().created.push(shown(&to));
         if job.op == Op::Move && !job.cancelled() {
             if job.left_out() > before {
@@ -1501,10 +1682,7 @@ fn transfer_local(
                 );
                 continue;
             }
-            let gone = match from_dir {
-                true => std::fs::remove_dir_all(from),
-                false => std::fs::remove_file(from),
-            };
+            let gone = remove_copied(job, from, &to, &copied);
             if let Err(e) = gone {
                 job.error(from, "kept", format!("copied, but not removed: {e}"));
             }
@@ -2563,7 +2741,18 @@ impl Daemon {
             }
         }
         self.files_room()?;
-        let job = Arc::new(Job::new(op, to.clone(), dir, conflict));
+        let mut job = Job::new(op, to.clone(), dir, conflict);
+        job.preserve_links = params
+            .get("preserve_links")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if job.preserve_links && (!cfg!(unix) || to.is_some()) {
+            return Err(invalid("links can only be preserved locally on Unix"));
+        }
+        if conflict == Conflict::MergeSkip && to.is_some() {
+            return Err(invalid("merge_skip is for transfers on one station"));
+        }
+        let job = Arc::new(job);
         self.files
             .jobs
             .lock()

@@ -317,6 +317,7 @@ const OWNER_READS: &[&str] = &[
     // read-only list: what leaves the station in the owner's name is the
     // owner's to ask for.
     "station.doctor.export",
+    "station.storage",
     // Nothing is kept of it: the recording is deleted and the text goes
     // back to the deck. Beside the others, so that a model that takes ten
     // seconds holds up nothing else the page asks of this station.
@@ -946,6 +947,7 @@ const REPEATABLE: &[&str] = &[
     "project.record",
     // The station check as a text: asked again, it is made again.
     "station.doctor.export",
+    "station.storage",
     "recall",
     "recall.local",
     "perf.get",
@@ -1547,6 +1549,12 @@ impl Daemon {
             // all the same: on no agent's list, no station's and not the
             // read-only one. From another station's deck it arrives as
             // the owner's forwarded request.
+            "station.storage" => {
+                let root = self.paths.state_dir.clone();
+                tokio::task::spawn_blocking(move || crate::perf::storage(&root))
+                    .await
+                    .map_err(|e| invalid(e.to_string()))?
+            }
             "station.doctor.export" => {
                 let checks = self.doctor_asked(flag(&params, "reach")).await?;
                 json!({
@@ -1739,7 +1747,7 @@ impl Daemon {
                     "newer_in_use": last.newer_in_use,
                     // False for an agent whose saved conversations spandeck
                     // has no way to find.
-                    "can_find": !matches!(agent, AgentKind::Antigravity | AgentKind::Shell),
+                    "can_find": !matches!(agent, AgentKind::Shell),
                 })
             }
             "pane.list" => json!(self.pane_views()),
@@ -3034,7 +3042,8 @@ impl Daemon {
                     Some(Value::Null) => None,
                     Some(w) => Some(p(w)?),
                 };
-                self.workflow_set(s(&params, "project")?, workflow, by)
+                let expected = params.get("expected").map(p).transpose()?;
+                self.workflow_set(s(&params, "project")?, workflow, expected, by)
                     .await?
             }
             // The owner allows a review line more rounds in the count it

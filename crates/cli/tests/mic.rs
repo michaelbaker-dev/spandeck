@@ -1,7 +1,5 @@
 //! The microphone of the message box (DECISIONS.md, "The microphone").
-//! The owner's report, 17 Nov 2026, from an iPhone: "I tapped it on a
-//! spark2 session and it locked up spandeck I had to close the web page
-//! and restart."
+//! Starting dictation on an iPhone could leave the page unresponsive.
 //!
 //! No iPhone can be driven from here, so what is checked is that nothing
 //! the browser's dictation does, or fails to do, can leave the page
@@ -52,7 +50,7 @@ const RECORDER: &str = r#"(() => {
   navigator.mediaDevices.getUserMedia = async () => ({ getTracks: () => [{ stop() { __mic.tracks += 1; } }] });
   window.MediaRecorder = class {
     static isTypeSupported(m) { return m === 'audio/mp4'; }
-    constructor() { this.mimeType = 'audio/mp4'; this.state = 'inactive'; }
+    constructor() { __mic.rec = this; this.mimeType = 'audio/mp4'; this.state = 'inactive'; }
     start() { this.state = 'recording'; }
     stop() { this.state = 'inactive'; setTimeout(() => { this.ondataavailable && this.ondataavailable({ data: new Blob(['a stand-in for sound'], { type: 'audio/mp4' }) }); this.onstop && this.onstop(); }, 5); }
   };
@@ -123,7 +121,7 @@ fn nothing_the_browsers_dictation_does_leaves_the_message_box_unusable() {
     page.js("(__mic.perm = 'prompt', __mic.btn().click(), true)");
     page.wait(
         "waiting for the browser's question",
-        "__mic.state() === 'asking' && __mic.said().includes('answer its question')",
+        "__mic.state() === 'asking' && __mic.said().includes('allow microphone access')",
     );
     page.js("(__mic.btn().click(), __mic.perm = 'granted', true)");
     assert_eq!(
@@ -207,8 +205,29 @@ fn nothing_the_browsers_dictation_does_leaves_the_message_box_unusable() {
     );
     idle(&page, "a finger lifted elsewhere ends the hold");
 
+    // A quick second tap after a hold must survive the hold's synthetic
+    // click. A last empty result must not erase the previous interim.
+    page.js("(__mic.box().value='abc def ghi', __mic.box().setSelectionRange(4,7), __mic.btn().dispatchEvent(new PointerEvent('pointerdown')), __mic.btn().dispatchEvent(new PointerEvent('pointerup')), __mic.btn().dispatchEvent(new MouseEvent('click',{detail:1})), true)");
+    page.wait(
+        "another tap starts at once",
+        "__mic.state() === 'listening' && !!document.querySelector('.mic-time')",
+    );
+    page.js("(__mic.last().say('new'), __mic.last().say(''), __mic.last().onend(), true)");
+    assert_eq!(page.js("__mic.box().value"), json!("abc new ghi"));
+    page.js("(__mic.btn().click(), true)");
+    page.wait("listening again", "__mic.state() === 'listening'");
+    page.js("(__mic.last().onend(), true)");
+    assert_eq!(
+        page.js("!!__mic.said() && !document.querySelector('.mic-live')"),
+        true
+    );
+    page.js("(__mic.btn().click(), true)");
+    page.wait("can cancel dictation", "__mic.state() === 'listening'");
+    page.js("(__mic.last().say('discard'), true)");
+    page.wait("interim words", "__mic.box().value.includes('discard')");
+    page.js("document.querySelector('.mic-cancel').click()");
+    assert_eq!(page.js("__mic.box().value"), json!("abc new ghi"));
     // The page is hidden while it listens.
-    // (The click that follows a hold's release is not a tap: wait it out.)
     std::thread::sleep(std::time::Duration::from_millis(600));
     page.js("(__mic.btn().click(), true)");
     page.wait("listening", "__mic.state() === 'listening'");
@@ -477,6 +496,28 @@ fn a_recording_from_the_deck_fills_the_box_and_sends_nothing() {
         "what was said is never sent by itself"
     );
 
+    // Recorder ends before the user taps. A failed transcription can
+    // be retried without asking for the microphone again.
+    let script = dir.path().join("speech.sh");
+    std::fs::write(&script, "exit 1").unwrap();
+    page.js("(__mic.btn().click(), true)");
+    page.wait(
+        "a new recording",
+        "__mic.state() === 'recording' && !!document.querySelector('.mic-time')",
+    );
+    page.js("(__mic.rec.stop(), true)");
+    page.wait(
+        "retry offered",
+        "__mic.state() === null && __mic.said().includes('Retry on alpha')",
+    );
+    std::fs::write(&script, "test -s \"$1\" && echo recovered").unwrap();
+    page.js("(__mic.box().setSelectionRange(7,10), document.querySelector('.mic-said button').click(), true)");
+    page.wait(
+        "retry replaces the selection",
+        "__mic.box().value === 'first, recovered voles are counted'",
+    );
+    page.js("(__mic.box().value='first, the voles are counted', __mic.box().dispatchEvent(new Event('input')), true)");
+
     // Cancelled while the station works: nothing is added.
     page.js("(__mic.btn().click(), true)");
     page.wait("recording again", "__mic.state() === 'recording'");
@@ -491,7 +532,9 @@ fn a_recording_from_the_deck_fills_the_box_and_sends_nothing() {
         page.js("__mic.box().value"),
         json!("first, the voles are counted")
     );
-    let done = wait_for("the report", 10, || reports(&s, "done").into_iter().next());
+    let done = wait_for("the report", 10, || {
+        reports(&s, "done").into_iter().find(|r| r["how"] == "tap")
+    });
     assert_eq!(done["engine"], "record");
     assert_eq!(done["station"], "alpha");
     assert_eq!(done["chars"], 21);

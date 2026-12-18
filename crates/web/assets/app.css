@@ -1753,7 +1753,7 @@ path.wf-line, path.wf-hit { fill: none; }
    - the message box and its buttons are one row where the pane is wide
      enough for both. */
 #app.tight .chat-bar { flex-wrap: nowrap; row-gap: 0; }
-#app.tight .chat-bar > :not(.chat-back):not(.dot):not(.chat-title):not(.chat-switch):not(.chat-next):not(.chat-more) { display: none; }
+#app.tight .chat-bar > :not(.pane-stop):not(.write-again):not(.chat-back):not(.dot):not(.chat-title):not(.chat-switch):not(.chat-next):not(.chat-more):not(.fold-toggle) { display: none; }
 /* (The Chat/Terminal switch stays while nothing is being typed: a phone on
    its side had no other way to the terminal. It steps aside for the
    keyboard only.) */
@@ -1849,3 +1849,259 @@ path.wf-line, path.wf-hit { fill: none; }
    own padding. Capped like the others it was 374px on a 390px phone, which
    the test of the sub-agents' sheet caught.) */
 .dialog:not(.sheet) { max-width: calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 16px); }
+
+/* Controls for a compact workspace. Keyboard mode is transient. */
+.fold-toggle, .command-toggle { flex: none; min-width: 36px; padding: 0 8px; justify-content: center; font-size: 18px; }
+.fold-toggle-head[aria-expanded=false] { transform: rotate(180deg); }
+#app.fold-side .sidebar, #app.kbd .sidebar, #app.kbd .update-line,
+#app.fold-head:has(.zoomed .chat-bar) > .topbar { display: none; }
+#app.fold-head .chat-bar { flex-wrap: nowrap; }
+#app.fold-head .chat-bar > :not(.pane-stop,.write-again,.chat-back,.dot,.chat-title,.chat-switch,.chat-next,.chat-more,.fold-toggle),
+#app.fold-head .chat-title > :not(b) { display: none; }
+#app.fold-head .chat-bar .chat-title { flex: 1 1 0; min-width: 0; }
+#app.fold-head .chat-title b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#app:is(.tight,.fold-head) .chat-bar.has-next .chat-switch { order: 0; flex: none; }
+#app.tight:not(.kbd) .chat-bar > .fold-toggle-head { display: inline-flex; }
+#app.tight .chat-bar { min-width: 0; }
+#app.kbd .chat-bar .chat-switch { display: none; }
+#app.kbd .chat-log { padding-block: 4px; }
+#app.kbd .chat-dock { padding-top: 2px; gap: 2px; }
+#app.kbd .chat-row { padding-block: 2px; }
+#app.kbd .chat-composer { gap: 2px; }
+#app.kbd .chat-keys { overflow-x: auto; flex-wrap: nowrap; }
+#app.kbd .chat-keys .key { flex-shrink: 0; }
+#app.kbd .chat-body:has(.chat-keys:not([hidden])) .chat-status { display: none; }
+#app.kbd .chat-dock:has(.approval-answer :focus) { max-height: 100%; }
+#app.kbd .chat-cards:has(.approval-answer :focus) { scroll-padding-block: 6px; }
+@container (max-width: 530px) {
+  #app:is(.tight,.fold-head) .chat-bar .chat-switch button.on { display: none; }
+  #app:is(.tight,.fold-head) .chat-bar .chat-switch button { padding-inline: 6px; }
+  #app:is(.tight,.fold-head) .chat-bar .chat-next { font-size: 0; gap: 0; padding-inline: 4px; }
+  #app:is(.tight,.fold-head) .chat-bar .chat-next .count { font-size: 13px; }
+}
+@container (min-width: 300px) {
+  #app.kbd .chat-row { flex-direction: row; align-items: flex-end; gap: 2px; }
+  #app.kbd .chat-row > .chat-box { flex: 1 1 0; width: auto; min-width: 0; }
+  #app.kbd .chat-row > .chat-tools { flex: none; }
+  #app.kbd .chat-tools .grow, #app.kbd .chat-tools .chat-model { display: none; }
+}
+@media (pointer: coarse) {
+  .fold-toggle, .command-toggle, .chat-row .chat-tools button:not(.chat-model), .approval-answer button,
+  .chat-bar .chat-more, .chat-bar .chat-switch button { min-width: 44px; min-height: 44px; }
+  .chat-bar .chat-cwd { min-height: 44px; padding-block: 12px; }
+  .topbar, .chat-bar { touch-action: pan-x pinch-zoom; }
+  .sidebar { touch-action: pan-y pinch-zoom; }
+}
+@media (max-width:760px) {
+  .topbar { flex-wrap: nowrap; }
+  .phone-layout .lay-term .pane, .phone-pane .pane { min-height: 100px; }
+  .phone-layout .lay-term, .phone-pane { min-height: 0; }
+}
+.composer { flex: none; padding-left: 48px; }
+.composer .command-toggle { position: absolute; left: 0; top: 8px; width: 44px; height: 44px; }
+.composer.command-hidden .composer-row { display: none; }
+.composer.command-hidden { min-height: 54px; }
+.composer .keys, .term-keys { overflow-x: auto; grid-template-columns: repeat(8,minmax(44px,1fr)) minmax(56px,1.5fr); }
+.composer-box { min-width: 0; }
+.zoomed > .composer { min-height: 58px; padding-right: 6px; }
+.zoomed > .composer .keys { display: none; }
+.zoomed:has(> .composer) .term-keys { padding-bottom: 4px; }
+#app.kbd .term-keys { padding-bottom: 2px; }
+#app.kbd .composer { min-height: 48px; padding-block: 2px; gap: 2px; }
+#app.kbd .composer .command-toggle { top: 2px; }
+#app.kbd .composer-box { height: max(44px, calc(1.25em + 16px)); line-height: 1.25; min-height: 44px; padding: 7px; resize: none; }
+#app.kbd .composer-row button { min-width: 44px; min-height: 44px; }
+#app.kbd .phone-pane, #app.kbd .lay-term { padding-block: 0; gap: 0; }
+#app.cramped.kbd .composer:focus-within:not(.command-hidden) .keys,
+#app.cramped.kbd .phone-pane .strip { display: none; }
+#app.kbd-term .zoomed > .composer { display: none; }
+#app.kbd .lay-term .pane { min-height: 0; }
+.strip { overflow-x: auto; scrollbar-width: none; }
+.strip > [title="Pane menu"] { position: sticky; right: 0; flex: none; background: var(--panel); }
+.view-cell .fx-view { overflow-y: auto; }
+.view-cell :is(.fx-tools,.fx-actbar,.fx-path) { flex-wrap: nowrap; overflow-x: auto; }
+.view-cell :is(.fx-tools,.fx-actbar,.fx-path) > * { flex-shrink: 0; white-space: nowrap; }
+.view-cell .fx-actbar { position: sticky; bottom: 0; z-index: 2; padding-block: 3px; }
+.view-cell .fx-tree { min-height: 72px; }
+
+/* Let the user expand details on a short display. Keep command output
+   visible even in landscape with the native keyboard open. */
+#app:not(.kbd).fold-head:has(> .phone-pane > .chat-bar) > .topbar { display: none; }
+#app:not(.kbd).fold-head .phone-pane:not(.phone-web) > .row:not(:has(.trust-card,.hooks-card)) { display: none; }
+#app:not(.kbd).fold-head .phone-pane { gap: 4px; padding-bottom: 0; }
+/* Fit two complete lines at the chosen text size. A fixed 48px box
+   with 20px of padding clipped the second line of a dictated command. */
+#app:not(.kbd).fold-head .phone-pane .composer-box,
+#app:not(.kbd) .zoomed > .composer .composer-box {
+  height: calc(2.5em + 10px); line-height: 1.25; padding-block: 4px;
+}
+#app:not(.kbd).fold-head .chat-title b { display: block; }
+#app.fold-head .chat-title { flex-direction: row; align-items: center; }
+#app.fold-head .chat-title b { min-width: 0; }
+#app.fold-head .chat-bar .chat-switch button.on { display: none; }
+#app.fold-head .chat-bar .chat-switch button { font-size: 13px; }
+#app.kbd .chat-status:has(.chat-activity) { max-height: 24px; overflow: auto; }
+#app.cramped.kbd .chat-status { display: none; }
+#app.cramped.kbd .approval-answer { flex-wrap: nowrap; }
+#app.cramped.kbd .approval-answer input { flex: 1 1 0; min-width: 0; }
+#app.kbd .chat-dock:has(.approval-answer :focus) .chat-cards { display: flex; }
+#app.kbd .chat-keys .key { min-height: 40px; }
+#app.kbd .chat-keys { gap: 3px; }
+#app.kbd .chat-box { overflow-y: auto; }
+
+.chat-bar > .fold-toggle-side, #app.kbd .chat-bar > .fold-toggle { display: none; }
+#app.fold-head:not(.kbd) .zoomed .chat-bar > .fold-toggle-side { display: inline-flex; }
+.approval-diff { margin-inline-start: 8px; }
+.lay-panel .lay-map { flex-shrink: 0; }
+.lay-panel .lay-panel-row { position: sticky; bottom: 0; background: var(--panel); }
+
+#app.fold-head:has(.zoomed .strip .fold-toggle-head) > :is(.topbar,.update-line),
+#app.fold-head:has(.zoomed .chat-bar) > .update-line,
+#app.kbd .strip .fold-toggle, #app:not(.fold-head) .strip .fold-toggle-side { display: none; }
+.strip .fold-toggle { padding-block: 0; min-height: 24px; }
+@media (pointer: coarse) { .watch-diff { min-width: 44px; min-height: 44px; } }
+.workflow-templates .row { min-width: 0; flex-wrap: nowrap; }
+.workflow-templates button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (pointer: coarse) {
+  #app:not(.kbd) .zoomed .strip:has(.fold-toggle) { height: 46px; touch-action: pan-x pinch-zoom; }
+  .strip .fold-toggle, .approval-diff, .workflow-templates button { min-height: 44px; min-width: 44px; }
+}
+.chat-pane { container: conversation / size; }
+@container conversation (max-height: 335px) {
+  .chat-body:has(.approval-answer) .chat-composer,
+  .chat-body:has(.approval-answer) .chat-status,
+  .chat-body:has(.approval-answer) .chat-log { display: none; }
+  .chat-body:has(.approval-answer) .chat-dock { flex: 1; max-height: 100%; padding-block: 2px; }
+  .chat-body:has(.approval-answer) .chat-cards { overflow-y: auto; }
+  .chat-body .approval-answer { flex-wrap: nowrap; }
+  .chat-body .approval-answer input { min-width: 0; flex: 1 1 0; }
+}
+
+/* In a phone layout, show one navigation row above the active view. */
+.lay-home { display: none; }
+#app.fold-head:has(> .phone-layout) > .update-line,
+#app.fold-head:has(> .phone-viewleaf) > .topbar,
+#app.fold-head .phone-viewleaf > .lay-back,
+#app.fold-head .lay-term > .row:not(:has(.trust-card,.hooks-card)) { display: none; }
+#app.fold-head .phone-viewleaf .lay-home { display: inline-flex; min-height: 44px; min-width: 44px; justify-content: center; }
+#app.fold-head .lay-term { padding-block: 0; gap: 2px; }
+#app.tight.fold-head:not(.kbd) .phone-layout .composer:not(.command-hidden) .keys { display: none; }
+#app.tight .lay-panel-row .grow { display: none; }
+#app.tight .lay-panel-row { flex-wrap: nowrap; justify-content: space-between; }
+#app.tight .lay-panel-row button { min-width: 0; }
+.view-cell .fx-actbar .fx-count { flex: 0 0 auto; order: 1; }
+.view-cell .fx-actbar .mini { padding-inline: 7px; }
+.view-cell .fx-tools .fx-select { position: sticky; right: 0; background: var(--panel); }
+#app.fold-head .phone-viewleaf .fx-view { gap: 0; }
+@media (max-height: 460px) {
+  #app.fold-head .phone-viewleaf .fx-view {
+    display: grid;
+    grid-template-columns: minmax(0, 45%) minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(60px,1fr) auto;
+  }
+  #app.fold-head .phone-viewleaf .fx-view > * { grid-column: 1 / -1; min-width: 0; }
+  #app.fold-head .phone-viewleaf .fx-view .fx-bar { grid-column: 1; overflow-x: auto; }
+  #app.fold-head .phone-viewleaf .fx-view .fx-path { grid-column: 2; }
+  #app.fold-head .phone-viewleaf .fx-view .fx-tree { grid-row: 3; min-height: 0; }
+  #app.fold-head .phone-viewleaf .fx-view .fx-cols { display: none; }
+  #app.fold-head .phone-viewleaf .fx-view :is(.fx-tools,.fx-path,.fx-bar) { padding-block: 0; }
+  #app.fold-head .phone-viewleaf .fx-actbar { min-height: 48px; }
+}
+
+.phone-layout:not(.phone-viewleaf) .lay-nav .fold-toggle { display: none; }
+#app:not(.kbd) .phone-viewleaf > .view-cell { padding-bottom: env(safe-area-inset-bottom); }
+.view-cell .fx-actbar .mini { min-width: 44px; }
+@container (max-width: 440px) {
+  .view-cell .fx-actbar { gap: 3px; padding-inline: 3px; }
+  .view-cell .fx-actbar .mini { padding-inline: 4px; }
+}
+@container (min-width: 300px) {
+  #app.fold-head .chat-row:not(:has(.chat-atts:not([hidden]))) {
+    flex-direction: row; align-items: flex-end; gap: 2px; padding-block: 2px;
+  }
+  #app.fold-head .chat-row > .chat-box { flex: 1 1 0; width: auto; min-width: 0; }
+  #app.fold-head .chat-tools { flex: none; }
+  #app.fold-head .chat-tools .grow, #app.fold-head .chat-tools .chat-model { display: none; }
+}
+#app:is(.kbd,.fold-head) .chat-row:has(.chat-atts:not([hidden])) { flex-wrap: wrap; flex-direction: row; }
+#app:is(.kbd,.fold-head) .chat-atts { flex: 0 0 100%; max-height: 60px; overflow: auto; }
+
+/* Touch displays up to the unfolded screen. Navigation floats above the
+   session unless pinned. Opening it must not resize a live terminal. */
+.sidebar { width: var(--side-width, 288px); }
+.side-drawer .station-view { position: relative; }
+.side-drawer .sidebar {
+  position: absolute; inset: 0 auto 0 0; width: min(320px, 85%); z-index: 30;
+  padding-bottom: max(8px, env(safe-area-inset-bottom)); box-shadow: 6px 0 24px #0005;
+}
+.side-pref, .pane-details .row { flex-wrap: wrap; }
+.side-pref input { flex: 1; min-width: 64px; max-width: 120px; }
+.side-pref button, .pane-details button { min-height: 44px; }
+.pane-details { display: grid; gap: 10px; overflow-wrap: anywhere; }
+.dialog:has(.pane-details) .dialog-head { touch-action: pan-x pinch-zoom; }
+#app.compact-pane .chat-bar { gap: 4px; padding: 1px 4px; min-width: 0; }
+#app.compact-pane .chat-title b[role=button] { cursor: pointer; line-height: 44px; }
+#app.compact-pane.fold-head .chat-bar > .pane-stop,
+#app:is(.fold-head,.tight) .chat-bar > .write-again { display: inline-flex; min-height: 44px; padding-inline: 6px; }
+#app.compact-pane .chat-bar .chat-switch button { padding-inline: 6px; }
+#app.compact-pane .phone-pane { padding: 0; gap: 0; overflow: hidden; }
+#app.compact-pane .phone-pane > .chat-bar { margin: 0; }
+#app.compact-pane .phone-pane .pane { min-height: 0; flex: 1; }
+#app.compact-pane .phone-pane .strip:not(:has(.stuck-fine,[title^="Another client"],[title^="Release"])) { display: none; }
+#app.compact-pane .zoomed .strip { height: 48px; gap: 5px; padding: 1px 4px; }
+#app.compact-pane .zoomed .strip button { min-height: 44px; min-width: 44px; }
+#app.compact-pane .zoomed .strip-name { cursor: pointer; max-width: 36%; overflow: hidden; text-overflow: ellipsis; }
+#app.compact-pane .zoomed .strip > :is(.strip-activity,.strip-cwd,.gchip,.chip:not(.warn),.ico-wrap) { display: none; }
+#app.compact-pane .chat-log { padding-block: 4px; gap: 4px; }
+#app.compact-pane .chat-dock { padding: 2px 4px max(2px,env(safe-area-inset-bottom)); gap: 2px; }
+#app.compact-pane.kbd .chat-dock { padding-bottom: 0; }
+#app.compact-pane .chat-composer { gap: 2px; }
+#app.compact-pane .chat-row { padding: 1px 3px; align-items: center; }
+#app.compact-pane .chat-box { padding-block: 5px; }
+#app.compact-pane .chat-quiet.omitted { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+#app.compact-pane .omitted-help { display: none; }
+#app.compact-pane .omitted button { min-height: 44px; }
+@container (max-width: 390px) {
+  #app.compact-pane .chat-bar .fold-toggle-head { display: none; }
+  #app.compact-pane .chat-title b[role=button]::after { content: ' ⌄'; }
+  #app.compact-pane .chat-tools .chat-keys-btn { display: none; }
+}
+@container (max-width: 310px) {
+  #app.compact-pane .chat-bar .dot { display: none; }
+  #app.compact-pane .chat-row { flex-direction: row; }
+  #app.compact-pane .chat-row > .chat-box { width: auto; min-width: 0; flex: 1; }
+  #app.compact-pane .chat-tools { flex: none; }
+  #app.compact-pane .chat-tools :is(.grow,.chat-model) { display: none; }
+}
+
+/* One command line until more is typed. Extra keys are one tap away. */
+#app .composer { padding: 2px 4px max(2px,env(safe-area-inset-bottom)) 96px; min-height: calc(48px + env(safe-area-inset-bottom)); gap: 2px; }
+#app.kbd .composer { min-height: 48px; padding-bottom: 2px; }
+#app .composer :is(.command-toggle,.more-keys) { position: absolute; top: 2px; width: 44px; height: 44px; padding: 0; }
+.composer .more-keys { left: 46px; }
+.composer-row { gap: 3px; }
+#app .composer-row button { min-width: 44px; min-height: 44px; padding-inline: 7px; }
+#app .composer .composer-row .composer-box {
+  height: 44px; min-height: 44px; line-height: 1.25; max-height: max(44px, min(calc(var(--vv-height, 100dvh) * .25), 150px));
+  padding: 5px 7px; resize: none;
+}
+#app .composer:not(.extra-open) .keys,
+#app:not(.kbd-term) .zoomed:has(> .composer:not(.extra-open)) .term-keys { display: none; }
+#app .phone .composer.extra-open .keys { display: grid; }
+#app .composer .keys { grid-template-columns: repeat(8,minmax(44px,1fr)) minmax(56px,1.5fr); }
+#app .composer .keys, #app .composer .key { min-height: 44px; }
+#app .composer .keys { flex: none; }
+#app .composer .send-said:not([hidden]) { max-height: max(44px, calc(var(--vv-height, 100dvh) * .25)); overflow: auto; }
+#app .composer:has(.mic-live) .mic-said { padding-left: 2px; }
+
+/* Feedback stays by Stop even when the keyboard is open. */
+.mic-live { display: grid; grid-template-columns: 44px auto; grid-template-rows: 1fr auto; align-items: center; gap: 0 3px; }
+#app .mic-live button.mic-cancel { grid-row: 1 / -1; width: 44px; height: 44px; padding: 0; font-size: 22px; color: var(--text); }
+#app .mic-live button.mic-cancel::before { content: none; }
+.mic-time { font-size: 14px; font-variant-numeric: tabular-nums; }
+.mic-live meter { width: 38px; height: 10px; }
+.chat-tools:has(.mic-live) :is(.chat-keys-btn,.chat-plus,button.chat-model) { display: none !important; }
+#app .composer:has(.mic-live) { padding-left: 4px; }
+.composer:has(.mic-live) :is(.more-keys,.command-toggle,.keys) { display: none !important; }
+.mic-said { margin: 0; overflow-wrap: anywhere; font-size: max(14px, .9em); }
+.mic-said button { min-height: 44px; }

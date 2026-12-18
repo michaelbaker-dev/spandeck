@@ -302,7 +302,7 @@ const canFiles = (s) => s && s.state === 'online' && (s.caps || []).includes('fi
 const NEEDS = (st) => `${st} does not have the file explorer yet: it needs updating to this version of spandeck.`;
 
 // Replace / Keep both / Skip. `all`: the tick "for all of this upload".
-function askClash(title, text, all) {
+function askClash(title, text, all, merge = false) {
   return new Promise((resolve) => {
     let answered = false;
     const tick = h('input', { type: 'checkbox', class: 'fx-all', style: { width: 'auto' } });
@@ -311,6 +311,7 @@ function askClash(title, text, all) {
       h('p', {}, text),
       all ? h('label', { class: 'row' }, tick, 'Do the same for every other name that is taken') : null,
       h('div', { class: 'row end' },
+        merge ? h('button', { type: 'button', onclick: pick('merge_skip', close) }, 'Merge folders, skip existing files') : null,
         h('button', { type: 'button', onclick: pick('skip', close) }, 'Skip'),
         h('button', { type: 'button', onclick: pick('keep_both', close) }, 'Keep both'),
         h('button', { type: 'button', class: 'primary danger', onclick: pick('replace', close) }, 'Replace'))),
@@ -1337,6 +1338,7 @@ class Panel {
     if (paths.some(p => view.under(dir, p) && !across)) { toast('A folder cannot be put into itself.', 'error'); return false; }
     const same = !across && paths.every(p => parentOf(p, sep) === trimSep(dir, sep));
     if (same && op === 'move') return false;
+    const caps = !across && env.stations().find(s => s.station === from)?.caps || [];
     let conflict = 'fail';
     if (!same) {
       let there;
@@ -1345,13 +1347,13 @@ class Panel {
       const clash = paths.map(name).filter(n => taken.has(n));
       if (clash.length) {
         const a = await askClash(clash.length === 1 ? `${clash[0]} is already there` : `${clash.length} names are already there`,
-          `${view.nameOf(dir)} on ${to} already has ${clash.slice(0, 5).join(', ')}${clash.length > 5 ? ` and ${clash.length - 5} more` : ''}. Replace: a file is replaced, and a folder is added to. Keep both: the new one gets a number. Skip: ${clash.length === 1 ? 'it is' : 'those are'} left out.`, false);
+          `${view.nameOf(dir)} on ${to} already has ${clash.slice(0, 5).join(', ')}${clash.length > 5 ? ` and ${clash.length - 5} more` : ''}. Replace: a file is replaced, and a folder is added to. Keep both: the new one gets a number. Skip: ${clash.length === 1 ? 'it is' : 'those are'} left out.`, false, caps.includes('files_merge_skip') && there.entries.some(e => clash.includes(e.name) && e.kind === 'dir'));
         conflict = a.choice;
         if (conflict === 'skip' && clash.length === paths.length) return false;
       }
     }
     let r;
-    try { r = await change(from, 'files.transfer', { op, paths, dir, conflict, ...(across ? { to } : {}) }); } catch (e) { toast(say(e), 'error'); return false; }
+    try { r = await change(from, 'files.transfer', { op, paths, dir, conflict, preserve_links: caps.includes('files_preserve_links') || undefined, ...(across ? { to } : {}) }); } catch (e) { toast(say(e), 'error'); return false; }
     this.jobs.set(from + '/' + r.job, { station: from, id: r.job, mine: true, to, job: { id: r.job, op, to: across ? to : null, dir, state: 'running', counting: true, files_done: 0, files_total: 0, bytes_done: 0, bytes_total: 0, errors: [], skipped: [] } });
     this.drawFoot();
     this.watch(200);

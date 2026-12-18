@@ -291,6 +291,10 @@ impl Daemon {
             project,
             self.station
         ));
+        if let Some(workflow) = self.workflow_of(project).filter(|w| w.enforced()) {
+            out.push_str(&workflow.note(&meta.name, meta.role.as_deref()));
+            out.push('\n');
+        }
         let crew: Vec<String> = self
             .list_panes()
             .iter()

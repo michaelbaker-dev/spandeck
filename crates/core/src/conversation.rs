@@ -941,6 +941,11 @@ impl Daemon {
             let line = self.archive.session(&session).map_or(0, |s| s.lines);
             {
                 let mut m = p.meta.lock().unwrap();
+                // A restart resets hook-reported effort. Do not briefly show
+                // the old process's effort beside the new model while the
+                // old program is stopping (a slow restart exposed this).
+                m.effort = None;
+                m.effort_at_ms = 0;
                 m.model_args = args.clone();
                 m.model_chosen = Some(Said {
                     name: String::new(),

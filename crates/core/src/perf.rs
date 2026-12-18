@@ -691,6 +691,76 @@ impl Perf {
     }
 }
 
+// An explicit owner request, never part of polling. Report apparent sizes
+// only. Do not disclose filenames, follow links or walk without a bound.
+pub(crate) fn storage(root: &std::path::Path) -> Value {
+    let started = Instant::now();
+    let mut bytes = BTreeMap::<&str, u64>::new();
+    let mut todo = vec![(root.to_owned(), "")];
+    let mut inspected = 0;
+    let mut incomplete = false;
+    'scan: while let Some((dir, inherited)) = todo.pop() {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            incomplete = true;
+            continue;
+        };
+        for entry in entries {
+            if inspected == 100_000 || started.elapsed() > Duration::from_secs(3) {
+                incomplete = true;
+                break 'scan;
+            }
+            inspected += 1;
+            let Ok(entry) = entry else {
+                incomplete = true;
+                continue;
+            };
+            let Ok(meta) = entry.metadata() else {
+                incomplete = true;
+                continue;
+            };
+            if meta.is_symlink() {
+                continue;
+            }
+            let kind = if !inherited.is_empty() {
+                inherited
+            } else {
+                match entry.file_name().to_str().unwrap_or_default() {
+                    name if name.starts_with("archive.db") => "Archive",
+                    name if name.starts_with("spandeck.db") => "Station database and backups",
+                    "browser" => "Browser",
+                    "bin" | "releases" => "Releases",
+                    "drops" | "reports" | "files" => "Transfers and reports",
+                    "spandeckd.log" => "Daemon log",
+                    _ => "Other",
+                }
+            };
+            if meta.is_dir() {
+                todo.push((entry.path(), kind));
+            } else if meta.is_file() {
+                let total = bytes.entry(kind).or_default();
+                *total = total.saturating_add(meta.len());
+            }
+        }
+    }
+    json!({"bytes":bytes,"incomplete":incomplete})
+}
+
+#[cfg(test)]
+#[test]
+fn storage_counts_only_state_and_never_returns_names() {
+    let t = tempfile::tempdir().unwrap();
+    let state = t.path().join("state");
+    std::fs::create_dir_all(state.join("browser")).unwrap();
+    std::fs::write(state.join("browser/private"), b"abc").unwrap();
+    std::fs::write(state.join("archive.db-wal"), b"abcd").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(t.path(), state.join("outside")).unwrap();
+    assert_eq!(
+        storage(&state),
+        json!({"bytes":{"Browser":3, "Archive":4},"incomplete":false})
+    );
+}
+
 impl Daemon {
     /// `dispatch`, timed. Each of the four ways in calls this once per
     /// request; a call a request makes of its own goes to `dispatch`, so

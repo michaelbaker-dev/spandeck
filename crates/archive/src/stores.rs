@@ -670,6 +670,26 @@ pub fn antigravity_children(dir: &Path, parent: &str) -> Vec<Child> {
 /// transcript's first line, to the second; a conversation whose line is not
 /// there to read is left out.
 pub fn antigravity_since(dir: &Path, since_ms: u64) -> Vec<Stored> {
+    antigravity_matching(dir, since_ms, &|_| true)
+}
+
+/// Only read transcripts that belong to the requested workspace. A live
+/// session counts as newer only if it was passed over in this search.
+pub fn antigravity_last(
+    dir: &Path,
+    folder: &dyn Fn(&str) -> bool,
+    taken: &dyn Fn(&str) -> bool,
+) -> Option<Stored> {
+    let mut candidates = antigravity_matching(dir, 0, &|folders| folders.iter().any(|s| folder(s)));
+    candidates.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms).then(a.id.cmp(&b.id)));
+    candidates.into_iter().find(|s| !taken(&s.id))
+}
+
+fn antigravity_matching(
+    dir: &Path,
+    since_ms: u64,
+    folder: &dyn Fn(&[String]) -> bool,
+) -> Vec<Stored> {
     let Some(conn) = read_only(&dir.join("conversation_summaries.db")) else {
         return vec![];
     };
@@ -685,6 +705,14 @@ pub fn antigravity_since(dir: &Path, since_ms: u64) -> Vec<Stored> {
         .unwrap_or_default();
     rows.into_iter()
         .filter_map(|(id, uris)| {
+            let folders: Vec<_> = serde_json::from_str::<Vec<String>>(&uris)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|u| uri_path(u))
+                .collect();
+            if !folder(&folders) {
+                return None;
+            }
             let path = antigravity_transcript(dir, &id)?;
             // A transcript touched before the pane started cannot have been
             // begun since: its first line need not be read.
@@ -698,11 +726,6 @@ pub fn antigravity_since(dir: &Path, since_ms: u64) -> Vec<Stored> {
                 .ok()?;
             let first: Value = serde_json::from_str(&first).ok()?;
             let started_ms = first["created_at"].as_str().and_then(ts_ms)?;
-            let folders = serde_json::from_str::<Vec<String>>(&uris)
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|u| uri_path(u))
-                .collect();
             Some(Stored {
                 id,
                 folders,
@@ -1634,6 +1657,13 @@ pub(crate) mod tests {
             std::fs::write(logs.join("transcript.jsonl"), format!("{line}\n")).unwrap();
         }
         let at = ts_ms("2026-11-16T12:00:05Z").unwrap();
+        let folder = |s: &str| s == "/w/my reeds";
+        assert_eq!(
+            antigravity_last(agy, &folder, &|_| false).unwrap().id,
+            "aaaa-1"
+        );
+        assert!(antigravity_last(agy, &folder, &|id| id == "aaaa-1").is_none());
+        assert!(antigravity_last(agy, &|s| s == "/w/other", &|_| false).is_none());
         let got = antigravity_since(agy, at);
         assert_eq!(got.len(), 1, "{got:?}");
         assert_eq!(

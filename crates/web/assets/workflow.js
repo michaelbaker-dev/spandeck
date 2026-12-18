@@ -1,7 +1,4 @@
-// A project's workflow, drawn (the owner's request, 17 Dec 2026: "in a
-// watch window, should we show the agents workflow designer, like Visio
-// design, where I can connect dev to codex. Pick dev as a builder and codex
-// as a critic all in the diagram and connect a two way conversation").
+// The workflow diagram connects agent panes and assigns project roles.
 //
 // A box is one of the project's agent panes, and one more is the owner. A
 // line says who may hand work to whom; the station keeps the record in the
@@ -164,6 +161,7 @@ function preset(shape, names, roleOf) {
 export function workflowPanel(ctx, st, project, order) {
   let w = { shape: 'free', line: [] }, panes = [], chosen = -1, armed = null, drag = null, dirty = false, problem = '', stop = () => {};
   dialog(`Workflow for ${project}`, (close, body) => {
+    let expected;
     const root = h('div', { class: 'workflow' }, h('p', { class: 'muted' }, 'Asking the station…'));
     // `order` says how the panes stand where the diagram was opened: a
     // function that gives a layout's names from the left (an agent it does
@@ -177,6 +175,48 @@ export function workflowPanel(ctx, st, project, order) {
     };
     const roleOf = (n) => panes.find(p => p.name === n)?.role;
     const boxes = () => [...names(), 'you'];
+    // Saved shapes use positions, never a project's names or check command.
+    const templateKey = 'spandeck.workflow.templates.v1';
+    function templates() {
+      try {
+        const list = JSON.parse(localStorage.getItem(templateKey) || '[]');
+        return Array.isArray(list) ? list.filter(t => t && typeof t.name === 'string' && Array.isArray(t.line)) : [];
+      } catch { return []; }
+    }
+    function storeTemplates(list) {
+      try { localStorage.setItem(templateKey, JSON.stringify(list)); draw(); }
+      catch { toast('This browser could not save the templates.', 'error'); }
+    }
+    function remember() {
+      if (!numbersValid()) return;
+      const name = prompt('Name this template on this device. Agents are assigned by position. The check command stays with the project.')?.trim();
+      if (!name) return;
+      const list = templates();
+      if (list.some(t => t.name === name) && !confirm('Replace the template ' + name + '?')) return;
+      const ns = names();
+      const slot = n => n === 'you' ? -1 : ns.indexOf(n);
+      if (w.line.some(l => [l.from, l.to].some(n => n !== 'you' && !ns.includes(n))) || (w.writer && !ns.includes(w.writer))) {
+        return toast('Remove missing agents before saving a template.', 'error');
+      }
+      const template = { name, shape: w.shape, count: ns.length, rounds: w.rounds, minutes: w.minutes,
+        writer: w.writer ? slot(w.writer) : null,
+        line: w.line.map(l => ({ from: slot(l.from), to: slot(l.to), kind: l.kind })) };
+      storeTemplates([...list.filter(t => t.name !== name), template]);
+    }
+    function applyTemplate(t) {
+      const ns = names(), name = i => i === -1 ? 'you' : ns[i];
+      if (ns.length < t.count) return toast('This template needs ' + t.count + ' agents.', 'error');
+      if (dirty && !confirm('Replace your unsaved diagram with this template?')) return;
+      w = { shape: t.shape, rounds: t.rounds, minutes: t.minutes, check: w.check,
+        writer: t.writer == null ? undefined : name(t.writer),
+        line: t.line.map(l => ({ from: name(l.from), to: name(l.to), kind: l.kind })) };
+      chosen = -1;
+      armed = null;
+      touch();
+    }
+    function numbersValid() {
+      return [...root.querySelectorAll('input[type=number]')].every(input => input.reportValidity());
+    }
     const TOP = 14, GAP = 34;
     const size = () => { const m = names().length, two = m >= 3; return { W: Math.max(760, 32 + m * (BOX.w + 24)), H: TOP + BOX.h + (two ? GAP + BOX.h : 0) + 64 + BOX.h + TOP, m, two }; };
     const at = (name) => {
@@ -300,19 +340,20 @@ export function workflowPanel(ctx, st, project, order) {
       return h('div', { class: 'workflow-row add' }, h('span', { class: 'muted' }, 'Add a line from'), a, h('span', { class: 'muted' }, 'to'), b,
         h('button', { type: 'button', class: 'mini', onclick: () => { if (a.value === b.value) return toast('A line joins two different boxes.', 'error'); join(a.value, b.value); } }, 'Add'));
     };
-    const num = (label, k, hint) => h('label', { class: 'field' }, h('span', {}, label), h('input', { type: 'number', min: 1, max: 99, inputmode: 'numeric', placeholder: hint, value: w[k] ?? '', oninput: (e) => { const v = parseInt(e.target.value, 10); if (v > 0) w[k] = v; else delete w[k]; dirty = true; } }));
+    const num = (label, k, hint) => h('label', { class: 'field' }, h('span', {}, label), h('input', { type: 'number', min: 1, max: 99, inputmode: 'numeric', placeholder: hint, value: w[k] ?? '', oninput: (e) => { if (e.target.value === '') delete w[k]; else w[k] = e.target.valueAsNumber; dirty = true; } }));
 
     const save = async () => {
+      if (!numbersValid()) return;
       const body = { shape: w.shape, line: w.line };
       for (const k of ['writer', 'rounds', 'minutes', 'check']) if (w[k]) body[k] = w[k];
-      const v = await ctx.rpc(st, 'workflow.set', { project, workflow: body });
+      const v = await ctx.rpc(st, 'workflow.set', { project, expected, workflow: body });
       workflowChanged(st, project);
       dirty = false;
       close(true);
       toast(v.changed === false ? 'Nothing was changed.' : `Saved the workflow for ${project}${v.told?.length ? `; ${v.told.join(', ')} ${v.told.length === 1 ? 'was' : 'were'} told` : ''}.`);
       ctx.update();
     };
-    const clear = async () => { await ctx.rpc(st, 'workflow.set', { project, workflow: null }); workflowChanged(st, project); dirty = false; close(true); toast(`${project} has no workflow now: its agents may write to each other freely.`); ctx.update(); };
+    const clear = async () => { await ctx.rpc(st, 'workflow.set', { project, expected, workflow: null }); workflowChanged(st, project); dirty = false; close(true); toast(`${project} has no workflow now: its agents may write to each other freely.`); ctx.update(); };
 
     function draw() {
       const ns = names(), enforced = w.shape !== 'free' && w.line.length > 0, counted = enforced && w.line.some(l => l.kind === 'review');
@@ -326,6 +367,13 @@ export function workflowPanel(ctx, st, project, order) {
         problem ? h('p', { class: 'warn-text' }, `The workflow in the project's file could not be used: ${problem}`) : null,
         h('div', { class: 'workflow-shapes' }, h('span', { class: 'muted' }, 'Start from'),
           SHAPES.map(([k, label]) => h('button', { type: 'button', class: 'mini' + (w.shape === k ? ' on' : ''), 'aria-pressed': String(w.shape === k), onclick: () => { const keep = { minutes: w.minutes, check: w.check }; w = { ...keep, ...preset(k, ns, roleOf) }; chosen = -1; armed = null; touch(); } }, label))),
+        ns.length < 2 ? null : h('div', { class: 'workflow-shapes workflow-templates' },
+          h('button', { type: 'button', class: 'mini', onclick: remember }, 'Save template…'),
+          templates().map(t => h('span', { class: 'row' },
+            h('button', { type: 'button', class: 'mini', onclick: () => applyTemplate(t) }, t.name + ' (' + t.count + ')'),
+            h('button', { type: 'button', class: 'mini', 'aria-label': 'Delete template ' + t.name, onclick: () => {
+              if (confirm('Delete the template ' + t.name + '?')) storeTemplates(templates().filter(item => item.name !== t.name));
+            } }, '×')))),
         ns.length < 2 ? h('p', { class: 'muted' }, ns.length ? `${ns[0]} is the only agent in ${project}: a workflow is between two or more. Start another agent in the project.` : `No agent is running in ${project}, and its file defines none.`) : null,
         ns.length < 2 ? null : h('p', { class: 'muted small workflow-how' }, armed ? `Now press the box ${armed} should be joined to.` : 'A box is one of the project\'s agents. Drag from a box to another to join them, or press one and then the other. Press a line, or its row below, to change it. Press a role to give the agent another.'),
         h('div', { class: 'workflow-strip-slot' }),
@@ -395,6 +443,7 @@ export function workflowPanel(ctx, st, project, order) {
       return ask(ctx, st, project).then((v) => {
         panes = v.panes || [];
         problem = v.problem || '';
+        if (first === true) expected = v.workflow ?? null;
         if (first === true) w = v.workflow ? JSON.parse(JSON.stringify({ line: [], ...v.workflow })) : { shape: 'free', line: [] };
         draw();
       }, (e) => root.replaceChildren(h('p', { class: 'warn-text' }, e.message)));

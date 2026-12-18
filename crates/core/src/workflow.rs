@@ -125,6 +125,13 @@ impl Workflow {
                 ));
             }
         }
+        if self.rounds == Some(0) || self.minutes == Some(0) {
+            return Err(
+                "Use a positive number of rounds or minutes, or leave it empty for no limit."
+                    .into(),
+            );
+        }
+        let mut reviews = std::collections::BTreeSet::new();
         if self.lines.len() > MAX_LINES {
             return Err(format!("a workflow has at most {MAX_LINES} lines"));
         }
@@ -140,6 +147,18 @@ impl Workflow {
                 return Err(format!(
                     "a line goes from one to another, not from {} to itself",
                     l.from
+                ));
+            }
+            if l.kind == "review"
+                && !reviews.insert(if l.from < l.to {
+                    (&l.from, &l.to)
+                } else {
+                    (&l.to, &l.from)
+                })
+            {
+                return Err(format!(
+                    "Only one review line can join {} and {}. It already carries replies.",
+                    l.from, l.to
                 ));
             }
             if !KINDS.contains(&l.kind.as_str()) {
@@ -1120,6 +1139,7 @@ impl Daemon {
         &self,
         project: &str,
         workflow: Option<Workflow>,
+        expected: Option<Option<Workflow>>,
         by: &str,
     ) -> Result<Value> {
         if let Some(w) = &workflow {
@@ -1130,6 +1150,11 @@ impl Daemon {
         {
             let _one = crate::project::file_writer();
             let (path, mut file) = self.project_file(project)?;
+            if expected.as_ref().is_some_and(|old| old != &file.workflow)
+                && file.workflow != workflow
+            {
+                return Err(invalid("This workflow changed on another screen. Reopen it to review the latest settings before saving."));
+            }
             if file.workflow == workflow {
                 return Ok(json!({
                     "station": self.station, "project": project, "changed": false,

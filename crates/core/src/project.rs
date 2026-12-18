@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use spandeck_agents::AgentKind;
 
 use crate::daemon::{invalid, Daemon, Error, PaneMeta, Result, SpawnOpts};
-use crate::paths::now_ms;
+use crate::paths::{new_id, now_ms};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PaneSlot {
@@ -341,8 +341,15 @@ pub struct ProjectFile {
 impl ProjectFile {
     pub fn load(dir: &Path) -> Result<ProjectFile> {
         let file = dir.join(".spandeck/project.toml");
-        let text = std::fs::read_to_string(&file).map_err(|_| {
-            Error::NotFound(format!("{} has no .spandeck/project.toml", dir.display()))
+        let text = std::fs::read_to_string(&file).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound
+                && std::fs::symlink_metadata(&file)
+                    .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+            {
+                Error::NotFound(format!("{} has no .spandeck/project.toml", dir.display()))
+            } else {
+                invalid(format!("Cannot read {}: {e}", file.display()))
+            }
         })?;
         toml::from_str(&text).map_err(|e| invalid(format!("{}: {e}", file.display())))
     }
@@ -490,6 +497,7 @@ impl Daemon {
         by: &str,
     ) -> Result<Value> {
         let dir = dir.canonicalize()?;
+        let _writer = file_writer();
         let file = match ProjectFile::load(&dir) {
             Ok(existing) if name.as_ref().is_none_or(|n| *n == existing.name) => existing,
             Ok(existing) => {
@@ -499,6 +507,7 @@ impl Daemon {
                     existing.name
                 )))
             }
+            Err(e) if !matches!(e, Error::NotFound(_)) => return Err(e),
             Err(_) => {
                 let name = name.unwrap_or_else(|| {
                     dir.file_name()
@@ -545,7 +554,15 @@ impl Daemon {
                     layouts: vec![],
                     workflow: None,
                 };
-                file.save(&dir)?;
+                // Never replace a configuration created outside this process during registration.
+                let sd = dir.join(".spandeck");
+                std::fs::create_dir_all(&sd)?;
+                let text = toml::to_string_pretty(&file).map_err(|e| invalid(e.to_string()))?;
+                let temp = sd.join(new_id("project"));
+                std::fs::write(&temp, text)?;
+                let created = std::fs::hard_link(&temp, sd.join("project.toml"));
+                let _ = std::fs::remove_file(temp);
+                created?;
                 file
             }
         };

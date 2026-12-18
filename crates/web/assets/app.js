@@ -31,8 +31,8 @@ import { browserFace } from './browser.js';
 import { initFailover } from './failover.js';
 import { sendAct } from './typed.js';
 import { initMic, micFor } from './mic.js';
-import { initChips } from './chips.js';
-import { initChat, chatMenu, chatLooks, draftCount, conversation, faceOf, setFace, chatToggle, termBox, chatBeforeRender, chatAfterRender, chatPark, chatResized, sync as syncKids, homeMode, homeSwitch, sessionRow, recentRows, newSession } from './chat.js';
+import { initChips, factsOf, glanceSheet } from './chips.js';
+import { initChat, chatMenu, chatLooks, draftCount, conversation, faceOf, setFace, chatToggle, termBox, chatBeforeRender, chatAfterRender, chatPark, chatWillResize, chatResized, sync as syncKids, homeMode, homeSwitch, sessionRow, recentRows, newSession } from './chat.js';
 
 // The page opens in the look this browser last had, before anything is asked.
 applyRemembered();
@@ -749,6 +749,12 @@ const rpc = (st, method, params) => api.on(st, method, params).then((r) => { if 
 // to press was taken for the paste itself (16 Dec 2026: a sign-in code
 // could not be pasted, "I select paste and it's empty").
 async function pasteInto(term) {
+  const pending = term.web?.pendingCopy();
+  if (pending) {
+    const text = await pending;
+    if (text && term.el.isConnected) return term.pasteText(text);
+    return;
+  }
   let why = 'This browser does not let a page read the clipboard here.';
   if (navigator.clipboard?.readText) {
     try {
@@ -844,7 +850,9 @@ function paneMenu(e, st, p, where, term) {
   // In the layout on screen a pane can be hidden: it keeps running and keeps
   // its place, and stays in sight as a chip beside the layout's name.
   const leaf = inLay ? ctx.leafOf(st, p) : null, seen = ctx ? ctx.shown().length : 0;
-  const overTop = isPhone() && faceOf(st, p) === 'chat';
+  // A native selection may collapse as focus moves into the menu.
+  const marked = term?.selectedText?.();
+  const overTop = (isPhone() && faceOf(st, p) === 'chat') || root.classList.contains('fold-head') && !!root.querySelector('.fold-toggle-head') && !root.querySelector('.topbar')?.offsetHeight;
   showMenu(e.clientX, e.clientY, [
     { title: `${p.name} · ${p.address}` },
     // On a phone a conversation has the screen to itself: the deck's top
@@ -853,7 +861,8 @@ function paneMenu(e, st, p, where, term) {
     overTop && { label: 'Inbox', action: inboxPanel },
     overTop && { label: 'Stop all…', danger: true, action: () => stopAllMenu({ clientX: e.clientX, clientY: e.clientY }) },
     overTop && '-',
-    term && { label: 'Copy', hint: 'Cmd+C · Ctrl+Shift+C', disabled: !term.hasSelection(), action: () => term.copySelection() },
+    term && { label: 'Copy', hint: 'Cmd+C · Ctrl+Shift+C', disabled: !marked && !term.hasSelection(), action: () => marked ? copyText(marked) : term.copySelection() },
+    term?.web && { label: 'Cut', hint: 'Cmd+X · Ctrl+X', action: () => term.web.cut() },
     term && alive && { label: 'Paste', hint: 'Cmd+V · Ctrl+Shift+V', action: () => pasteInto(term) },
     term && !p.browser && { label: 'Copy everything on screen', action: () => copyScreen(st, p) },
     term && term.tracksMouse() && { note: 'To select text here, hold Option (Mac) or Shift while dragging.' },
@@ -886,6 +895,7 @@ function paneMenu(e, st, p, where, term) {
     ...chatMenu(st, p),
     hasCap(st, 'files') && { label: 'Files…', hint: 'this station\'s files, at its folder', action: () => filesFor(st, p) },
     !p.browser && { label: 'Show changes (diff)', action: () => diffPanel(st, p) },
+    agent && { label: 'Hand over…', action: () => handoverDialog(st, p) },
     agent && { label: 'Standing orders for this pane', action: () => ordersPanel(st, p) },
     agent && p.project && alive && { label: 'Start a review loop on its work', action: () => rpc(st, 'recipe.review', { pane: p.id }).then(() => toast('Review loop started')) },
     agent && alive && { label: 'Run a command in it…', action: () => commandDialog(st, p) },
@@ -1172,6 +1182,38 @@ function linkDialog(st, pr) {
       others.length ? h('div', { class: 'list' }, others.sort((a, b) => (a.st === st ? 0 : 1) - (b.st === st ? 0 : 1) || a.name.localeCompare(b.name)).map(row))
         : h('p', { class: 'muted' }, 'There is no other project on a station that is online. Add one with ＋ Project.'),
       h('div', { class: 'row end' }, h('button', { type: 'button', onclick: close }, 'Close')));
+  });
+}
+
+// Only the owner's reviewed text crosses the boundary. Never put an
+// agent's output into a new instruction or move an existing conversation.
+function handoverDialog(st, p) {
+  const targets = onlineStations().flatMap(on => liveAgents(on)
+    .filter(t => t.agent !== 'shell' && !t.browser && (on !== st || t.id !== p.id))
+    .map(t => ({ on, t })));
+  if (!targets.length) return toast('Start another agent to receive this handover.');
+  dialog('Hand over from ' + p.name, close => {
+    const target = h('select', { required: true, 'aria-label': 'Receiving agent' },
+      h('option', { value: '' }, 'Choose an agent'),
+      targets.map(({ on, t }, i) => h('option', { value: String(i) }, [on, t.project, t.name, t.agent_name].filter(Boolean).join(' · '))));
+    const body = h('textarea', { rows: 6, required: true, 'aria-label': 'Handover message' });
+    body.value = ['Handing over from ' + (p.address || p.name + ' on ' + st),
+      p.project && 'Project ' + p.project, p.task && 'Task ' + p.task,
+      'Check the current files and project notes before continuing.'].filter(Boolean).join('\n') + '\n';
+    const send = h('button', { type: 'submit', class: 'primary' }, 'Send handover');
+    return h('form', { onsubmit: async e => {
+      e.preventDefault();
+      const dest = targets[target.value];
+      if (!dest || !body.value.trim() || send.disabled) return;
+      send.disabled = true;
+      try {
+        await rpc(dest.on, 'msg.send', { to: dest.t.id, body: body.value, kind: 'note' });
+        close();
+        toast('Handover sent to ' + dest.t.name);
+      } catch { send.disabled = false; }
+    } }, field('To', target), field('What to continue', body),
+    h('p', { class: 'muted small' }, 'Only this message goes to the selected agent. Files and task assignments stay where they are. The original pane keeps running.'),
+    h('div', { class: 'row end' }, send));
   });
 }
 
@@ -1501,6 +1543,54 @@ function approvalsPanel() {
 
 // One inbox for the fleet: what agents wrote to you and what was raised for
 // you on every station that answers, each entry with the station it is from.
+// Read on demand. Keep one cursor per station on this device, advancing
+// it only after a successful read. No message is marked read here.
+function activitySince(stations) {
+  const content = h('div', { class: 'catch-up' }, 'Reading recent events…');
+  const until = Date.now();
+  let dismiss;
+  dialog('Since you were away', close => { dismiss = close; return content; }, { wide: true });
+  const read = async st => {
+    const key = 'spandeck.activity.' + st;
+    let since = 0;
+    try { since = Number(localStorage.getItem(key)); } catch { /* private window */ }
+    if (!since || since > until) since = until - 24 * 3600000;
+    const rows = await api.on(st, 'log.query', { since_ms: since, limit: 500 });
+    const events = [];
+    for (const r of rows) {
+      const d = r.data || {};
+      const label = r.kind === 'pane.state' && d.from === 'working' && ['idle', 'done'].includes(d.state) ? 'Work ended'
+        : r.kind === 'agent.turn_failed' ? 'Turn failed'
+        : r.kind === 'agent.stuck' ? 'Agent stuck'
+        : r.kind === 'task.state' ? 'Task ' + d.to
+        : r.kind === 'approval.requested' ? 'Approval requested'
+        : r.kind === 'approval.resolved' ? 'Approval ' + d.status
+        : r.kind === 'workflow.limit' ? 'Workflow limit' : '';
+      if (label) events.push({ st, label, ts: r.ts, pane: r.pane, project: r.project });
+    }
+    return { st, since, key, events, capped: rows.length === 500 };
+  };
+  Promise.all(stations.map(st => read(st).catch(() => ({ st, failed: true })))).then(results => {
+    if (!content.isConnected) return;
+    const rows = results.flatMap(x => x.events || []).sort((a, b) => b.ts - a.ts);
+    const counts = new Map();
+    for (const r of rows) counts.set(r.label, (counts.get(r.label) || 0) + 1);
+    content.replaceChildren(
+      h('p', {}, [...counts].map(([label, n]) => n + ' × ' + label).join(' · ') || 'No matching events.'),
+      h('button', { type: 'button', onclick: approvalsPanel }, 'Waiting for approval (' + S.approvals.length + ')'),
+      ...results.map(x => h('p', { class: 'muted small' }, x.st + (x.failed ? ' — unavailable' :
+        ' since ' + new Date(x.since).toLocaleString() + (x.capped ? ' · newest 500 log entries only' : '')))),
+      ...rows.map(r => {
+        const p = r.pane && findPane(r.st, r.pane);
+        return h('div', { class: 'row' }, h('span', { class: 'muted small' }, new Date(r.ts).toLocaleString()),
+          h('span', {}, [r.st, r.project].filter(Boolean).join(' · ')), p ? h('a', { href: paneUrl(r.st, r.pane), onclick: () => dismiss() }, p.name) : '', r.label);
+      }));
+    for (const x of results) if (!x.failed) {
+      try { localStorage.setItem(x.key, String(Math.max(until, Number(localStorage.getItem(x.key)) || 0))); } catch { /* no persistence */ }
+    }
+  });
+}
+
 async function inboxPanel() {
   const stations = onlineStations(), failed = [];
   const msgs = (await Promise.all(stations.map(st => api.on(st, 'msg.inbox', { all: true, peek: true })
@@ -1529,7 +1619,9 @@ async function inboxPanel() {
     return item;
   };
   dialog('Inbox', (close) => h('div', { class: 'inbox' },
-    h('div', { class: 'row end inbox-top' }, h('button', { class: 'mini', onclick: () => readAll().then(close) }, 'Mark all read'),
+    h('div', { class: 'row end inbox-top' },
+      h('button', { class: 'mini', onclick: () => activitySince(stations) }, 'Since you were away'),
+      h('button', { class: 'mini', onclick: () => readAll().then(close) }, 'Mark all read'),
       'Notification' in window && Notification.permission === 'default' ? h('button', { class: 'mini', onclick: () => Notification.requestPermission() }, 'Enable browser notifications') : null),
     away.length ? h('p', { class: 'muted small' }, `Not counted, because ${away.length === 1 ? 'it is' : 'they are'} not reachable: ${away.join(', ')}.`) : null,
     h('h3', {}, 'Messages to you'),
@@ -2591,6 +2683,7 @@ function topbar() {
   if (project) crumbs.push('›', h('span', {}, project));
   if (here) crumbs.push('›', h('span', { class: 'here' }, here));
   return h('header', { class: 'topbar' },
+    !isPhone() ? foldButton('side', 'sidebar') : null,
     h('a', { class: 'brand', href: '#/fleet', title: 'spandeck ' + (api.version || '') }, 'spandeck'),
     h('nav', { class: 'crumbs', 'aria-label': 'Where you are' }, crumbs),
     h('span', { class: 'grow' }),
@@ -3461,6 +3554,131 @@ function projMenu(e, st, pr) {
   ]);
 }
 
+// Per display, independent of the keyboard's temporary compact mode.
+function deviceFolded(key) {
+  try { return localStorage.getItem('spandeck.fold.' + key) === '1'; } catch { return false; }
+}
+// A single pane on a touch display always keeps one bar. Details live in
+// an overlay. Expanding them must never resize a running terminal.
+function compactPane() {
+  return isTouch() && innerWidth <= 1024 && S.route?.view === 'pane' &&
+    !findPane(S.route.station, S.route.pane)?.browser;
+}
+function drawer() { return isTouch() && innerWidth <= 1024 && !isPhone() && !deviceFolded('pin'); }
+function paneDetails() {
+  if (!compactPane() || document.querySelector('.pane-details')) return;
+  const st = S.route.station, p = findPane(st, S.route.pane);
+  if (!p) return;
+  const facts = factsOf(st, p);
+  const fit = root.querySelector('.phone-pane > .row > button[aria-pressed]:first-child');
+  const whole = root.querySelector('.phone-pane .whole-btn');
+  const sizing = root.querySelector('.phone-pane .fit-note')?.textContent;
+  const open = dialog(p.name, close => {
+    const action = (name, run) => h('button', { type: 'button', onclick: e => { close(); run(e); } }, name);
+    return h('div', { class: 'pane-details' },
+      h('b', {}, [st, p.project, p.agent_name, p.role].filter(Boolean).join(' · ')),
+      h('span', { class: 'mono' }, p.cwd || ''),
+      sizing ? h('span', {}, sizing) : null,
+      h('span', {}, [facts.model?.full, facts.ctx?.says, facts.git?.branch, p.needs_reason].filter(Boolean).join(' · ')),
+      h('div', { class: 'row' },
+        action('At a glance', () => glanceSheet(st, p)),
+        p.usage ? action('Usage', () => usageDialog(st, p)) : null,
+        canGiveRole(st, p) ? action('Change role', e => roleMenu(e, st, p)) : null,
+        hasCap(st, 'files') ? action('Files', () => filesFor(st, p)) : null,
+        fit ? action(fit.textContent === 'Fitted' ? 'Stop fitting' : fit.textContent, () => fit.click()) : null,
+        whole ? action(whole.textContent, () => whole.click()) : null,
+        action('Fleet', () => go('#/fleet'))));
+  });
+  const sheet = open.body.parentNode;
+  sheet.classList.add('sheet');
+  const handle = sheet.querySelector('.dialog-head');
+  let start;
+  handle.addEventListener('touchstart', e => { start = e.touches.length === 1 && e.touches[0]; }, { passive: true });
+  handle.addEventListener('touchend', e => {
+    const end = e.changedTouches[0];
+    if (start && start.clientY - end.clientY > Math.max(42, 2 * Math.abs(start.clientX - end.clientX))) open.close();
+  }, { passive: true });
+}
+function setFold(key, value) {
+  if (key === 'head' && compactPane()) {
+    if (!value) paneDetails();
+    return;
+  }
+  if (key === 'side' && drawer()) drawerOpen = !value;
+  root.classList.toggle('fold-' + key, value);
+  try { if (key !== 'side' || !drawer()) localStorage.setItem('spandeck.fold.' + key, value ? '1' : '0'); } catch { /* private window */ }
+  for (const el of root.querySelectorAll('.fold-toggle-' + key)) {
+    el.setAttribute('aria-expanded', String(!value));
+    el.title = (value ? 'Show ' : 'Hide ') + el.getAttribute('aria-label');
+  }
+  chatResized();
+}
+function foldButton(key, label) {
+  const open = !root.classList.contains('fold-' + key);
+  return h('button', { type: 'button', class: 'fold-toggle fold-toggle-' + key, title: (open ? 'Hide ' : 'Show ') + label,
+    'aria-label': label, 'aria-expanded': String(open), onclick: () => setFold(key, !root.classList.contains('fold-' + key)) }, key === 'side' ? '☰' : '⌃');
+}
+function headerChoice() {
+  if (compactPane()) return true;
+  try {
+    if (localStorage.getItem('spandeck.fold.head') !== null) return deviceFolded('head');
+  } catch { /* automatic layout */ }
+  if (!isTouch() || innerWidth > 951) return false;
+  if (innerHeight <= 720 || innerWidth >= 600) return true;
+  // A terminal also has Fit, the command editor and a row of extra keys.
+  // On a tall cover screen give it the same starting space as landscape.
+  const route = S.route;
+  const pane = route?.view === 'pane' && findPane(route.station, route.pane);
+  return !!pane && !pane.browser && faceOf(route.station, pane) === 'terminal';
+}
+let drawerOpen = false;
+try {
+  const width = Number(localStorage.getItem('spandeck.side.width'));
+  if (width >= 230 && width <= 350) root.style.setProperty('--side-width', width + 'px');
+} catch { /* unavailable */ }
+root.classList.toggle('fold-side', deviceFolded('side'));
+root.addEventListener('click', e => {
+  if (e.target.closest('.zoomed .strip-name')) paneDetails();
+  if (drawerOpen && drawer() && e.target.closest('.sidebar a[href]')) setFold('side', true);
+});
+root.addEventListener('pointerdown', e => {
+  if (drawerOpen && drawer() && !e.target.closest('.sidebar,.fold-toggle-side')) setFold('side', true);
+});
+addEventListener('keydown', e => {
+  if (e.key === 'Escape' && drawerOpen && drawer() && !document.querySelector('.dialog,.menu')) { e.stopImmediatePropagation(); setFold('side', true); }
+});
+root.classList.toggle('fold-head', headerChoice());
+addEventListener('resize', setHeaderForSize);
+matchMedia('(pointer: coarse)').addEventListener('change', setHeaderForSize);
+function setHeaderForSize() {
+  root.classList.toggle('compact-pane', compactPane());
+  root.classList.toggle('side-drawer', drawer());
+  if (!drawer()) drawerOpen = false;
+  const hidden = drawer() ? !drawerOpen : deviceFolded('side');
+  root.classList.toggle('fold-side', hidden);
+  for (const el of root.querySelectorAll('.fold-toggle-side')) el.setAttribute('aria-expanded', String(!hidden));
+  root.classList.toggle('fold-head', headerChoice());
+  for (const el of root.querySelectorAll('.fold-toggle-head')) {
+    el.setAttribute('aria-expanded', String(!headerChoice()));
+    el.title = (headerChoice() ? 'Show ' : 'Hide ') + 'header details';
+  }
+}
+let foldStart = null;
+root.addEventListener('touchstart', e => {
+  const bar = e.target.closest('.chat-bar,.sidebar,.topbar,.zoomed .strip');
+  const t = e.touches[0];
+  foldStart = bar && e.touches.length === 1 && t.clientX > 20 && !e.target.closest('button,input,select,textarea') ?
+    { bar, x: t.clientX, y: t.clientY } : null;
+}, { passive: true });
+root.addEventListener('touchend', e => {
+  const g = foldStart;
+  foldStart = null;
+  if (!g || !getSelection().isCollapsed) return;
+  const dx = e.changedTouches[0].clientX - g.x, dy = e.changedTouches[0].clientY - g.y;
+  if (g.bar.matches('.sidebar') && dx < -48 && -dx > 2 * Math.abs(dy)) setFold('side', true);
+  if (!g.bar.matches('.sidebar') && root.querySelector('.fold-toggle-head') && Math.abs(dy) > Math.max(42, 2 * Math.abs(dx))) setFold('head', dy < 0);
+}, { passive: true });
+
 function sidebar() {
   const r = S.route, ctx = layCtx;
   const current = (on) => (on ? { class: ' current', 'aria-current': 'page' } : { class: '' });
@@ -3546,6 +3764,17 @@ function sidebar() {
     oncontextmenu: (e) => { e.preventDefault(); const st = online(here(e)) ? here(e) : api.station; showMenu(e.clientX, e.clientY, [
       { label: 'New global layout…', action: () => newLayoutDialog(null, null) },
       { label: 'New pane…', action: () => newPaneDialog(st) }, { label: 'New project…', action: () => newProjectDialog(st) }, { label: 'Check this station', action: () => doctorPanel(st) }]); } },
+  isTouch() && innerWidth <= 1024 ? h('div', { class: 'row side-pref' },
+    h('button', { onclick: () => {
+      try { localStorage.setItem('spandeck.fold.pin', drawer() ? '1' : '0'); } catch { /* unavailable */ }
+      drawerOpen = drawer();
+      setFold('side', false); update();
+    } }, drawer() ? 'Pin sidebar' : 'Unpin'),
+    !drawer() ? h('input', { type: 'range', min: 230, max: 350, step: 10, 'aria-label': 'Sidebar width',
+      value: parseFloat(root.style.getPropertyValue('--side-width')) || 288, oninput: e => {
+        root.style.setProperty('--side-width', e.target.value + 'px');
+        try { localStorage.setItem('spandeck.side.width', e.target.value); } catch { /* unavailable */ }
+      } }) : null, foldButton('side', 'sidebar')) : null,
   pins.length ? h('div', { class: 'side-group side-pinned' }, h('div', { class: 'side-section' }, h('span', { class: 'ico-wrap' }, pinIcon()), h('b', {}, 'Pinned')),
     pins.map(x => x.p ? paneRow(x.st, x.p, `${x.st}${x.p.project ? ' · ' + x.p.project : ''}`) : x.lay ? layRow(x.lay, layShort(x.lay))
       : h('div', { class: 'side-row side-gone muted', title: 'Pinned, but not here now' }, h('span', { class: 'side-name' }, x.gone), h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Unpin', title: 'Unpin', onclick: () => togglePin(x.pin) }, '✕')))) : null,
@@ -3590,7 +3819,7 @@ function getTerm(st, p, where, mode) {
   let t = S.terms.get(key);
   if (!t) {
     const lost = where !== 'phone-fit' ? null : () => { const k = `${st}/${p.id}`; phoneFit.delete(k); phoneAuto.delete(k); phoneBefore.delete(k); phoneMine.delete(k); phoneTaken.add(k); update(); };
-    t = new PaneTerm(api, st, p, { mode, typeWhileWatching: where === 'phone', natural: where === 'phone', flow: where === 'phone' || where === 'phone-fit', onLost: lost, face: !p.browser && (where === 'leaf' || where === 'zoom') ? (term) => chatToggle(st, term.pane) : null, agentsOf: (pane) => agentRows(st, pane), onMenu: (e, term) => paneMenu(e, st, term.pane, where, term), onRole: (pane, e) => (e ? roleMenu(e, st, pane) : canGiveRole(st, pane)), onUsage: (term) => usageDialog(st, term.pane), onFiles: (term) => (hasCap(st, 'files') ? () => filesFor(st, term.pane) : null), onFocus: (term) => { S.focused = `${st}/${term.pane.id}`; }, onAttached: (term) => keyboardBack(st, term), onPaste: (term) => pasteInto(term) });
+    t = new PaneTerm(api, st, p, { mode, foldButton: where === 'zoom' ? foldButton : null, typeWhileWatching: where === 'phone', natural: where === 'phone', flow: where === 'phone' || where === 'phone-fit', onLost: lost, face: !p.browser && (where === 'leaf' || where === 'zoom') ? (term) => chatToggle(st, term.pane) : null, agentsOf: (pane) => agentRows(st, pane), onMenu: (e, term) => paneMenu(e, st, term.pane, where, term), onRole: (pane, e) => (e ? roleMenu(e, st, pane) : canGiveRole(st, pane)), onUsage: (term) => usageDialog(st, term.pane), onFiles: (term) => (hasCap(st, 'files') ? () => filesFor(st, term.pane) : null), onFocus: (term) => { S.focused = `${st}/${term.pane.id}`; }, onAttached: (term) => keyboardBack(st, term), onPaste: (term) => pasteInto(term) });
     S.terms.set(key, t);
     t._fresh = true;
     t.setLink(linkPaneWords(api.link()));
@@ -3611,6 +3840,10 @@ function webFace(t, st) {
   t.hasSelection = () => true;
   t.copySelection = () => web.copy();
   t.pasteText = (text) => web.insert(text);
+  t.pasteNow = async (text) => {
+    const r = await api.on(st, 'browser.do', { pane: t.pane.id, do: 'input', events: [{ t: 'text', text }] });
+    if (!r.ok) throw new Error(r.error || 'The browser did not accept the paste.');
+  };
   t.tracksMouse = () => false;
   t._drop = (e) => { t.el.classList.remove('dropping'); web.drop(e); };
   const dispose = t.dispose.bind(t);
@@ -3835,6 +4068,8 @@ function watchView(st, project, opts = {}) {
         h('span', { class: 'muted small' }, `${p.agent_name || p.agent} · ${STATE_LABEL[s] || s} ${ago(p.state_since_ms)}`),
         canGiveRole(st, p) ? h('button', { type: 'button', class: 'chip role-chip' + (p.role ? '' : ' none'), 'aria-haspopup': 'menu', 'aria-label': p.role ? `Role of ${p.name}: ${p.role}. Change it` : `${p.name} has no role. Give it one`, onclick: (e) => { e.preventDefault(); e.stopPropagation(); roleMenu(e, st, p); } }, (p.role || 'role') + ' ▾')
           : p.role ? h('span', { class: 'chip' }, p.role) : null,
+        h('button', { type: 'button', class: 'chip watch-diff', 'aria-label': 'Show changes in ' + p.name,
+          onclick: e => { e.preventDefault(); e.stopPropagation(); diffPanel(st, p); } }, 'Diff'),
         p.project !== project ? h('span', { class: 'chip guest', title: `This agent is in ${p.project}, which is linked with ${project}` }, 'from ' + p.project) : null),
       does || cost ? h('div', { class: 'watch-does small' + (s === 'needs_you' || s === 'error' ? ' attn' : ' muted') }, h('span', { class: 'watch-does-text' }, does), cost ? h('span', { class: 'watch-cost', title: usageTitle(u) }, does ? ' · ' + cost : cost) : null) : null);
   };
@@ -4775,9 +5010,10 @@ function paneView(st, id) {
   setTimeout(() => {
     const a = document.activeElement;
     if (document.querySelector('.dialog')) return;
-    if (!a || a === document.body || t.el.contains(a)) t.focus();
+    if ((!a || a === document.body || t.el.contains(a)) && (!isTouch() || t.web)) t.focus();
   }, 50);
-  return shell(h('main', { class: 'station-main zoomed' }, t.el));
+  const edit = !p.browser && isTouch() && !p.exited ? composer(st, p) : null;
+  return shell(h('main', { class: 'station-main zoomed' }, t.el, edit));
 }
 
 // ---- phone: status, blockers, approvals, stop controls, and a pane you can
@@ -4947,7 +5183,7 @@ function composer(st, p) {
   const key = `${st}/${p.id}`;
   let c = composers.get(key);
   if (c) return c;
-  const box = h('textarea', { class: 'composer-box', rows: 2, placeholder: p.agent === 'shell' ? 'Type or paste a command' : 'Type, paste or dictate a message', 'aria-label': 'Message', enterkeyhint: 'send' });
+  const box = h('textarea', { class: 'composer-box', rows: 1, placeholder: p.agent === 'shell' ? 'Type or paste a command' : 'Type, paste or dictate a message', 'aria-label': 'Message', enterkeyhint: 'send' });
   // One deliberate act (typed or dictated): sent now or not at all, and
   // refused by the station when it arrives more than ten seconds late. Not
   // sent, or not known to be: the text stays in the box and the box says so.
@@ -4956,34 +5192,59 @@ function composer(st, p) {
   let sending = false;
   const send = async () => {
     // Sent as a paste, so a message of several lines arrives as one.
-    const text = box.value.trim();
+    const draft = box.value, text = draft.trim();
     if (!text || sending) return;
+    talk.stop();
     sending = true; sendBtn.disabled = true; sendBtn.textContent = 'Sending…'; said.hidden = true;
     try {
       await sendAct(api, st, 'pane.paste', { pane: p.id, text, enter: true });
-      box.value = '';
-      box.dispatchEvent(new Event('input'));
+      if (box.value === draft) {
+        box.value = '';
+        box.dispatchEvent(new Event('input'));
+      }
       stationSoon(st || api.station, 60);
     } catch (e) {
       said.textContent = `${e.message} Your message is still in the box.`;
       said.hidden = false;
     } finally { sending = false; sendBtn.disabled = false; sendBtn.textContent = 'Send'; }
   };
-  box.addEventListener('input', () => { if (!sending) said.hidden = true; });
+  box.addEventListener('input', () => {
+    if (!sending) said.hidden = true;
+    box.style.height = 'auto';
+    box.style.height = box.scrollHeight + 2 + 'px';
+  });
   // A key of the row: stamped like any key, so it is refused when late.
   const key1 = (bytes) => rpc(st, 'pane.input', { pane: p.id, data: bytes, ...(api.stamps ? { t: performance.now() } : {}) });
   // Dictation fills the box and sends nothing (mic.js).
   const talk = micFor({ box, changed: () => box.dispatchEvent(new Event('input')), st: st || api.station });
   const mic = talk.button;
-  c = h('div', { class: 'composer' },
+  const hidden = deviceFolded('command.' + key);
+  const extra = h('button', { type: 'button', class: 'more-keys', 'aria-expanded': 'false', title: 'Extra terminal keys',
+    'aria-label': 'Extra terminal keys', onclick: () => {
+      const shown = c.classList.toggle('extra-open');
+      extra.setAttribute('aria-expanded', String(shown));
+    } }, 'Keys');
+  const toggle = h('button', { type: 'button', class: 'command-toggle', title: 'Show or hide command editor',
+    'aria-label': 'Command editor', 'aria-expanded': String(!hidden), onclick: () => {
+      const hide = c.classList.toggle('command-hidden');
+      toggle.setAttribute('aria-expanded', String(!hide));
+      try { localStorage.setItem('spandeck.fold.command.' + key, hide ? '1' : '0'); } catch { /* session only */ }
+      if (!hide) box.focus(); else { box.blur(); talk.stop(); }
+    } }, '⌨');
+  c = h('div', { class: 'composer' + (hidden ? ' command-hidden' : '') }, toggle, extra,
     h('div', { class: 'keys', role: 'group', 'aria-label': 'Keys' }, PHONE_KEYS.map(([label, bytes]) => h('button', { type: 'button', class: 'key', 'aria-label': KEY_NAMES[label] || label, onclick: () => key1(bytes) }, label)),
       // What the device holds, put in at the cursor with no Enter: a held
       // finger offers Paste only in a box, and the terminal is not one.
       h('button', { type: 'button', class: 'key paste-key', 'aria-label': 'Paste', title: 'Paste what you copied into this pane, at its cursor', onclick: (e) => { e.currentTarget.blur(); const t = S.terms.get(`phone-fit:${key}`) || S.terms.get(`phone:${key}`); if (t) pasteInto(t); } }, 'Paste')),
     said, talk.said,
     h('form', { class: 'composer-row', onsubmit: (e) => { e.preventDefault(); send(); } }, box, mic, sendBtn));
+  c.stopTalking = talk.stop;
   composers.set(key, c);
   // What is being written goes with the owner between Chat and Terminal.
+  box.dataset.keep = 'command:' + key;
+  box.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.isComposing && (e.metaKey || e.ctrlKey)) { e.preventDefault(); send(); }
+  });
   termBox(st, p, box);
   return c;
 }
@@ -5127,7 +5388,7 @@ function phoneLayoutView(lay) {
     // the pane keeps its room (and a fitted terminal its size).
     v.chev = h('span', { class: 'chev', 'aria-hidden': 'true' }, '▾');
     v.where = h('button', { type: 'button', class: 'lay-where', 'aria-expanded': 'false', onclick: (e) => { e.currentTarget.blur(); v.fold(!v.open); } }, v.showing, v.dots, v.chev);
-    v.nav = h('div', { class: 'lay-nav' }, v.prev, v.where, v.next);
+    v.nav = h('div', { class: 'lay-nav' }, h('a', { class: 'btn lay-home', href: '#/fleet', 'aria-label': 'Back to Fleet' }, '‹'), v.prev, v.where, foldButton('head', 'header details'), v.next);
     // A pane is added by its kind here too (viewpanes.js).
     v.add = h('button', { type: 'button', class: 'lay-add', onclick: (e) => { e.currentTarget.blur(); v.fold(false); addPaneDialog(v.lay); } }, 'Add a pane');
     v.panel = h('div', { class: 'lay-panel', hidden: true }, v.title, v.map, h('div', { class: 'row lay-panel-row' }, h('span', { class: 'muted small grow' }, 'Tap a pane to show it here. A dashed one is hidden in the layout.'), v.add, v.hide));
@@ -5583,6 +5844,8 @@ function render() {
   layCtx = null;
   layOne = null;
   S.route = parseRoute();
+  if (drawnAt !== location.hash) drawerOpen = false;
+  setHeaderForSize();
   for (const t of S.terms.values()) { t._used = false; t.leaving(); }
   chatBeforeRender();
   viewsBeforeRender();
@@ -5609,7 +5872,7 @@ function render() {
   if (!layCtx) arranging = null;
   // A view that is already on the page stays attached: replacing it would
   // take the keyboard away from whatever is being typed into.
-  const kids = [linkBar, viaLinkBar, fo.viaBar(), fo.shellBar(), fo.secureBar(), signInBar(), versionBar(), vaultPromptBox, main].filter(Boolean);
+  const kids = [linkBar, viaLinkBar, fo.viaBar(), fo.shellBar(), fo.secureBar(), signInBar(), r.view === 'pane' || r.view === 'layout' ? null : versionBar(), vaultPromptBox, main].filter(Boolean);
   // The bar slides sideways where it does not fit, and a redraw keeps the
   // place it was slid to.
   const bar = topbar(), barLeft = root.querySelector(':scope > .topbar')?.scrollLeft || 0;
@@ -5626,6 +5889,8 @@ function render() {
   }
   if (pageTop && document.scrollingElement) document.scrollingElement.scrollTop = pageTop;
   phoneLeft();
+  // A cached editor can leave the deck before the next microphone tick.
+  for (const c of composers.values()) if (!c.isConnected) c.stopTalking();
   for (const [key, t] of S.terms) if (!t._used) { t.dispose(); S.terms.delete(key); }
   // A conversation that left the page stops being watched; one still on it
   // is where it was scrolled to.
@@ -5664,10 +5929,18 @@ function update() {
   // A hidden pane's chip is drawn again with its new state: the one that had
   // the keyboard has it afterwards.
   const keep = active?.dataset?.keep;
+  // Reparenting a pane clears the native selection even when the same
+  // text nodes survive. Keep the endpoints and direction across redraws.
+  const sel = getSelection();
+  const marked = sel && !sel.isCollapsed && root.contains(sel.anchorNode) && root.contains(sel.focusNode)
+    ? [sel.anchorNode, sel.anchorOffset, sel.focusNode, sel.focusOffset] : null;
   vaultPromptSync();
   render();
   if (focusedTerm && !typing) focusedTerm.focus();
   if (keep && !typing) [...document.querySelectorAll('[data-keep]')].find(x => x.dataset.keep === keep)?.focus();
+  if (marked && sel.isCollapsed && marked[0].isConnected && marked[2].isConnected) {
+    try { sel.setBaseAndExtent(...marked); } catch { /* a row changed while drawing */ }
+  }
   // How many times the page was redrawn for new data. Nothing in the deck
   // reads it; a test waits on it instead of sleeping through a redraw.
   root.dataset.draws = String(++draws);
@@ -5767,6 +6040,10 @@ addEventListener('hashchange', render);
 addEventListener('resize', () => { clearTimeout(S._rs); S._rs = setTimeout(() => { if (!update()) render(); }, 150); });
 addEventListener('keydown', (e) => {
   const mod = e.ctrlKey || e.metaKey;
+  if (mod && e.key.toLowerCase() === 'b' && !isPhone() && root.querySelector('.sidebar') &&
+      !e.target.closest?.('input,textarea,[contenteditable],.dialog,.web,.xterm')) {
+    e.preventDefault(); setFold('side', !root.classList.contains('fold-side')); return;
+  }
   if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); palette(); return; }
   // With a layout on screen: put a pane beside the focused one, or take the
   // focused one out.
@@ -5844,9 +6121,14 @@ if (window.visualViewport) {
     // than the screen by that strip, and was still told it is shorter by
     // as much, with the screen under it empty.)
     const narrow = side[0] - vv.width;
-    const whole = !zoomed && !top && homeScreenApp() && (Math.abs(narrow) < 2 || Math.abs(narrow - short) <= 3) && short > 1 && short <= side[1] * 0.2
-      && (!typing || screenEdges().some(px => px > 0 && Math.abs(px - short) <= 2));
+    const standalone = !zoomed && !top && homeScreenApp();
+    const edges = standalone ? screenEdges() : [];
+    const matchingEdge = px => edges.some(edge => edge > 0 && Math.abs(edge - px) <= 3);
+    const whole = standalone && short > 1 && short <= side[1] * 0.2 &&
+      (Math.abs(narrow) < 2 || Math.abs(narrow - short) <= 3 || matchingEdge(narrow) && matchingEdge(short)) &&
+      (!typing || matchingEdge(short));
     const tall = whole ? side[1] : vv.height;
+    chatWillResize();
     app.style.height = zoomed ? '' : tall + 'px';
     app.style.top = top ? top + 'px' : '';
     document.body.style.bottom = whole ? 'auto' : '';
@@ -5867,8 +6149,9 @@ if (window.visualViewport) {
     // words: `tight` under 440px (a keyboard up, or a phone on its side)
     // and `cramped` under 260px (both at once). A conversation gives its
     // bar and its second row up for the words, in that order (app.css).
-    app.classList.toggle('tight', !zoomed && tall < 440);
-    app.classList.toggle('cramped', !zoomed && tall < 260);
+    const usable = tall - (parseFloat(getComputedStyle(app).paddingTop) || 0);
+    app.classList.toggle('tight', !zoomed && (keyboard || usable < 440));
+    app.classList.toggle('cramped', !zoomed && usable < 260);
     app.classList.toggle('kbd-term', keyboard && !!document.activeElement?.closest?.('.xterm'));
     // Dialogs, sheets and toasts are in what is in sight too (app.css, the
     // backdrop): where it begins, how tall it is, and what is under it.
@@ -5881,7 +6164,7 @@ if (window.visualViewport) {
     // The box being typed in, in a dialog that just got shorter.
     keepInView(document.activeElement);
     // A conversation's log keeps its place in its new room, now.
-    chatResized();
+    chatResized(true);
     // In a layout on a finger's wider screen, the pane being typed in has
     // the layout's room while the keyboard is up (it draws the page).
     layoutTyping(keyboard);
@@ -5932,7 +6215,7 @@ initChips({ api, hasCap, isPhone, vault: (st) => S.fleet.stations.find(s => s.st
 initChat({
   files: (st, p) => (hasCap(st, 'files') ? () => filesFor(st, p) : null),
   role: (st, p, e) => (e ? roleMenu(e, st, p) : canGiveRole(st, p)),
-  api, hasCap, isPhone, isTouch, update, go, paneUrl, rpc, findPane, paneMenu, stationColour, usage: usageDialog, online, onlineStations, panesOf, freeName, lastSessionNote, pref, setPref,
+  api, hasCap, isPhone, isTouch, foldButton, compactPane, paneDetails, diffPanel, update, go, paneUrl, rpc, findPane, paneMenu, stationColour, usage: usageDialog, online, onlineStations, panesOf, freeName, lastSessionNote, pref, setPref,
   AGENTS: AGENT_CHOICES,
   approvals: () => S.approvals,
   stations: () => stationsByName(),

@@ -62,7 +62,9 @@ fn the_rest_of_a_terminals_history_on_a_phone() {
     let s = Station::start("alpha");
     let pane = shell(&s, "wide");
     // A computer has the pane open, and so holds its size.
-    let desk = Page::open(&s, 1300, 800);
+    // The compact phone now has nearly 750px for output. Make the
+    // watched terminal tall enough to exercise vertical panning too.
+    let desk = Page::open(&s, 1300, 1060);
     desk.goto(&format!("#/s/alpha/p/{pane}"));
     desk.wait(
         "the pane on the computer",
@@ -628,7 +630,7 @@ fn pictures_of_a_terminals_history_on_a_phone() {
     phone.reload();
     phone.wait(
         "the offer of earlier output",
-        &format!("(t => !!t && t.chan !== null && t.control && t.hist.lines >= 1990 && !t.hist.pending() && !!t.hist.top.querySelector('button'))({T})"),
+        &format!("(t => !!t && t.chan !== null && t.control && t.hist.lines + t.term.rows >= 2000 && !t.hist.pending() && !!t.hist.top.querySelector('button'))({T})"),
     );
     phone.js(&format!("(t => {{ t.body.scrollTop = 0; }})({T})"));
     shot(&phone, "4-top-of-what-the-page-has");
@@ -705,6 +707,11 @@ fn a_terminal_on_a_wide_screen_with_only_a_finger_has_the_keys_a_keyboard_lacks(
     wide.goto(&format!("#/s/alpha/p/{pane}"));
     let t = "document.querySelector('.pane')?.paneTerm";
     wide.wait("the pane", &format!("(t => !!t && t.chan !== null)({t})"));
+    assert_eq!(
+        wide.js("document.querySelector('.term-keys').offsetHeight"),
+        0
+    );
+    wide.js("document.querySelector('.more-keys').click()");
     let keys = wide.js(&format!(
         "(t => [innerWidth > 760, !!t.keys && !t.keys.hidden, [...t.keys.querySelectorAll('.key')].map(b => b.getAttribute('aria-label')).join(' '), t.keys.getBoundingClientRect().height >= 44])({t})"
     ));

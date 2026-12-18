@@ -5,6 +5,8 @@ agents (Claude Code, Codex, OpenCode, Antigravity) in panes across your own mach
 
 ![A project layout in the Control Deck: a shell and two agents side by side, one of them asking before it runs a command](docs/images/layout.png)
 
+*The layout, Fleet, Watch and phone terminal screenshots show the 0.4.40 interface. See [the changes in 0.4.41](#whats-new-in-0441) for the new touch controls.*
+
 - **Stations**: every machine under your Tailscale login that runs spandeckd. They find
   each other by themselves; you approve each one into your fleet once. A machine that
   cannot have Tailscale is reached over your own `ssh` instead.
@@ -41,11 +43,15 @@ every station, and passes what you do on to the one it is for.
 [Usage and cost](#usage-and-cost) · [From your phone](#from-your-phone) ·
 [What it does](#what-it-does) · [Not verified](#not-verified) · [More documents](#more-documents)
 
-Read `DECISIONS.md` before changing anything. It wins over every other document.
+Read [the project decisions](DECISIONS.md) and the [0.4.41 supplement](docs/0.4.41/DECISIONS.md) before changing anything. These decisions take precedence over other documents.
 
 ## Status
 
-Version 0.4.40. It is built on one Linux arm64 machine and tested there and in CI on
+**0.4.41** is the stable release. Run `spandeck update` on the station
+serving the Control Deck and reload the page. To roll back to the previous
+release, run `spandeck update v0.4.40`.
+
+Spandeck is built on one Linux arm64 machine and tested there and in CI on
 macOS, Linux and Windows, and is in daily use on a fleet of Linux machines, Macs and one
 Windows 11 PC, mostly from a phone. Windows is new since 0.3.0 and its programs are not
 code-signed yet: where Smart App Control is on, Windows blocks them. It is young: see
@@ -116,6 +122,48 @@ To update a station without losing its terminals: install the new release, then
 the station goes back to the one it was running and keeps every terminal.
 
 ## The Control Deck
+
+### What's new in 0.4.41
+
+- On touch screens through 1024 CSS pixels wide, a single Chat or Terminal
+  pane uses one header. Tap the name for details or swipe down on the bar.
+  Above phone width, **☰** opens the sidebar over the session. Pin it to
+  keep it open and adjust its width. Swipe left to close it.
+- **+ → Hide message box to read** gives Chat more space until you tap
+  **Write**. Terminal starts with one command line. Tap **Keys** for
+  shortcuts. A taller terminal can still fetch earlier output after a reload.
+- The microphone shows elapsed time and a cancel button. A failed station
+  recording can be retried for one minute. See [From your phone](#from-your-phone).
+
+### More changes in 0.4.41
+
+- On larger screens use the chevron to hide or show header details. On touch screens,
+  swipe up or down on the header. Swipe the sidebar left to close it and use
+  **☰** to bring it back. **⌘B** or **Ctrl+B** toggles the sidebar outside
+  text fields and terminals. The browser remembers these choices.
+- **Inbox → Since you were away** shows recent work, task changes, failures,
+  approvals and workflow limits by station. The first look covers 24 hours.
+  Later looks start at the previous successful read on this browser. The
+  newest 500 log records per reachable station are checked. Opening it
+  leaves messages unread. **Performance → Storage** measures the state folder
+  on demand, with a change since the previous complete measurement.
+- Use **Diff** on a Chat approval or in Watch to see tracked changes and
+  untracked names. **Hand over…** in the pane menu opens an editable note
+  for another running agent. Check the recipient and the text before sending.
+  This leaves the original process, repository and task assignment in place.
+- In Workflow, **Save template…** keeps a reusable diagram on this device.
+  It assigns agents by their position and leaves the project's check command
+  alone. Review the names before saving. If another window changed the
+  workflow, reopen the editor to see the new version.
+- **Continue the last conversation** now includes Antigravity. The station
+  looks for a top-level transcript in that folder and skips sessions already
+  in use. Test this on your installed agent version before relying on it.
+- In Files on one Unix station, the updated deck preserves symbolic links,
+  including relative and broken links. **Merge folders, skip existing files**
+  copies missing entries. A move with skipped entries keeps its source. A
+  relative link can resolve differently in its new folder. Transfers between
+  stations keep their existing rules.
+
 
 Every station serves the same deck. The bar at the top is the same on every screen (on a
 narrow one it slides sideways):
@@ -759,6 +807,18 @@ dollars per million tokens, which replace the list's:
 
 ## From your phone
 
+**In 0.4.41.** The keyboard button beside the terminal command field folds
+the field away and brings it back. Return adds a line on touch screens.
+Use Send, ⌘Return or Ctrl+Enter to submit. Draft text stays in this browser
+tab through a reload. Attachments still require the open page. In the compact
+Chat bar, look under **+** for Model if its button is hidden.
+
+Select text to copy it. Use the platform’s usual Cut, Copy and Paste actions
+in editable fields. Terminal output is read-only. On a Mac, Control+C still
+goes to the terminal program. In a web pane, Cut needs both a successful
+clipboard write and the same editable selection when the station responds.
+
+
 Open any station from a phone on your Tailscale account: `spandeck cc --qr` shows a QR
 code for it. Approve the phone once, as above. Then you can:
 
@@ -773,9 +833,9 @@ code for it. Approve the phone once, as above. Then you can:
   the message box: for Claude Code its usual choices, for Codex the models Codex itself
   lists on that station, each with its own effort levels; **Other…** takes any name;
 - switch to **Terminal** for the pane itself: type or dictate a message and press Send,
-  with keys a phone keyboard lacks (Esc, Tab, arrows, Enter, Ctrl-C, Paste) in a row
-  under the terminal on any screen that has only a finger, and **Fit to
-  screen** to resize the pane to the phone so the text is readable;
+  tap **Keys** for Esc, Tab, arrows, Enter, Ctrl-C and Paste, or tap the
+  phone pane's name for **Fit to screen**. Check who else is using the
+  terminal before taking its size.
 - start an agent or a shell on any station with **+ New session**; stop a turn or the
   fleet.
 
@@ -798,19 +858,31 @@ layout), is two tabs, **Agents** and **Conversation**.
 
 <p>
 <img src="docs/images/phone-list.png" width="300" alt="The deck on a phone: what needs you first, with Allow and Deny, then your sessions">
-<img src="docs/images/phone-terminal.png" width="300" alt="A pane's terminal on a phone, with the row of keys a phone keyboard lacks">
+<img src="docs/images/phone-terminal.png" width="300" alt="A terminal on a phone in 0.4.40, before the shortcut row moved under Keys">
 </p>
 
 On a computer a pane's title bar has **Chat**, which shows the same conversation in place
 of the terminal.
 
-Dictation: the message box is an ordinary text field, so the microphone on the phone's
-keyboard works everywhere, on the phone itself: on an iPhone that is the way to talk.
-The 🎤 button uses the browser's own speech recognition where the page is secure (the
-HTTPS address, below) and the browser has it; elsewhere it says why. It fills the box and
-never sends. A station can instead turn a recording into text with a program of your own
-(`[speech] command = ["whisper-cli", "-m", "…", "-f", "{file}"]` in its `config.toml`; off
-by default): the sound then stays on your machines.
+**Dictation and recording.** Tap the mic once, wait for the timer, speak
+and tap again. Or hold it until the timer appears, speak and release.
+The result replaces selected text or goes at the cursor. Review it before
+pressing **Send**. Tap **×** to cancel. You can also dictate directly
+into the text field with your phone keyboard.
+
+On a secure deck, the mic prefers an available station with a configured
+`[speech]` command. It sends the audio there for transcription. The meter
+shows the input level when supported. Recordings stop after one minute.
+The command must handle the browser's audio format, typically MP4 or WebM.
+If your transcriber needs WAV, configure a wrapper that converts the input
+before transcription. Without a recording station the mic uses browser
+dictation where available. That service can process speech off-device.
+
+If the station is busy the deck waits and tries again. If transcription
+fails, **Retry** reuses that clip on the same station for up to a minute.
+The clip stays in page memory during that time. Starting again or leaving
+the editor can discard it. Cancelling a request ignores late results.
+A station program already running may finish in the background.
 
 **HTTPS, and the deck saved on your phone.** Where Tailscale gives the machine a
 certificate (HTTPS certificates switched on for your tailnet, in Tailscale's admin
@@ -846,6 +918,8 @@ is working. To keep it awake whenever spandeckd runs, add `stay_awake = true` to
 
 | Area | What works |
 | --- | --- |
+| 0.4.41 | Compact touch details and sidebar, reading mode, expandable command and shortcut rows, earlier terminal output after fitting, microphone timer and recording recovery. |
+| More in 0.4.41 | Clipboard protection, local link preservation, safer project registration and task reports, workflow templates and save checks, Antigravity session lookup, activity, handover and storage views. |
 | Daemon | Panes survive client disconnects. An upgrade replaces the daemon in place and keeps every terminal (`spandeck upgrade <binary>`), and undoes itself if the new version fails its health check. After a crash or reboot each agent resumes its conversation by session id. |
 | Agents | Claude Code, Codex, OpenCode and Antigravity, each through its own adapter. States, session capture, remote approval of permission prompts where the program can be held (Claude Code and Codex), stuck detection, pause / stop / kill. Install and update them from the deck. An agent starts with the variables your shell files set, read when it starts. |
 | Projects | `.spandeck/project.toml` in the repo. Opening a project restores its panes. |
@@ -866,6 +940,23 @@ is working. To keep it awake whenever spandeckd runs, add `stay_awake = true` to
 | Agent setup | MCP servers, skills and default model and effort, set once and applied on every station; run a command (`/login`, `/model …`) in one agent or all of them. |
 
 ## Not verified
+
+**0.4.41.** During candidate testing on Linux ARM64, the 543 workspace tests, 32 focused
+browser and station checks, and five live canary checks passed. The
+canaries cover Claude Code, Tailscale and a linked pair of stations.
+Chromium tests use simulated safe areas and keyboard sizes.
+Recording trials use synthetic input, a test transcription command and
+simulated browser recognition events. These checks cover controls, draft
+insertion, interruptions and cleanup. Verify speech accuracy, permission
+prompts, native keyboards, backgrounding and rotation on the actual device.
+
+The Duo and phone checks use simulated viewports, cutout insets and
+keyboard heights in Chromium. Native Apple selection,
+dictation, clipboard permissions, real fold transitions and installed Safari
+web apps still need device checks. The new Antigravity lookup uses an index
+fixture. Live account parity and real cross-volume transfers on each OS
+remain open. A move cannot lock other programs out of the source folder.
+
 
 - **macOS**: the vault token is kept in a file readable only by you, not in the keychain.
 - **Codex**: its adapter follows the published hooks reference and is fixture-tested

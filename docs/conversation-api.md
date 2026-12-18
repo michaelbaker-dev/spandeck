@@ -1,5 +1,31 @@
 # The conversation API
 
+## 0.4.41 client behavior
+
+The compact touch header opens details over the pane. Reading mode hides
+the message field until **Write** restores the draft. Voice input edits
+the selection in that field. It never submits a message.
+
+Browser dictation stops on a manual edit. A station recording uses the
+existing `speech.transcribe` request. A busy refusal permits automatic
+retry within the original 75-second wait. An ambiguous failure requires
+a tap on **Retry**. The page holds the failed clip for up to 60 seconds
+in memory and only offers it to the original station. Cancellation ignores
+late replies. No new RPC, capability or audio storage format is needed.
+
+### Drafts and session lookup
+
+Draft text is keyed by station and pane in the tab’s session storage.
+A send acknowledgment clears only an unchanged draft. A refreshed view
+preserves a selection when the same text is still present. A compact header
+and the terminal editor toggle are browser preferences.
+
+Antigravity is now eligible for `pane.last_session` and `resume_last`.
+The station matches the workspace URI in the read-only summaries database,
+uses transcript modification times, and skips children and live sessions.
+These calls do not change the conversation stream format.
+
+
 The station side of the conversation view (mobile plan, phase M1; `DECISIONS.md`, "The
 conversation view"). This is the contract the view is built on (`crates/web/assets/chat.js`,
 phase M2). The code is
@@ -62,7 +88,7 @@ answer is as fresh as the file whoever asks.
 
 ```json
 {
-  "pane": "p_01jx", "station": "spark2", "agent": "claude",
+  "pane": "p_01jx", "station": "studio", "agent": "claude",
   "available": true,
   "source": "transcript", "session_from": "hooks",
   "session": "5b1e7c0a-0000-4000-8000-00000000c0de",
@@ -133,7 +159,7 @@ answer is as fresh as the file whoever asks.
 
 ```json
 {
-  "pane": "p_01jy", "station": "spark2", "agent": "shell",
+  "pane": "p_01jy", "station": "studio", "agent": "shell",
   "available": false,
   "reason": "no conversation for this pane: it runs a shell, not an agent",
   "items": [], "updated": [],
@@ -166,7 +192,7 @@ The answer to a caller that sent `screen: true`, for a pane with no transcript:
 
 ```json
 {
-  "pane": "p_01jy", "station": "spark2", "agent": "shell",
+  "pane": "p_01jy", "station": "studio", "agent": "shell",
   "available": true, "source": "screen",
   "reason": "no conversation for this pane: it runs a shell, not an agent",
   "session": "screen:1794736800000", "reset": false, "title": null,
@@ -846,7 +872,7 @@ On the deck's WebSocket (`/api/ws`), like `pane.attach`. Not on the local socket
 
 ```
 → {"id": 7, "method": "pane.conversation.watch",
-   "params": {"pane": "p_01jx", "station": "spark2", "session": "…", "after": 43, "limit": 50}}
+   "params": {"pane": "p_01jx", "station": "studio", "session": "…", "after": 43, "limit": 50}}
 ← {"id": 7, "result": { …exactly a pane.conversation answer…, "chan": 5 }}
 ← {"chan": 5, "conversation": { …a pane.conversation answer for after: <the cursor before>… }}
 ← {"chan": 5, "conversation": { … }}

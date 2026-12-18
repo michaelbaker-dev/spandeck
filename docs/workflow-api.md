@@ -2,8 +2,7 @@
 
 The station side of a project's workflow (`DECISIONS.md`, "A project's workflow": the record and
 who may hand work to whom; the station keeps the rounds and the minutes; shown as it is used).
-The owner, 17 Dec 2026: "I should be able to set a role and workflow on how they should
-communicate". The code is `crates/core/src/workflow.rs` (the record, its checks, what agents are
+The code is `crates/core/src/workflow.rs` (the record, its checks, what agents are
 told, the count of review rounds, the calls) and two places in `crates/core/src/messages.rs`
 (may this agent write to that one, asked before a message is stored; and which line it passed
 along, said after). The deck's diagram and its strip (`crates/web/assets/workflow.js`) use
@@ -115,7 +114,7 @@ In the ship's log, never with what was written:
 ### `workflow.get {project}`
 
 ```json
-{"station": "spark2", "project": "demo", "enforced": true, "counted": true,
+{"station": "studio", "project": "demo", "enforced": true, "counted": true,
  "workflow": {"shape": "pair", "writer": "dev", "rounds": 3,
               "line": [{"from": "dev", "to": "codex", "kind": "review"}]},
  "live": {"since": 1797530000000, "now": 1797530600000,
@@ -161,13 +160,24 @@ end has `at: null` always.
 | `lines[].stopped` | `null`, or why nothing more is handed on for review along the line: `rounds` (the rounds have their answers) or `minutes` (a round ran over; it stays so when the answer comes). |
 | `lines[].verdict` | `null`, or the answer that ended the last round: `{at, by, message, text}`. `text` is the first 240 characters of that message as the station stores it (`null` when it is no longer kept). **It is an agent's words: data, shown as text.** |
 
-### `workflow.set {project, workflow}`
+### `workflow.set {project, workflow, expected?}`
+
+**0.4.41.** If supplied, `expected` is the workflow last read or `null`
+for an empty workflow. The station checks it while holding the project file
+writer lock. A conflicting update returns `invalid` and preserves the file.
+An identical save is still a no-op. Omitting the field retains the older
+unconditional behavior. Zero rounds or minutes and a second review line
+between the same pair in either direction are rejected.
+
+The deck saves named templates in local browser storage. They use positions
+in the displayed agent list and omit the check text. Applying one changes the
+draft. Only an explicit save updates the station.
 
 `workflow` is the record, or `null` to take the workflow away. Leaving it out is `invalid`, so
 that a call that forgot it removes nothing.
 
 ```json
-{"station": "spark2", "project": "demo", "changed": true,
+{"station": "studio", "project": "demo", "changed": true,
  "workflow": {"…the record as saved…"}, "told": ["codex", "dev"]}
 ```
 
@@ -189,7 +199,7 @@ The owner allows a review line more rounds in the count it is in (the owner's de
 project's workflow; `rounds` is a number from 1 to 20, and 1 when it is left out.
 
 ```json
-{"station": "spark2", "project": "demo", "from": "dev", "to": "codex", "rounds": 2,
+{"station": "studio", "project": "demo", "from": "dev", "to": "codex", "rounds": 2,
  "live": {"…as in workflow.get…"}}
 ```
 
@@ -234,8 +244,9 @@ rounds and the minutes. For the record above, to `dev` (whose role is `builder`)
 - When the workflow is taken away: "From the owner: this project has no workflow from now on.
   What you were told about who hands work to whom no longer holds: any agent of this project may
   hand work to any other."
-- **Not told:** a pane started after the workflow was set, and an agent that shortened its
-  conversation since. Either learns of a line it has not got when a message is refused.
+- **0.4.41.** A project start digest also includes the enforced workflow.
+  This covers agents that receive the digest at startup, restart or compaction.
+  Hooks that never request context still learn the rule on refusal.
 
 ## What is enforced
 

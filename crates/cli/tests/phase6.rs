@@ -501,6 +501,8 @@ fn going_quiet_does_not_complete_a_task_only_a_result_does() {
     for other in [
         json!({"summary": "it all broke", "failed": true}),
         json!({"summary": "a different ending"}),
+        json!({"summary": "42 tests pass", "findings":["a different finding"]}),
+        json!({"summary": "42 tests pass", "findings":["flaky: test_timeout"],"report":"a different report"}),
         json!({"summary": "42 tests pass", "failed": true}),
     ] {
         let err = s
@@ -2672,4 +2674,64 @@ fn a_busy_agent_is_given_its_messages_in_the_hooks_notice_quoted_and_once() {
     // Neither is unread mail any more: the idle agent is not nudged.
     std::thread::sleep(Duration::from_millis(1700));
     assert!(s.log("msg.nudged").is_empty());
+}
+
+#[test]
+fn competing_task_results_publish_once_and_failed_publication_can_be_retried() {
+    let s = Station::start("alpha");
+    project(
+        &s,
+        "demo",
+        &[("tester", "same-tree", json!({"steps":[]}))],
+        "",
+    );
+    let task = s.call(
+        "delegate",
+        json!({"project":"demo","role":"tester","task":"check results"}),
+    )["task"]
+        .clone();
+    let report = s
+        .root
+        .join("state/reports")
+        .join(format!("{}.md", task.as_str().unwrap()));
+    std::fs::create_dir_all(&report).unwrap();
+    assert!(s
+        .try_call("task.result", json!({"task":task,"summary":"no report"}))
+        .is_err());
+    assert_eq!(s.call("task.get", json!({"task":task}))["state"], "running");
+    std::fs::remove_dir(&report).unwrap();
+    let ready = std::sync::Barrier::new(6);
+    let issue = |n: usize| {
+        ready.wait();
+        s.try_call(
+            "task.result",
+            json!({"task":task,"summary":format!("winner{n}"),"report":format!("report{n}")}),
+        )
+        .is_ok()
+    };
+    let winners = std::thread::scope(|scope| {
+        let handlers: Vec<_> = (0..6).map(|i| scope.spawn(move || issue(i))).collect();
+        handlers
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .filter(|ok| *ok)
+            .count()
+    });
+    assert_eq!(winners, 1);
+    let got = s.call("task.get", json!({"task":task}));
+    assert!(std::fs::read_to_string(report)
+        .unwrap()
+        .contains(got["outputs"]["summary"].as_str().unwrap()));
+    assert_eq!(
+        s.call("msg.recent", json!({"limit":200}))
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["body"]
+                .as_str()
+                .unwrap_or("")
+                .contains(task.as_str().unwrap()))
+            .count(),
+        1
+    );
 }

@@ -986,6 +986,41 @@ fn a_phone_steps_through_all_four_kinds() {
         json!([true, true, true, true, true]),
         "full width, most of the height, the phone's buttons, and no pane's bar above it"
     );
+    // The outer screen on its side used to give Files no rows at all.
+    // Selection actions were entirely outside it, even on the taller cover.
+    page.protocol(
+        "Emulation.setTouchEmulationEnabled",
+        json!({"enabled":true,"maxTouchPoints":1}),
+    );
+    for (width, height) in [(594, 368), (382, 580), (385, 571)] {
+        page.protocol(
+            "Emulation.setDeviceMetricsOverride",
+            json!({"width": width, "height": height, "deviceScaleFactor":1, "mobile":false}),
+        );
+        page.wait(
+            "compact view",
+            "document.querySelector('#app.fold-head .phone-viewleaf .fx-select') !== null",
+        );
+        click(
+            &page,
+            "select files",
+            "document.querySelector('.fx-select')",
+        );
+        page.wait("the tree and the file actions are both in reach", r#"(() => {
+          const tree = document.querySelector('.fx-tree').getBoundingClientRect();
+          const buttons = [...document.querySelectorAll('.fx-actbar button')];
+          return tree.height >= 60 && buttons.length >= 6 && buttons.every(b => {
+            const r = b.getBoundingClientRect();
+            return r.left >= 0 && r.right <= innerWidth && r.top >= tree.bottom - 1 && r.bottom <= innerHeight && r.height >= 44;
+          });
+        })()"#);
+        click(
+            &page,
+            "finish selecting",
+            "document.querySelector('.fx-select')",
+        );
+    }
+    page.phone_screen();
     // A tap opens, as in the panel on a phone.
     click(&page, "out", &row("out"));
     at(&page, &dir.join("out"));

@@ -64,6 +64,22 @@ const fileKind = (name) => { const m = /\.([a-z0-9]{1,5})$/i.exec(name || ''); r
 const pictures = new Map();
 // How many message boxes hold something not sent, off the page (failover.js
 // says "Your draft is kept" when the page moves to another station).
+function draftFor(key) {
+  if (!drafts.has(key)) {
+    try {
+      const saved = sessionStorage.getItem('spandeck.draft.' + key);
+      if (saved) drafts.set(key, saved);
+    } catch { /* storage unavailable */ }
+  }
+  return drafts.get(key) || '';
+}
+function saveDraft(key, value) {
+  if (value) drafts.set(key, value); else drafts.delete(key);
+  try {
+    if (value) sessionStorage.setItem('spandeck.draft.' + key, value);
+    else sessionStorage.removeItem('spandeck.draft.' + key);
+  } catch { /* keep the in-memory draft */ }
+}
 export const draftCount = () => drafts.size;
 const termBoxes = new Map(); // the terminal face's message box on a phone, per pane
 const titles = new Map();  // "station/pane id" -> the session's title, for the list
@@ -168,7 +184,8 @@ export function setFace(st, p, face) {
   const key = keyOf(st, p), c = convs.get(key), tb = termBoxes.get(key);
   // What was being written goes with you from one face to the other.
   if (c && face === 'terminal' && c.box.isConnected) {
-    c.box.value ? drafts.set(key, c.box.value) : drafts.delete(key);
+    c.stopTalking();
+    saveDraft(key, c.box.value);
     if (tb) tb.value = c.box.value;
   }
   if (c && tb && face === 'chat' && tb.isConnected) { c.box.value = tb.value; c.typed(); }
@@ -179,7 +196,12 @@ export function setFace(st, p, face) {
 }
 
 // The terminal face's message box on a phone, so a draft can follow the owner.
-export function termBox(st, p, box) { termBoxes.set(keyOf(st, p), box); box.value = drafts.get(keyOf(st, p)) || ''; }
+export function termBox(st, p, box) {
+  const key = keyOf(st, p);
+  termBoxes.set(key, box);
+  box.value = draftFor(key);
+  box.addEventListener('input', () => saveDraft(key, box.value));
+}
 
 // "Chat" on a terminal's title bar, on a computer.
 export function chatToggle(st, p) {
@@ -449,7 +471,7 @@ class Conv {
   // appeared, the keys were asked for): what was last in sight above the
   // message box still is. At the end, it stays at the end; further up, the
   // line at the bottom edge stays at the bottom edge.
-  resized() {
+  resized(measured = false) {
     if (!this.log.isConnected) return;
     // (The box first: how tall it may be follows the room, and the log's
     // height follows the box.)
@@ -461,7 +483,7 @@ class Conv {
     // A log that only grew taller near its end was moved by the browser,
     // which keeps it within its end, and not by the owner.)
     const end = this.log.scrollHeight - tall, held = this.top > end && Math.abs(this.log.scrollTop - end) <= 1;
-    if (this.log.scrollTop !== this.top && !held) {
+    if (!measured && this.log.scrollTop !== this.top && !held) {
       this.stuck = this.log.scrollHeight - this.log.scrollTop - was < 48;
       this.top = this.log.scrollTop;
     }
@@ -507,13 +529,15 @@ class Conv {
     const state = stateOf(p);
     const pct = [p.usage ? 1 : 0, p.usage?.context_pct ?? null, p.usage?.context_tokens ?? null];
     const files = env.files ? env.files(this.st, p) : null;
-    const sig = JSON.stringify([phone, tint, !!files, title, sub, p.cwd || '', state, p.needs_reason, face, this.available, this.available === false ? this.reason : '', next.length, next[0] && keyOf(next[0].st, next[0].p), this.where, p.name, pct, p.rapid?.says, chipsSig(this.st, p), this.subsSig(), p.role || '', !!(env.role && env.role(this.st, p, null))]);
+    const compact = env.compactPane() && this.where !== 'leaf';
+    const sig = JSON.stringify([compact, this.readOnlyView, phone, tint, !!files, title, sub, p.cwd || '', state, p.needs_reason, face, this.available, this.available === false ? this.reason : '', next.length, next[0] && keyOf(next[0].st, next[0].p), this.where, p.name, pct, p.rapid?.says, chipsSig(this.st, p), this.subsSig(), p.role || '', !!(env.role && env.role(this.st, p, null))]);
     if (sig === this.barSig) return;
     this.barSig = sig;
     const pick = (to) => h('button', { type: 'button', class: face === to ? 'on' : '', 'aria-pressed': String(face === to), onclick: (e) => { e.currentTarget.blur(); if (face !== to) setFace(this.st, p, to); } }, to === 'chat' ? 'Chat' : 'Terminal');
     const menu = (e) => {
       const b = e.currentTarget.getBoundingClientRect();
-      env.paneMenu({ clientX: e.clientX || b.left, clientY: e.clientY || b.bottom + 2, preventDefault() {}, stopPropagation() {} }, this.st, this.p, this.where === 'phone' ? 'zoom' : this.where);
+      env.paneMenu({ clientX: e.clientX || b.left, clientY: e.clientY || b.bottom + 2, preventDefault() {}, stopPropagation() {} }, this.st, this.p, this.where === 'phone' ? 'zoom' : this.where,
+        face === 'terminal' ? this.bar.closest('.phone-pane, .phone-layout')?.querySelector('.pane')?.paneTerm : null);
     };
     this.bar.classList.toggle('has-next', next.length > 0);
     this.bar.classList.toggle('st-bar', !!tint);
@@ -521,7 +545,10 @@ class Conv {
     sync(this.bar, [
       phone ? h('a', { class: 'btn chat-back', href: '#/fleet', 'aria-label': 'Back to the list' }, '‹') : null,
       h('span', { class: 'dot ' + state, title: p.needs_reason || STATE_LABEL[state] || state }),
-      h('div', { class: 'chat-title', title: `${p.name} · ${p.address}` }, h('b', {}, title),
+      h('div', { class: 'chat-title', title: `${p.name} · ${p.address}` }, h('b', compact ? {
+        role: 'button', tabIndex: 0, 'aria-haspopup': 'dialog', onclick: env.paneDetails,
+        onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); env.paneDetails(); } },
+      } : {}, title),
         // Its role, where the owner can give it another (app.js, roleMenu).
         env.role && env.role(this.st, p, null)
           ? h('button', { type: 'button', class: 'chip role-chip' + (p.role ? '' : ' none'), 'aria-haspopup': 'menu', 'aria-label': p.role ? `Role of ${p.name}: ${p.role}. Change it` : `${p.name} has no role. Give it one`, title: p.role ? 'Its role in the project. Press to give it another.' : 'It has no role. Press to give it one.', onclick: (e) => { e.stopPropagation(); env.role(this.st, this.p, e); } }, (p.role || 'role') + ' ▾')
@@ -540,7 +567,14 @@ class Conv {
         : h('div', { class: 'chat-switch', role: 'group', 'aria-label': 'Show this pane as' }, pick('chat'), pick('terminal')),
       next.length ? h('button', { type: 'button', class: 'chat-next', title: `Next: ${next[0].p.name} on ${next[0].st} (${next[0].why})`, 'aria-label': `Next of ${plural(next.length, 'pane')} that need you: ${next[0].p.name}, ${next[0].why}`,
         onclick: () => env.go(env.paneUrl(next[0].st, next[0].p.id)) }, 'Next ›', h('span', { class: 'count' }, next.length)) : null,
+      compact && phone && face === 'terminal' && p.agent !== 'shell' && !p.exited && ['working', 'needs_you'].includes(state)
+        ? h('button', { type: 'button', class: 'mini danger pane-stop', onclick: () => this.stopTurn() }, 'Stop') : null,
+      this.readOnlyView && face === 'chat' ? h('button', { type: 'button', class: 'write-again', onclick: () => {
+        this.readOnlyView = false; this.draw(); this.resized(); this.box.focus();
+      } }, 'Write') : null,
       this.subsChip(),
+      !phone && this.where !== 'leaf' ? env.foldButton('side', 'sidebar') : null,
+      this.where !== 'leaf' ? env.foldButton('head', 'header details') : null,
       this.ringEl(),
       h('button', { type: 'button', class: 'icon-btn chat-more', 'aria-label': 'Pane menu', title: 'Pane menu', 'aria-haspopup': 'menu', onclick: menu }, '⋯'),
       rapidLine(p),
@@ -633,8 +667,8 @@ class Conv {
         one('i:' + it.id, `${it._v}.${this.rev(it.id)}.${done}.${heldId}`, () => this.itemEl(it, done));
         i += 1;
       }
-      if (this.notUnderstood > 0) one('lost', this.notUnderstood, () => h('div', { class: 'chat-quiet warn' },
-        `${plural(this.notUnderstood, 'record')} not shown: open the terminal to see everything. `,
+      if (this.notUnderstood > 0) one('lost', this.notUnderstood, () => h('div', { class: 'chat-quiet warn omitted' },
+        h('span', {}, `${plural(this.notUnderstood, 'record')} not shown`, h('span', { class: 'omitted-help' }, ': open the terminal to see everything.')), ' ',
         h('button', { type: 'button', class: 'mini', onclick: () => setFace(this.st, this.p, 'terminal') }, 'Open terminal')));
       // Said once, when it arrives; not for what was already there.
       if (lastDone && lastDone.id !== this.spoken) {
@@ -1144,7 +1178,7 @@ class Conv {
     if (exited) cards.push(this.node(cache, used, 'ended', '', () => quiet('This pane has ended. Its conversation is still here to read.')));
     sync(this.cards, cards);
     for (const key of [...cache.keys()]) if (!used.has(key)) cache.delete(key);
-    this.composer.hidden = !!exited || this.available !== true;
+    this.composer.hidden = !!this.readOnlyView || !!exited || this.available !== true;
     // The keys are shown when the owner asks for them. (A pane that waits
     // in its terminal has a card with keys of its own.)
     this.keysEl.hidden = !this.keysOpen;
@@ -1812,7 +1846,9 @@ class Conv {
     const answer = (allow) => env.rpc(this.st, 'approval.answer', { id: a.approval, allow, reason: reason.value || undefined }).then(() => toast(allow ? 'Allowed' : 'Denied'));
     const what = a.what === 'route' ? 'It asks to reach another station' : 'It asks before it runs this';
     return h('div', { class: 'approval chat-card' },
-      h('div', { class: 'approval-what' }, h('b', {}, what), h('div', { class: 'mono' }, String(a.summary || ''))),
+      h('div', { class: 'approval-what' }, h('b', {}, what),
+        h('button', { type: 'button', class: 'mini approval-diff', title: 'Show changes in ' + this.p.name, onclick: () => env.diffPanel(this.st, this.p) }, 'Diff'),
+        h('div', { class: 'mono' }, String(a.summary || ''))),
       h('div', { class: 'row approval-answer' }, reason,
         h('button', { type: 'button', class: 'primary', onclick: () => answer(true) }, 'Allow'),
         h('button', { type: 'button', class: 'danger', onclick: () => answer(false) }, 'Deny')));
@@ -2292,7 +2328,7 @@ class Conv {
     this.keysEl = h('div', { class: 'wait-keys chat-keys', role: 'group', 'aria-label': 'Keys for the terminal', hidden: true },
       SCREEN_KEYS.map(([label, bytes]) => h('button', { type: 'button', class: 'key', 'aria-label': SCREEN_KEY_SAYS[label] || label, onclick: () => this.key1(bytes) }, label)));
     this.box = h('textarea', { class: 'chat-box', rows: 1, placeholder: 'Message', 'aria-label': 'Message', enterkeyhint: 'send', dataset: { keep: 'chat:' + this.key } });
-    this.box.value = drafts.get(this.key) || '';
+    this.box.value = draftFor(this.key);
     this.box.addEventListener('input', () => this.typed());
     // On a computer Enter sends and Shift+Enter starts a line. On a screen
     // used with a finger Return starts a line, at every width, and Send is
@@ -2352,6 +2388,11 @@ class Conv {
       showMenu(b.left, b.top - 120, [{ title: `Send to ${p.name}` },
         { label: 'A photo or a file…', action: () => pick(false) },
         { label: 'Take a photo', action: () => pick(true) },
+        env.compactPane() && this.where !== 'leaf' ? { label: 'Hide message box to read', action: () => {
+          this.stopTalking(); this.box.blur(); this.readOnlyView = true; this.draw(); this.resized();
+        } } : null,
+        !this.modelBtn.hidden && !this.modelBtn.offsetWidth ? { label: 'Model…', action: () => this.modelSheet() } : null,
+        !this.keysBtn.offsetWidth ? { label: this.keysOpen ? 'Hide terminal keys' : 'Show terminal keys', action: () => this.keysBtn.click() } : null,
         { note: `It waits with your message and goes when you send it. Up to ${FILES_MAX} files, 64 MB each, kept on ${this.st}.` }]);
     };
     // One card: what is written above, and under it what can be added on
@@ -2368,14 +2409,18 @@ class Conv {
   // it (four lines put Send under the keyboard of a folding phone's outer
   // screen, and eight the box itself: a review of 0.4.39, 17 Dec 2026).
   fitBox() {
-    const room = window.visualViewport?.height || innerHeight, most = Math.max(44, Math.min(240, Math.round(room * 0.3)));
+    const room = window.visualViewport?.height || innerHeight;
+    // Account for the header, keys and attachments, even in a split pane.
+    const height = Math.min(room, this.body?.clientHeight || room);
+    const fixed = Math.max(0, this.composer.offsetHeight - this.box.offsetHeight) + 10;
+    const most = Math.max(40, Math.min(240, Math.round(room * 0.3), height - fixed - Math.max(90, Math.floor(height * 0.55))));
     this.box.style.height = 'auto';
     this.box.style.height = Math.min(this.box.scrollHeight + 2, most) + 'px';
   }
 
   typed() {
     const v = this.box.value;
-    v ? drafts.set(this.key, v) : drafts.delete(this.key);
+    saveDraft(this.key, v);
     if (!this.sending) this.sendSaid.hidden = true;
     this.fitBox();
     const cmds = SLASH[this.p.agent] || [];
@@ -2407,7 +2452,7 @@ class Conv {
   // the station when it arrives more than ten seconds late. Not sent, or
   // not known to be: what was written stays in the box, which says why.
   async send() {
-    const text = this.box.value.trim();
+    const draft = this.box.value, text = draft.trim();
     // What goes with it: the files that arrived. One that failed is said,
     // and never leaves anything of itself in the message.
     if (this.files.some(a => a.state === 'up')) return;
@@ -2419,6 +2464,7 @@ class Conv {
     // the same and says what each way changes: it is offered in its
     // place (the program's list, when it is up, is still its card).
     if (text === '/model' && this.live?.model && !this.modelBtn.hidden && !(this.live.prompt)) { this.box.value = ''; this.typed(); return this.modelSheet(); }
+    this.stopTalking();
     this.sending = true;
     this.sendSaid.hidden = true;
     this.sendBtn.disabled = true;
@@ -2428,12 +2474,15 @@ class Conv {
     try {
       await sendAct(env.api, this.st, 'pane.paste', { pane: this.p.id, text, enter: true, ...(files.length ? { files: files.map(a => a.id) } : {}) });
       for (const a of files) if (a.url && !a.keepUrl) URL.revokeObjectURL(a.url);
-      this.files.length = 0;
+      for (const file of files) {
+        const i = this.files.indexOf(file);
+        if (i !== -1) this.files.splice(i, 1);
+      }
       this.drawFiles();
       // A command of the program's own: what it draws for it is in no
       // conversation, so the terminal's last rows are shown for a while.
       if (/^\/[a-z-]+/i.test(text) && this.p.agent !== 'shell') this.sentSlash = { text: text.split(/\s/)[0], n: this.items.length, until: performance.now() + 20000 };
-      this.box.value = '';
+      if (this.box.value === draft) this.box.value = '';
       this.stuck = true;
       this.placed();
     } catch (e) { failed = e; } finally {
@@ -2492,7 +2541,7 @@ class Conv {
     clearTimeout(this.retry);
     this.unwatch();
     this.stopTalking();
-    if (this.box.value) drafts.set(this.key, this.box.value); else drafts.delete(this.key);
+    // The input handler already saved the draft, including any later terminal edits.
     convs.delete(this.key);
   }
 }
@@ -2647,8 +2696,13 @@ export function chatLooks(lookOf) {
 // What is in sight changed its size (a phone's keyboard): every log on the
 // page keeps its place. Called by the page as soon as it knows, since a
 // browser tells a log of its new size only with its next frame.
-export function chatResized() {
-  for (const c of convs.values()) c.resized();
+export function chatWillResize() {
+  // Capture a user scroll before intermediate toolbar/height changes can
+  // clamp scrollTop. Those browser adjustments must not become user input.
+  for (const c of convs.values()) if (c.log.isConnected && c.log.scrollTop !== c.top) c.note();
+}
+export function chatResized(measured = false) {
+  for (const c of convs.values()) c.resized(measured);
 }
 
 // (Only a log that moved since it was last told of: one that grew under an

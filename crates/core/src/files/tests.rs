@@ -857,3 +857,61 @@ fn a_previews_ticket_is_kept_good_by_use_and_a_downloads_is_not() {
     assert_eq!(last, made + 4 * 60 * min);
     assert_eq!(ticket_until(last, made, last - 1, true), last);
 }
+
+#[test]
+fn changed_and_new_entries_survive_move_cleanup() {
+    let t = tmp();
+    let (from, to, reg) = (t.path().join("from"), t.path().join("to"), parts(t.path()));
+    std::fs::create_dir_all(&from).unwrap();
+    let job = Job::new(Op::Move, None, &s(&to), Conflict::Replace);
+    std::fs::write(from.join("one"), "old").unwrap();
+    let copied = copy_tree(&job, &reg, &from, &to);
+    std::fs::write(from.join("one"), "new").unwrap();
+    assert!(remove_copied(&job, &from, &to, &copied).is_err());
+    assert_eq!(std::fs::read_to_string(from.join("one")).unwrap(), "new");
+    let copied = copy_tree(&job, &reg, &from, &to);
+    std::fs::write(from.join(".spandeck-part.pending"), "partial").unwrap();
+    assert!(remove_copied(&job, &from, &to, &copied).is_err());
+    assert!(from.join("one").exists() && from.join(".spandeck-part.pending").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn local_merge_keeps_links_and_can_skip_existing_files() {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+    let t = tmp();
+    let (from, to, reg) = (t.path().join("from"), t.path().join("to"), parts(t.path()));
+    fs::create_dir_all(from.join("nested")).unwrap();
+    fs::create_dir_all(to.join("nested")).unwrap();
+    fs::write(from.join("nested/file"), "incoming").unwrap();
+    fs::write(to.join("nested/file"), "original").unwrap();
+    for (name, target) in [
+        ("file-link", "nested/file"),
+        ("directory", "nested"),
+        ("broken", "missing"),
+    ] {
+        symlink(target, from.join(name)).unwrap();
+    }
+    let mut job = Job::new(Op::Move, None, &s(&to), Conflict::MergeSkip);
+    job.preserve_links = true;
+    copy_tree(&job, &reg, &from, &to);
+    assert_eq!(job.left_out(), 1);
+    assert_eq!(
+        fs::read_to_string(to.join("nested/file")).unwrap(),
+        "original"
+    );
+    let mut job = Job::new(Op::Move, None, &s(&to), Conflict::Replace);
+    job.preserve_links = true;
+    let copied = copy_tree(&job, &reg, &from, &to);
+    assert_eq!(job.left_out(), 0);
+    remove_copied(&job, &from, &to, &copied).unwrap();
+    assert!(!from.exists());
+    for name in ["file-link", "directory", "broken"] {
+        assert!(to.join(name).is_symlink());
+    }
+    assert_eq!(
+        fs::read_to_string(to.join("file-link")).unwrap(),
+        "incoming"
+    );
+}

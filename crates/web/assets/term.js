@@ -114,6 +114,11 @@ export class PaneTerm {
     }, this.strip, h('div', { class: 'pane-main' }, this.body, this.drawer), this.note, h('div', { class: 'term-notes' }, this.linkNote, this.typeNote));
     // The element leads back to its terminal (the pane menu and tests use it).
     this.el.paneTerm = this;
+    // A press on the strip must not clear a native touch selection
+    // before the menu can read it.
+    this.strip.addEventListener('mousedown', e => {
+      if (e.target.closest('[title="Pane menu"]') && this.hasSelection()) e.preventDefault();
+    });
     // The row of keys, where a finger is all there is and this is not a
     // phone's view (which has the row above its message box). A key is sent
     // as if typed, and the terminal keeps the keyboard.
@@ -956,7 +961,10 @@ export class PaneTerm {
   // page may not have them all, the top of the history offers the rest.
   _offerEarlier() {
     const top = this.hist.top;
-    top.hidden = this.term.buffer.normal.baseY < 1990;
+    // A taller terminal can pull rows of the snapshot out of scrollback
+    // into the live screen during fit. Counting only scrollback hid the
+    // offer at 1,980 rows on a phone with 52 live rows.
+    top.hidden = this.term.buffer.normal.baseY + this.term.rows < 2000;
     this._fetched = false;
     if (!top.hidden) top.replaceChildren(h('button', { class: 'mini', type: 'button', onclick: () => this._earlier() }, 'Earlier output'));
     this._syncSoon();
@@ -1112,11 +1120,18 @@ export class PaneTerm {
   focus() { if (this.control) this.term.focus(); }
 
   // ---- copy and paste ----
-  hasSelection() { return this.term.hasSelection(); }
+  selectedText() {
+    const sel = getSelection();
+    if (sel && !sel.isCollapsed && this.body.contains(sel.anchorNode) && this.body.contains(sel.focusNode)) {
+      return String(sel);
+    }
+    return this.term.getSelection();
+  }
+  hasSelection() { return !!this.selectedText(); }
   // True while the program in the pane takes the mouse for itself.
   tracksMouse() { const m = this.term.modes?.mouseTrackingMode; return !!m && m !== 'none'; }
   copySelection() {
-    const text = this.term.getSelection();
+    const text = this.selectedText();
     if (!text) { toast('Nothing is selected in this pane', 'error'); return Promise.resolve(false); }
     return copyText(text);
   }
@@ -1134,7 +1149,7 @@ export class PaneTerm {
   update(pane) { this.pane = pane; this.renderStrip(); }
 
   // Shown in a layout that is not its own project's, or not on its station:
-  // the strip says where the pane is from ("from web", "from web on spark2").
+  // the strip says where the pane is from ("from web", "from web on studio").
   setGuest(from) {
     if ((this.guest || null) === (from || null)) return;
     this.guest = from || null;
@@ -1170,6 +1185,8 @@ export class PaneTerm {
     const glance = stripChips(this.station, p, this.opts.onUsage ? () => this.opts.onUsage(this) : null);
     // replaceChildren would print a missing piece as the word "null".
     const kids = [
+      this.opts.foldButton?.('side', 'sidebar'),
+      this.opts.foldButton?.('head', 'header details'),
       dot(p),
       h('span', { class: 'ico-wrap', title: iconName(p.icon) }, paneIcon(p.icon)),
       h('span', { class: 'strip-name', title: p.address }, p.name),

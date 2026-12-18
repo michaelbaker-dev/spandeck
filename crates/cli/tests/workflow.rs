@@ -1989,3 +1989,32 @@ fn the_workflow_is_shown_as_it_is_used() {
     );
     shot("wf-live-short.png");
 }
+
+#[test]
+fn stale_edits_and_ambiguous_reviews_do_not_replace_the_saved_workflow() {
+    let s = Station::start("alpha");
+    let path = project(&s);
+    s.call(
+        "workflow.set",
+        json!({"project":"demo","expected":null,"workflow":pair()}),
+    );
+    let saved = std::fs::read(&path).unwrap();
+    for change in [
+        json!({"project":"demo","expected":null,"workflow":null}),
+        json!({"project":"demo","workflow":{"shape":"pair","minutes":0}}),
+        json!({"project":"demo","workflow":{"shape":"pair","line":[{"from":"a","to":"b","kind":"review"},{"from":"b","to":"a","kind":"review"}]}}),
+    ] {
+        assert!(s.try_call("workflow.set", change).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+    }
+    for bad in ["name = ", "name = \"demo\"\n[workflow]\nline = \"invalid\""] {
+        std::fs::write(&path, bad).unwrap();
+        assert!(s
+            .try_call(
+                "project.new",
+                json!({"path":path.parent().unwrap().parent().unwrap()})
+            )
+            .is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), bad);
+    }
+}

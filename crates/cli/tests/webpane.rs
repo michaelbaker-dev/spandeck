@@ -339,6 +339,19 @@ fn a_browser_pane_shows_a_page_of_its_station_and_is_used_as_a_browser() {
     wait_for("the box's text to be selected", 10, || {
         (w.act("copy", json!({}))["text"] == "cutme").then_some(())
     });
+    // A delayed clipboard response must never delete another selection.
+    let prepared = w.act("prepare_cut", json!({}));
+    assert_eq!(prepared["text"], "cutme");
+    w.click(100, 35, 1);
+    let done = s.call(
+        "browser.do",
+        json!({"pane":w.pane,"do":"finish_cut","ticket":prepared["ticket"],"copied":true}),
+    );
+    assert_ne!(done["ok"], true);
+    w.click(100, 35, 3);
+    wait_for("the remote selection to return after the click", 10, || {
+        (w.act("copy", json!({}))["text"] == "cutme").then_some(())
+    });
     const CUT: &str = "document.querySelector('.web-keys').dispatchEvent(new KeyboardEvent('keydown', { key: 'x', code: 'KeyX', keyCode: 88, ctrlKey: true, bubbles: true, cancelable: true }))";
     page.js("(() => { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: () => Promise.reject(new Error('refused')) } }); document.execCommand = () => false; })()");
     page.js(CUT);

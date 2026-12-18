@@ -1004,6 +1004,8 @@ fn start_chrome(
 /// One pane's page.
 #[derive(Default)]
 struct Tab {
+    // One pending selection per tab. Chrome keeps the actual DOM references.
+    cut: Option<(String, String)>,
     target: String,
     session: String,
     main_frame: String,
@@ -2061,6 +2063,63 @@ impl Service {
                         let _ = cdp.call(s, "Page.handleJavaScriptDialog", how).await;
                         self.with(pane, |t| t.dialog = None);
                     }
+                    "prepare_cut" => {
+                        if let Some((_, old)) = self.with(pane, |t| t.cut.take()).flatten() {
+                            cdp.send(s, "Runtime.releaseObject", json!({"objectId":old}));
+                        }
+                        let selected = cdp
+                            .call(s, "Runtime.evaluate", json!({"expression":CUT_SELECTION}))
+                            .await
+                            .ok();
+                        let Some(id) = selected
+                            .as_ref()
+                            .and_then(|v| v["result"]["objectId"].as_str())
+                        else {
+                            return json!({"ok":false,"error":"Select editable text before cutting."});
+                        };
+                        let value=cdp.call(s,"Runtime.callFunctionOn",json!({"objectId":id,"functionDeclaration":"function(){return this.text}","returnByValue":true})).await.ok();
+                        let Some(text) = value
+                            .as_ref()
+                            .and_then(|v| v["result"]["value"].as_str())
+                            .filter(|s| !s.is_empty() && s.chars().count() <= 1 << 20)
+                        else {
+                            cdp.send(s, "Runtime.releaseObject", json!({"objectId":id}));
+                            return json!({"ok":false,"error":"Cannot cut this selection. Try a smaller selection."});
+                        };
+                        let ticket = crate::paths::new_id("cut");
+                        let old = self
+                            .with(pane, |t| t.cut.replace((ticket.clone(), id.into())))
+                            .flatten();
+                        if let Some((_, old)) = old {
+                            cdp.send(s, "Runtime.releaseObject", json!({"objectId":old}));
+                        }
+                        return json!({"ok":true,"text":text,"ticket":ticket});
+                    }
+                    "finish_cut" => {
+                        let id = self
+                            .with(pane, |t| {
+                                if t.cut
+                                    .as_ref()
+                                    .is_some_and(|(ticket, _)| req["ticket"] == *ticket)
+                                {
+                                    t.cut.take()
+                                } else {
+                                    None
+                                }
+                            })
+                            .flatten();
+                        let Some((_, id)) = id else {
+                            return json!({"ok":false});
+                        };
+                        let removed = if req["copied"] == true {
+                            cdp.call(s,"Runtime.callFunctionOn",json!({"objectId":id,"functionDeclaration":"function(){return this.remove()}","returnByValue":true,"userGesture":true})).await.is_ok_and(|v| v["result"]["value"]==true)
+                        } else {
+                            false
+                        };
+                        cdp.send(s, "Runtime.releaseObject", json!({"objectId":id}));
+                        self.look(pane, false);
+                        return json!({"ok":removed});
+                    }
                     "copy" => {
                         let got = cdp
                             .call(
@@ -2149,6 +2208,27 @@ impl Service {
 
 /// What is selected in the page, as text: in a box being typed in, or on
 /// the page. Only when the owner asks to copy.
+// Compare and delete in one turn of the page. Neither the text nor the
+// selection is interpolated into JavaScript or copied back from the client.
+const CUT_SELECTION: &str = r#"(() => {
+  const a = document.activeElement;
+  if (!a || a.disabled || a.readOnly) return null;
+  if (/^(INPUT|TEXTAREA)$/.test(a.tagName)) {
+    const start = a.selectionStart, end = a.selectionEnd, value = a.value;
+    if (!(end > start)) return null;
+    return {text:value.slice(start,end), remove:()=>document.activeElement===a &&
+      !a.readOnly && !a.disabled && a.value===value && a.selectionStart===start &&
+      a.selectionEnd===end && document.execCommand('delete')};
+  }
+  const s = getSelection();
+  if (!a.isContentEditable || !s.rangeCount || s.isCollapsed) return null;
+  const {anchorNode,focusNode,anchorOffset,focusOffset} = s, text = String(s);
+  if (!a.contains(anchorNode) || !a.contains(focusNode)) return null;
+  return {text, remove:()=>document.activeElement===a && a.isContentEditable &&
+    s.anchorNode===anchorNode && s.focusNode===focusNode && s.anchorOffset===anchorOffset &&
+    s.focusOffset===focusOffset && String(s)===text && document.execCommand('delete')};
+})()"#;
+
 const SELECTED: &str = "(() => { const a = document.activeElement; if (a && (a.tagName === 'TEXTAREA' || a.tagName === 'INPUT') && typeof a.selectionStart === 'number' && a.selectionEnd > a.selectionStart) return String(a.value).slice(a.selectionStart, a.selectionEnd); return String(window.getSelection() || ''); })()";
 
 fn mouse(e: &Value) -> Value {

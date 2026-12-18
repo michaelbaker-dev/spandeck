@@ -20,6 +20,11 @@ const SCREENS: &[(&str, u32, u32, u32, bool)] = &[
     ("folding phone, outer, on its side", 594, 368, 175, true),
     ("folding phone, open, upright", 780, 867, 430, true),
     ("folding phone, open, on its side", 1000, 585, 302, true),
+    ("Duo portrait with status bar", 669, 951, 517, true),
+    ("Duo open landscape", 951, 669, 323, true),
+    ("Duo cover with side inset", 466, 678, 306, true),
+    ("Duo split view", 385, 571, 273, true),
+    ("Duo portrait at the old breakpoint", 669, 951, 440, true),
     ("phone, upright", 402, 874, 430, true),
     ("phone, on its side", 874, 402, 186, true),
     ("a small computer window", 800, 600, 0, false),
@@ -114,6 +119,7 @@ fn shot(page: &Page, name: &str) {
     let png = base64::engine::general_purpose::STANDARD
         .decode(v["data"].as_str().unwrap())
         .unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(std::path::Path::new(&dir).join(name), png).unwrap();
 }
 
@@ -167,6 +173,9 @@ fn what_is_needed_stays_in_sight_at_every_size() {
     let page = Page::open(&s, 1280, 900);
     for (n, (name, w, h, kb, touch)) in SCREENS.iter().enumerate() {
         size(&page, *w, *h, *touch);
+        page.protocol("Emulation.setSafeAreaInsetsOverride", json!({"insets":{
+            "top": if *w==669 {82} else {0}, "right":if matches!(*w,951 | 466) {84} else {0}, "left":0, "bottom":if matches!(*w,951 | 466 | 669) {34} else {0}
+        }}));
         page.goto("#/fleet");
         page.wait(
             "the fleet",
@@ -192,6 +201,16 @@ fn what_is_needed_stays_in_sight_at_every_size() {
             rest["log"].as_u64().unwrap() >= 200,
             "{name}, at rest: {rest}"
         );
+        let duo = matches!(*w, 466 | 951 | 669);
+        if duo {
+            let usable = *h - 34 - if *w == 669 { 82 } else { 0 };
+            assert!(
+                rest["bar"].as_u64().unwrap() <= 52
+                    && rest["log"].as_u64().unwrap() * 4 >= u64::from(usable) * 3,
+                "{name} at rest {rest}"
+            );
+            shot(&page, &format!("duo-{w}-rest.png"));
+        }
         if *kb > 0 {
             page.js("[...document.querySelectorAll('.chat-box')].find(e => e.getBoundingClientRect().height > 0).focus()");
             keyboard(&page, *kb);
@@ -214,9 +233,24 @@ fn what_is_needed_stays_in_sight_at_every_size() {
                         && v["boxTall"].as_u64().unwrap() * 10 <= *kb as u64 * 3 + 20,
                     "{name}, a keyboard up and {lines} lines written: {v}"
                 );
+                if duo && lines == 1 {
+                    let usable = *kb - if *w == 669 { 82 } else { 0 };
+                    println!("{name} with keyboard {v}");
+                    assert!(log * 100 >= u64::from(usable) * 65, "{name} typing {v}");
+                    shot(&page, &format!("duo-{w}-writing.png"));
+                }
                 if lines == 4 {
                     shot(&page, &format!("sight-{n}-typing.png"));
                 }
+            }
+            // The keys and an eight-line draft used to push the whole
+            // Send target under the keyboard on the 385px split screen.
+            if matches!(*w, 385 | 669 | 951 | 594 | 382) {
+                page.js("document.querySelector('.chat-keys-btn').click()");
+                draft(&page, 8);
+                let v = page.js(CHAT);
+                assert_eq!(v["send"], true, "{name}, with extra keys: {v}");
+                page.js("document.querySelector('.chat-keys-btn').click()");
             }
             draft(&page, 0);
             page.js("document.activeElement.blur()");
@@ -225,6 +259,39 @@ fn what_is_needed_stays_in_sight_at_every_size() {
                 "the keyboard to be down",
                 "!document.getElementById('app').classList.contains('kbd')",
             );
+        }
+        // A refresh during selection must not leave the old clipboard
+        // contents in place when the owner presses Copy.
+        if *w == 951 {
+            page.js("(() => { const el=document.querySelector('.chat-log p'); const range=document.createRange(); range.selectNodeContents(el); getSelection().removeAllRanges(); getSelection().addRange(range); window.__selected=String(getSelection()); window.__drawn=document.querySelector('#app').dataset.draws; return true; })()");
+            page.wait(
+                "a refresh after selecting reply text",
+                "window.__drawn !== document.querySelector('#app').dataset.draws",
+            );
+            assert_eq!(
+                page.js("!!window.__selected && String(getSelection()) === window.__selected"),
+                true
+            );
+            page.js("getSelection().removeAllRanges()");
+            // A drawer and details overlay must leave the conversation in place.
+            draft(&page, 1);
+            page.js("window.__width = document.querySelector('.chat-log').offsetWidth");
+            assert_eq!(page.js("document.querySelector('.sidebar').offsetWidth"), 0);
+            page.js("document.querySelector('.chat-bar .fold-toggle-side').click()");
+            page.wait("drawer above the pane", "document.querySelector('.sidebar').offsetWidth > 0 && document.querySelector('.chat-log').offsetWidth === window.__width");
+            page.js("document.querySelector('.side-pref .fold-toggle-side').click()");
+            page.wait(
+                "drawer closed",
+                "document.querySelector('.sidebar').offsetWidth === 0",
+            );
+            page.js("document.querySelector('.chat-bar .fold-toggle-head').click()");
+            page.wait("details over the pane", "!!document.querySelector('.pane-details') && document.querySelector('.topbar').offsetHeight === 0");
+            page.js("document.querySelector('.dialog-head button').click()");
+            page.wait(
+                "draft after the round trip",
+                "document.querySelector('.chat-box').value === 'a line of a draft'",
+            );
+            draft(&page, 0);
         }
         // The pane's menu.
         page.js("[...document.querySelectorAll('.chat-more')].find(e => e.getBoundingClientRect().height > 0).click()");
@@ -248,6 +315,47 @@ fn what_is_needed_stays_in_sight_at_every_size() {
         }
         page.press_key("Escape");
         page.wait("the menu to close", "!document.querySelector('.menu')");
+        if duo {
+            draft(&page, 1);
+            page.js("document.querySelector('.chat-plus').click()");
+            page.wait("hide input", "(b => !!b && (b.click(),true))([...document.querySelectorAll('.menu-item')].find(b=>b.textContent.includes('Hide message box')))");
+            page.wait("read without losing the draft", "document.querySelector('.write-again')?.offsetWidth && !document.querySelector('.chat-box').offsetWidth");
+            page.js("document.querySelector('.write-again').click()");
+            page.wait("write again", "document.querySelector('.chat-box').value === 'a line of a draft' && document.querySelector('.chat-box').offsetWidth");
+            draft(&page, 0);
+            page.js("document.querySelector('.chat-switch button:not(.on)').click()");
+            page.wait("the terminal", "document.querySelector('.pane')?.paneTerm?.term?.rows && document.querySelector('.composer-box')?.offsetHeight");
+            for height in [0, *kb] {
+                if height > 0 {
+                    page.js("document.querySelector('.composer-box').focus()");
+                    keyboard(&page, height);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                let term = page.js("(() => { const q=s=>document.querySelector(s), r=s=>q(s).getBoundingClientRect(); return {height:r('.term-body').height,rows:q('.pane').paneTerm.term.rows,send:r('.composer-row button[type=submit]').bottom,keys:r('.more-keys').width} })()");
+                let usable =
+                    if height == 0 { *h - 34 } else { height } - if *w == 669 { 82 } else { 0 };
+                println!("{name} terminal {height} {term}");
+                shot(&page, &format!("duo-{w}-terminal-{height}.png"));
+                assert!(
+                    term["height"].as_f64().unwrap()
+                        >= f64::from(usable) * if height == 0 { 0.70 } else { 0.60 }
+                        && term["rows"].as_u64().unwrap() >= 6
+                        && term["keys"] == 44
+                        && term["send"].as_f64().unwrap()
+                            <= f64::from(if height == 0 { *h - 34 } else { height }),
+                    "{name} terminal {height} {term}"
+                );
+            }
+            page.js("document.activeElement.blur()");
+            keyboard(&page, 0);
+            page.js(
+                "document.querySelector('.chat-switch button:not(.on),.zoomed .face-btn').click()",
+            );
+            page.wait(
+                "back to Chat",
+                "!!document.querySelector('.chat-box')?.offsetHeight",
+            );
+        }
         // An approval, at rest and with its reason being typed.
         page.goto(&format!("#/s/alpha/p/{asker}"));
         page.wait("the approval", &format!("!!{APPROVAL}"));
@@ -385,16 +493,19 @@ fn a_fingers_screen_wider_than_a_phone_and_three_places_that_did_not_fit() {
     again(&page);
     let v = page.wait(
         "the bar's targets",
-        "(r => r && [Math.round(r.querySelector('.chat-more').getBoundingClientRect().height), Math.round(r.querySelector('.chat-more').getBoundingClientRect().width), Math.round(r.querySelector('.role-chip').getBoundingClientRect().height), Math.round(parseFloat(getComputedStyle(r.querySelector('.chat-log p')).fontSize))])(document.querySelector('.chat-pane'))",
+        "(r => r && [Math.round(r.querySelector('.chat-more').getBoundingClientRect().height), Math.round(r.querySelector('.chat-more').getBoundingClientRect().width), Math.round(r.querySelector('.fold-toggle-head').getBoundingClientRect().height), Math.round(parseFloat(getComputedStyle(r.querySelector('.chat-log p')).fontSize))])(document.querySelector('.chat-pane'))",
     );
     assert!(
         v[0].as_i64().unwrap() >= 44
             && v[1].as_i64().unwrap() >= 44
             && v[2].as_i64().unwrap() >= 44,
-        "the three dots and the role chip are a finger's size: {v}"
+        "the three dots and the details button are a finger's size: {v}"
     );
     assert_eq!(v[3], json!(24), "this device's reading size, opened out");
     shot(&page, "finger-wide.png");
+    page.js("document.querySelector('.chat-title b').click()");
+    page.wait("role in the details sheet", "[...document.querySelectorAll('.pane-details button')].some(b=>b.innerText==='Change role' && b.offsetHeight >= 44)");
+    page.js("document.querySelector('.dialog-head button').click()");
     // A computer of the same width is as it was: nothing grows for a mouse.
     size(&page, 1000, 585, false);
     again(&page);
@@ -410,6 +521,8 @@ fn a_fingers_screen_wider_than_a_phone_and_three_places_that_did_not_fit() {
         json!({"layout": {"name": "pair", "tree": {"dir": "row", "ratio": 500,
             "a": {"id": lead, "station": "alpha"}, "b": {"id": second, "station": "alpha"}}}}),
     );
+    // Pin the optional sidebar so this layout still has to compact.
+    page.js("localStorage.setItem('spandeck.fold.pin','1')");
     size(&page, 780, 867, true);
     page.goto("#/l/pair");
     let head = "document.querySelector('.lay-head.slides')";
@@ -639,7 +752,7 @@ fn files_take_the_whole_pane_where_there_is_no_room_for_both() {
 
     // (name, width, height, a finger's screen, is there room for both)
     for (n, (name, w, h, touch, room)) in [
-        ("folding phone, open, on its side", 1000, 585, true, false),
+        ("folding phone, open, on its side", 1000, 585, true, true),
         ("a small computer window", 800, 600, false, false),
         ("a computer window", 1280, 720, false, true),
     ]
@@ -1237,6 +1350,8 @@ fn a_layout_on_a_fingers_screen_gives_the_pane_typed_in_its_room() {
     );
 
     // Opened out, upright: two panes side by side would be 244px each.
+    // Pin the optional sidebar so this layout still has to compact.
+    page.js("localStorage.setItem('spandeck.fold.pin','1')");
     size(&page, 780, 867, true);
     open(&page, "#/l/pair");
     let v = layout_seen(&page);

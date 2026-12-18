@@ -1,6 +1,5 @@
-// The microphone of a message box (DECISIONS.md, "The microphone", 17 Nov
-// 2026). The owner, from an iPhone: "I tapped it on a spark2 session and it
-// locked up spandeck I had to close the web page and restart."
+// An iPhone user reported that starting dictation left the page unresponsive.
+// See "The microphone" in DECISIONS.md for the recovery requirements.
 //
 // What is said becomes text in the box, and nothing more: it is never sent
 // from here. Two ways to the text:
@@ -33,7 +32,7 @@ import { h } from './ui.js';
 
 // In milliseconds. A test may shorten them (`window.spandeckMicTimes`).
 export const TIMES = {
-  hold: 350,       // held this long, the button talks until it is let go
+  hold: 220,       // held this long, the button talks until it is let go
   start: 1500,     // a start is answered within this, or given up
   ask: 30000,      // … or within this while the browser may be asking
   cap: 120000,     // a session of dictation ends by itself
@@ -116,14 +115,41 @@ export function micFor({ box, changed = () => {}, st = null, chat = false }) {
   const btn = h('button', { type: 'button', class: 'mic' + (chat ? ' chat-mic' : ''), title: IDLE, 'aria-label': 'Dictate', 'aria-pressed': 'false' }, '🎤');
   // What is going on, and why it could not: a line by the box.
   const said = h('p', { class: 'send-said mic-said', role: 'status', hidden: true });
-  let S = null, held = false, holdTimer = null, saidTimer = null, skipClick = -1e9;
+  let S = null, held = false, holdTimer = null, saidTimer = null, skipClick = false, writing = false, queued = null;
+
+  // Keep the draft editable while capturing audio. Remember the user's range
+  // before touch focus moves to the microphone. Programmatic updates to the
+  // terminal box also dispatch input, so distinguish those from real edits.
+  const range = () => ({ before: box.value, from: box.selectionStart, end: box.selectionEnd, wrote: box.value });
+  function insert(s, text) {
+    if (!text || box.value !== s.wrote) return false;
+    const left = s.before.slice(0, s.from), right = s.before.slice(s.end);
+    const space = s.from === s.end && /\S$/.test(left) && !/^[\s.,!?;:]/.test(text) ? ' ' : '';
+    const tail = s.from === s.end && /^\S/.test(right) && !/\s$/.test(text) && !/^[.,!?;:]/.test(right) ? ' ' : '';
+    const next = left + space + text + tail + right;
+    if (next !== s.wrote) {
+      writing = true;
+      try {
+        box.value = s.wrote = next;
+        const caret = next.length - right.length;
+        box.setSelectionRange(caret, caret);
+        changed();
+      } finally { writing = false; }
+    }
+    return true;
+  }
+  box.addEventListener('input', () => {
+    if (writing || !S) return;
+    if (S.engine === 'speech') { queued = null; close('typed', 'Dictation stopped when you typed.'); }
+    else Object.assign(S, range());
+  });
 
   const say = (words, action) => {
     clearTimeout(saidTimer);
     said.replaceChildren(...(words ? [words] : []), ...(action ? [' ', h('button', { type: 'button', class: 'mini', onclick: () => { say(''); action.run(); } }, action.label)] : []));
     said.hidden = !words;
     said.classList.toggle('live', !!S && !S.closing);
-    if (words && !(S && !S.closing)) saidTimer = setTimeout(() => { said.hidden = true; }, times().said * (action ? 2 : 1));
+    if (words && !(S && !S.closing)) saidTimer = setTimeout(() => say(''), action ? 60000 : times().said);
   };
   const face = (state) => {
     const on = !!state;
@@ -136,20 +162,70 @@ export function micFor({ box, changed = () => {}, st = null, chat = false }) {
   };
   const STATE_WORDS = {
     starting: () => 'Starting the microphone… Tap it again to stop.',
-    asking: () => 'Waiting for the browser to give the microphone: answer its question, or tap the microphone to stop.',
-    listening: () => 'Listening. Tap the microphone to stop. Nothing is sent until you send it.',
-    recording: (s) => `Recording, for ${s.station} to turn into text. Tap the microphone when you are done. Nothing is sent until you send it.`,
+    asking: () => 'Waiting for the browser to allow microphone access…',
+    listening: () => 'Listening · Tap mic to finish',
+    recording: (s) => `Recording, for ${s.station} · Tap mic to finish`,
     transcribing: (s) => `Transcribing on ${s.station}… Tap the microphone to cancel.`,
   };
+  function monitor(s) {
+    const began = now();
+    const clock = h('span', { class: 'mic-time', 'aria-hidden': 'true' });
+    const meter = h('meter', { min: 0, max: 1, value: 0, 'aria-label': 'Microphone level' });
+    const cancel = h('button', { type: 'button', class: 'mic-cancel', 'aria-label': 'Cancel voice input',
+      onclick: () => { if (S === s) close('cancelled', 'Voice input stopped.'); } }, '×');
+    // Browser dictation owns its audio. Only analyse a stream we already
+    // have, without asking for a second microphone or playing it back.
+    if (s.stream && window.AudioContext && s.stream instanceof MediaStream) {
+      try {
+        const audio = s.audio = new AudioContext();
+        s.level = audio.createAnalyser();
+        s.level.fftSize = 256;
+        s.samples = new Uint8Array(s.level.fftSize);
+        s.source = audio.createMediaStreamSource(s.stream);
+        s.source.connect(s.level);
+        audio.resume().catch(() => {});
+      } catch { s.level = null; }
+    }
+    // Keep the live controls in the composer, in place of secondary actions.
+    const controls = s.controls = h('span', { class: 'mic-live' }, cancel, clock, s.level ? meter : null);
+    btn.before(controls);
+    let last = -1;
+    const tick = () => {
+      const seconds = Math.floor((now() - began) / 1000);
+      if (seconds !== last) {
+        last = seconds;
+        clock.textContent = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+      }
+      if (s.level) {
+        s.level.getByteTimeDomainData(s.samples);
+        meter.value = Math.min(1, Math.max(...s.samples.map(n => Math.abs(n - 128))) / 70);
+      }
+    };
+    tick();
+    s.tick = setInterval(tick, 150);
+  }
+  function unmonitor(s) {
+    clearInterval(s.tick);
+    s.controls?.remove();
+    if (s.audio) { s.audio.close().catch(() => {}); s.audio = null; }
+  }
   const mark = (s, name) => { if (s.events.length < 40) s.events.push([name, Math.round(now() - s.t0)]); crumb(s); };
-  const to = (s, state) => { s.state = state; mark(s, state); face(state); say(STATE_WORDS[state](s)); };
+  const to = (s, state) => { s.state = state; mark(s, state); face(state); say(STATE_WORDS[state](s)); if (state === 'listening' || state === 'recording') monitor(s); };
 
   // The end of a session, whatever it was doing: this file's state first,
   // then the browser is told, and what it does about it is not waited for.
   const close = (why, words, action) => {
     const s = S;
     if (!s) return;
-    if (s.engine === 'speech' && why !== 'typed') flush(s);
+    if (s.engine === 'speech' && !['typed', 'cancelled', 'left', 'gone'].includes(why)) flush(s);
+    if (why === 'cancelled' && s.engine === 'speech' && s.chars && box.value === s.wrote) {
+      S = null;
+      box.value = s.before;
+      box.setSelectionRange(s.from, s.end);
+      changed();
+    }
+    if (s.engine === 'speech' && !words && !s.chars && (why === 'ended' || why === 'tap' || why === 'aborted' || why === 'lifted' || why === 'release')) words = WORDS['no-speech'];
+    unmonitor(s);
     S = null;
     live.delete(ctl);
     for (const t of [s.wd, s.capT, s.stopT, s.flushT]) clearTimeout(t);
@@ -163,6 +239,7 @@ export function micFor({ box, changed = () => {}, st = null, chat = false }) {
     say(words || '', action);
     crumb(null);
     tell({ what: 'mic', engine: s.engine, how: s.how, ended: why, state: s.state, error: s.error || undefined, perm: s.perm, station: s.station, ms: Math.round(now() - s.t0), events: s.events, results: s.n, first_result_ms: s.first, chars: s.chars, bytes: s.bytes });
+    if (queued) { const how = queued; queued = null; start(how); }
   };
 
   // ---- the browser's own dictation
@@ -180,16 +257,11 @@ export function micFor({ box, changed = () => {}, st = null, chat = false }) {
       const n = Math.min(s.results.length, 400);
       for (let i = 0; i < n && text.length < 20000; i++) text += s.results[i]?.[0]?.transcript || '';
     } catch (e) { return; }
-    const next = s.before + text;
-    s.chars = text.length;
-    if (next === s.wrote) return;
-    box.value = s.wrote = next;
-    changed();
+    // A service may withdraw an interim result with an empty final list.
+    if (text && insert(s, text)) s.chars = text.length;
   }
 
   function speech(s, Speech) {
-    s.before = box.value ? box.value.replace(/\s*$/, ' ') : '';
-    s.wrote = box.value;
     const mine = (f) => (e) => { if (S === s) f(e); };
     const heard = () => { if (s.state === 'starting' || s.state === 'asking') { clearTimeout(s.wd); to(s, 'listening'); s.capT = setTimeout(() => S === s && soft('cap', 'Dictation stops by itself after two minutes. Tap the microphone to carry on.'), times().cap); } };
     try {
@@ -204,7 +276,9 @@ export function micFor({ box, changed = () => {}, st = null, chat = false }) {
       // As little as can be done per result: a browser may report hundreds.
       r.onresult = mine((e) => {
         s.n += 1;
-        s.results = e.results;
+        // A final empty list can arrive before the pending flush.
+        const results = e.results;
+        if (results?.length && (results.length > 1 || results[0]?.[0]?.transcript)) s.results = results;
         if (s.n === 1) { s.first = Math.round(now() - s.t0); mark(s, 'onresult'); heard(); }
         if (!s.flushT) s.flushT = setTimeout(() => { if (S !== s) return; if (box.value !== s.wrote) return close('typed', 'Dictation stopped when you typed.'); flush(s); }, times().flush);
       });
@@ -234,8 +308,9 @@ export function micFor({ box, changed = () => {}, st = null, chat = false }) {
     s.closing = true; s.why = why; s.words = words;
     mark(s, 'stop()');
     clearTimeout(s.capT);
+    unmonitor(s);
     face(null);
-    say(words || '');
+    say(words || 'Finishing dictation…');
     try { s.r.stop(); } catch (e) { return close(why, words); }
     s.stopT = setTimeout(() => S === s && close(why, words), times().stop);
   }
@@ -260,8 +335,17 @@ export function micFor({ box, changed = () => {}, st = null, chat = false }) {
       s.kind = kind || '';
       s.chunks = [];
       rec.ondataavailable = (e) => { if (S === s && e.data && e.data.size) s.chunks.push(e.data); };
-      rec.onerror = (e) => { if (S !== s) return; s.error = String(e?.error?.name || 'error').slice(0, 40); close('error', `The recording stopped (${s.error}).`); };
-      rec.onstop = () => { if (S === s && s.state === 'transcribing') { mark(s, 'onstop'); clearTimeout(s.stopT); upload(s); } };
+      rec.onerror = (e) => { if (S !== s) return; s.error = String(e?.error?.name || 'error').slice(0, 40); if (s.state === 'recording') finish('interrupted'); };
+      const lost = () => { if (S === s && s.state === 'recording') finish('interrupted'); };
+      stream.getTracks().forEach(t => t.addEventListener?.('ended', lost, { once: true }));
+      stream.addEventListener?.('inactive', lost, { once: true });
+      rec.onstop = () => {
+        if (S !== s) return;
+        lost();
+        mark(s, 'onstop');
+        clearTimeout(s.stopT);
+        upload(s);
+      };
       rec.start();
     } catch (e) {
       s.error = String(e?.name || e).slice(0, 40);
@@ -279,8 +363,10 @@ export function micFor({ box, changed = () => {}, st = null, chat = false }) {
     clearTimeout(s.capT);
     s.secs = (now() - s.recAt) / 1000;
     s.why = why;
+    unmonitor(s);
     to(s, 'transcribing');
-    try { s.rec.stop(); } catch (e) { /* what there is, is sent */ }
+    if (why === 'interrupted') say('Microphone interrupted. Recovering the recording…');
+    try { if (s.rec.state !== 'inactive') s.rec.stop(); } catch (e) { /* what there is, is sent */ }
     // A recorder that never says it stopped: what it gave is sent.
     s.stopT = setTimeout(() => S === s && upload(s), times().stop);
   }
@@ -291,36 +377,75 @@ export function micFor({ box, changed = () => {}, st = null, chat = false }) {
     try { s.stream.getTracks().forEach(t => t.stop()); } catch (e) { /* gone */ }
     const blob = new Blob(s.chunks, { type: s.rec.mimeType || s.kind || 'audio/mp4' });
     s.bytes = blob.size;
-    if (!blob.size || s.secs < 0.3) return close('empty', 'Nothing was recorded: tap, speak, and tap again.');
+    if (!blob.size) return close('empty', s.error ? `Recording interrupted (${s.error}). No audio was recovered.` : 'Nothing was recorded. Tap once, wait for the timer and speak.');
+    if (s.defer) return retryOffer(s, 'hidden', 'Recording stopped when you left the page.', blob);
+    transcribe(s, blob);
+  }
+
+  // One recoverable clip in this box, in memory only, until the status is
+  // dismissed, expires, or is replaced. Never send it to a different station.
+  function retryOffer(s, why, words, blob) {
+    const station = s.station, secs = s.secs;
+    close(why, words, { label: 'Retry on ' + station, run: () => {
+      if (S || !btn.isConnected) return;
+      const again = S = { ...range(), engine: 'record', station, how: 'retry', secs,
+        t0: now(), wall: Date.now(), events: [], n: 0, bytes: blob.size };
+      live.add(ctl);
+      to(again, 'transcribing');
+      transcribe(again, blob);
+    } });
+  }
+
+  async function transcribe(s, blob) {
     try {
       const data = await new Promise((ok, no) => { const f = new FileReader(); f.onload = () => ok(String(f.result).split(',')[1] || ''); f.onerror = () => no(new Error('the recording could not be read')); f.readAsDataURL(blob); });
       if (S !== s) return;
       mark(s, 'sent');
-      let timer;
-      const res = await Promise.race([
-        ctx.api.on(s.station, 'speech.transcribe', { data_b64: data, mime: blob.type, seconds: Math.round(s.secs * 10) / 10 }),
-        new Promise((_, no) => { timer = setTimeout(() => no(new Error(`no answer from ${s.station} within ${Math.round(times().answer / 1000)} s`)), times().answer); }),
-      ]).finally(() => clearTimeout(timer));
+      const deadline = now() + times().answer;
+      let res, delay = 300;
+      // Cancelling drops the reply but the speech program may still be
+      // busy. Only retry an explicit refusal, never an ambiguous timeout.
+      while (S === s) {
+        let timer;
+        try {
+          res = await Promise.race([
+            ctx.api.on(s.station, 'speech.transcribe', { data_b64: data, mime: blob.type, seconds: Math.round(s.secs * 10) / 10 }),
+            new Promise((_, no) => { timer = setTimeout(() => no(new Error('No answer from ' + s.station)), Math.max(1, deadline - now())); }),
+          ]);
+          break;
+        } catch (e) {
+          if (S !== s) return;
+          if (!e.message?.includes('is transcribing another recording') || now() + delay >= deadline) throw e;
+          say('Waiting for ' + s.station + '… Tap the microphone to cancel.');
+          await new Promise(resolve => setTimeout(resolve, delay));
+          delay = Math.min(3000, delay * 2);
+        } finally { clearTimeout(timer); }
+      }
       // Cancelled meanwhile: what comes back is dropped.
       if (S !== s) return;
       const text = String(res?.text || '').trim();
       s.chars = text.length;
-      if (text) {
-        // After what is in the box now: the owner may have typed meanwhile.
-        box.value = (box.value ? box.value.replace(/\s*$/, ' ') : '') + text;
-        changed();
-      }
-      close(s.why === 'cap' ? 'cap' : 'done', text ? (s.why === 'cap' ? 'A recording stops by itself after a minute. Read it over before you send it.' : '') : WORDS['no-speech']);
+      if (!text) return retryOffer(s, 'empty', WORDS['no-speech'], blob);
+      if (!insert(s, text)) return retryOffer(s, 'changed', 'Your draft changed.', blob);
+      if (s.why === 'interrupted') close('interrupted', 'Microphone interrupted. Check the partial transcript.');
+      else close(s.why === 'cap' ? 'cap' : 'done', s.why === 'cap' ? 'A recording stops by itself after a minute. Read it over before you send it.' : '');
     } catch (e) {
       if (S !== s) return;
       s.error = 'transcribe';
-      close('error', `Not turned into text: ${e.message}`);
+      retryOffer(s, 'error', `Not turned into text: ${e.message}`, blob);
     }
   }
 
   // ---- the button
 
   function start(how) {
+    if (S?.closing) {
+      // Finish the previous utterance before starting another recognizer.
+      queued = queued ? null : how;
+      face(queued ? 'starting' : null);
+      say(queued ? 'Waiting for the last words…' : '');
+      return;
+    }
     if (S) close('again');
     const p = plan(st && typeof st === 'function' ? st() : st);
     if (!p.engine) {
@@ -329,7 +454,7 @@ export function micFor({ box, changed = () => {}, st = null, chat = false }) {
       tell({ what: 'mic', engine: 'none', how, ended: p.why, offered: !!deck });
       return;
     }
-    const s = S = { engine: p.engine, station: p.station, how, t0: now(), wall: Date.now(), events: [], n: 0, state: 'starting' };
+    const s = S = { ...range(), engine: p.engine, station: p.station, how, t0: now(), wall: Date.now(), events: [], n: 0, state: 'starting' };
     live.add(ctl);
     to(s, 'starting');
     const t = times();
@@ -337,7 +462,7 @@ export function micFor({ box, changed = () => {}, st = null, chat = false }) {
     s.wd = setTimeout(() => {
       if (S !== s || s.state !== 'starting') return;
       if (s.perm === 'denied') return close('watchdog', WORDS['not-allowed']);
-      if (s.perm !== 'prompt' && !s.blurred) return close('watchdog', `The microphone did not start: the browser gave no answer within ${t.start / 1000} s. ${KEYBOARD}`);
+      if (s.perm === 'granted' && !s.blurred) return close('watchdog', `The microphone did not start: the browser gave no answer within ${t.start / 1000} s. ${KEYBOARD}`);
       to(s, 'asking');
       s.wd = setTimeout(() => S === s && s.state === 'asking' && close('unanswered', `The microphone was not given within ${Math.round(t.ask / 1000)} s. ${KEYBOARD}`), Math.max(0, t.ask - t.start));
     }, t.start);
@@ -361,8 +486,9 @@ export function micFor({ box, changed = () => {}, st = null, chat = false }) {
     if (s.state === 'recording') return finish(why);
     if (s.state !== 'transcribing') close(why, 'Let go before the microphone started. Hold it until it listens, or tap it once.');
   }
-  const up = (why) => { clearTimeout(holdTimer); if (held) { held = false; skipClick = now(); release(why); } };
+  const up = (why) => { clearTimeout(holdTimer); if (held) { held = false; skipClick = true; if (queued === 'hold') queued = null; release(why); } };
   btn.addEventListener('pointerdown', () => {
+    skipClick = false;
     clearTimeout(holdTimer);
     held = false;
     // Something is going on: this touch is the tap that stops it.
@@ -374,7 +500,7 @@ export function micFor({ box, changed = () => {}, st = null, chat = false }) {
   btn.addEventListener('pointerleave', () => up('pointerleave'));
   btn.addEventListener('contextmenu', (e) => e.preventDefault());
   // The tap, and the keyboard's way to the same thing.
-  btn.addEventListener('click', () => { if (now() - skipClick < 500) return; S && !S.closing ? tapStop() : start('tap'); });
+  btn.addEventListener('click', (e) => { if (skipClick && e.detail) { skipClick = false; return; } S && !S.closing ? tapStop() : start('tap'); });
 
   const ctl = {
     button: btn,
@@ -382,19 +508,25 @@ export function micFor({ box, changed = () => {}, st = null, chat = false }) {
     can: () => !!plan(st && typeof st === 'function' ? st() : st).engine,
     // Away from this box: whatever was going on is over, and nothing more
     // is written.
-    stop: (why = 'left') => { clearTimeout(holdTimer); held = false; close(why); },
+    stop: (why = 'left') => { clearTimeout(holdTimer); held = false; queued = null; close(why); if (!said.hidden) say(''); },
     // The page is no longer in front (`hidden`), or its window is not.
     away: (why) => {
+      queued = null;
       const s = S;
       if (!s) return;
       if (why === 'blur' && (s.state === 'starting' || s.state === 'asking')) { if (!s.blurred) { s.blurred = true; mark(s, 'blur'); } return; }
-      if (why === 'blur' && s.state === 'transcribing') return;
+      if (s.state === 'transcribing' && why !== 'pagehide') return;
+      if (why === 'hidden' && s.state === 'recording') {
+        s.defer = true;
+        held = false;
+        return finish('hidden');
+      }
       held = false;
       if (why === 'blur') return s.state === 'recording' ? finish('blur') : soft('blur', 'Dictation stopped when the page was left.');
       close(why, 'Dictation stopped when the page was left.');
     },
     lifted: () => up('lifted'),
-    beat: () => { if (S && !btn.isConnected) return close('gone'); if (S) crumb(S); },
+    beat: () => { if (S && !btn.isConnected) return ctl.stop('gone'); if (S) crumb(S); },
     state: () => (S ? S.state : null),
   };
   return ctl;

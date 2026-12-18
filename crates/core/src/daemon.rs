@@ -2231,7 +2231,17 @@ impl Daemon {
                 path: None,
                 last_used_ms,
             }),
-            AgentKind::Antigravity | AgentKind::Shell => None,
+            AgentKind::Antigravity => spandeck_archive::stores::antigravity_last(
+                &spandeck_archive::stores::antigravity_dir(&self.home),
+                &|dir| folder.is(dir),
+                &taken,
+            )
+            .map(|s| SavedSession {
+                id: s.id,
+                path: Some(s.path),
+                last_used_ms: s.modified_ms,
+            }),
+            AgentKind::Shell => None,
         };
         LastSession {
             session,
@@ -3448,6 +3458,11 @@ impl Daemon {
         // The station check as a text to share (`station.doctor.export`):
         // a deck offers it only for a station that says so.
         caps.push(crate::doctor_export::CAP);
+        caps.push("station_storage");
+        caps.push("files_merge_skip");
+        if cfg!(unix) {
+            caps.push("files_preserve_links");
+        }
         // A project's workflow: the `workflow.` calls, and its lines held
         // to (workflow.rs).
         caps.push(crate::workflow::CAP);

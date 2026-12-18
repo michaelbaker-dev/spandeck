@@ -139,6 +139,17 @@ impl Daemon {
     /// (outputs, review, resume, workspace).
     pub fn task_set_state(&self, id: &str, to: &str, patch: Value, by: &str) -> Result<Value> {
         let task = self.task_get(id)?;
+        self.task_transition(id, &task, to, patch, by)
+    }
+
+    fn task_transition(
+        &self,
+        id: &str,
+        task: &Value,
+        to: &str,
+        patch: Value,
+        by: &str,
+    ) -> Result<Value> {
         let from = task["state"].as_str().unwrap_or("");
         if from != to && !transition_allowed(from, to) {
             return Err(invalid(format!("a {from} task cannot become {to}")));
@@ -465,6 +476,19 @@ impl Daemon {
         Ok(json!({"task": task, "pane": pane.id, "workspace": workspace}))
     }
 
+    fn publish_report(file: &Path, body: &str) -> Result<()> {
+        let staged = file.with_extension(format!("{}.new", new_id("report")));
+        let put = std::fs::write(&staged, body).and_then(|()| std::fs::rename(&staged, file));
+        if put.is_err() {
+            let _ = std::fs::remove_file(staged);
+        }
+        put.map_err(|e| {
+            invalid(format!(
+                "Could not publish the task report: {e}. Retry this result."
+            ))
+        })
+    }
+
     /// The explicit result that completes (or fails) a task.
     pub async fn task_result(
         &self,
@@ -495,26 +519,13 @@ impl Daemon {
         if summary.trim().is_empty() {
             return Err(invalid("a result needs a summary"));
         }
-        // One result a task, and it is asked before anything is written:
-        // a result that was refused used to have replaced the report of
-        // the one that stood, and a second "completed" replaced the
-        // summary and told the requester again (found in a review of
-        // 0.4.39, 17 Dec 2026). The same result sent again, as after an
-        // answer lost on the way, gets the task as it stands and nothing
-        // is written or sent; any other is refused.
         let state = if failed { "failed" } else { "completed" };
-        let from = t["state"].as_str().unwrap_or("");
-        if matches!(from, "completed" | "failed" | "cancelled") {
-            if from == state && t["outputs"]["summary"].as_str() == Some(summary) {
-                return Ok(t);
-            }
-            return Err(invalid(format!(
-                "task {task_id} already has its result ({from}): a task takes one result, and that one stands"
-            )));
-        }
-        if !transition_allowed(from, state) {
-            return Err(invalid(format!("a {from} task cannot become {state}")));
-        }
+        use base64::Engine;
+        use sha2::{Digest, Sha256};
+        let identity = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(
+            serde_json::to_vec(&(state, summary, &findings, report))
+                .map_err(|e| invalid(e.to_string()))?,
+        ));
         let ws = t["workspace"]["path"].as_str().map(PathBuf::from);
         let commit = ws.as_deref().and_then(head);
         let dir = self.paths.state_dir.join("reports");
@@ -533,34 +544,59 @@ impl Daemon {
         if let Some(r) = report {
             body.push_str(&format!("\n## Report\n\n{r}\n"));
         }
-        // Written beside the report and moved into place only once the
-        // task has taken this result: of two results at once one is
-        // taken, and the other's report is never in the report's place.
-        static STAGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let staged = dir.join(format!(
-            "{task_id}.md.{}.new",
-            STAGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        std::fs::write(&staged, &body)?;
-        let updated = match self.task_set_state(
-            &task_id,
-            state,
-            json!({"outputs": {
-                "summary": summary, "findings": findings, "report_file": file.display().to_string(),
-                "commit": commit, "branch": t["workspace"]["branch"],
-            }}),
-            &caller.who,
-        ) {
-            Ok(updated) => updated,
-            Err(e) => {
-                let _ = std::fs::remove_file(&staged);
-                return Err(e);
+        // Publish before committing completion. Serialize only the final publication
+        // and conditional database update, never Git or delivery to the requester.
+        let (updated, file) = {
+            static PUBLISH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let _guard = PUBLISH.lock().unwrap_or_else(|e| e.into_inner());
+            let current = self.task_get(&task_id)?;
+            let from = current["state"].as_str().unwrap_or("");
+            if matches!(from, "completed" | "failed" | "cancelled") {
+                let out = &current["outputs"];
+                let same = out["result_id"].as_str().map_or_else(
+                    || {
+                        out["summary"].as_str() == Some(summary)
+                            && out["findings"] == json!(findings)
+                    },
+                    |id| id == identity,
+                );
+                if let Some(path) = out["report_file"]
+                    .as_str()
+                    .filter(|_| from == state && same)
+                {
+                    match std::fs::read_to_string(path) {
+                        Ok(saved) if saved == body => return Ok(current),
+                        Err(e)
+                            if e.kind() == std::io::ErrorKind::NotFound
+                                && out["result_id"] == identity =>
+                        {
+                            Self::publish_report(Path::new(path), &body)?;
+                            return Ok(current);
+                        }
+                        _ => {}
+                    }
+                }
+                return Err(invalid(format!("task {task_id} already has its result ({from}): a task takes one result, and that one stands")));
             }
+            if !transition_allowed(from, state)
+                || t["state"] != current["state"]
+                || t["pane"] != current["pane"]
+            {
+                return Err(invalid(format!("a {from} task cannot take this result")));
+            }
+            // Preserve a previous attempt's report if a failed task was resumed.
+            let file = if current["outputs"]["report_file"].is_string() {
+                dir.join(format!("{task_id}-{}.md", new_id("attempt")))
+            } else {
+                file
+            };
+            Self::publish_report(&file, &body)?;
+            let result = self.task_transition(&task_id,&current,state,json!({"outputs": {
+                "summary": summary, "findings": findings, "report_file": file.display().to_string(),
+                "commit": commit, "branch": current["workspace"]["branch"], "result_id": identity,
+            }}), &caller.who);
+            (result?, file)
         };
-        if let Err(e) = std::fs::rename(&staged, &file) {
-            let _ = std::fs::remove_file(&staged);
-            tracing::warn!(task = %task_id, error = %e, "the task's report was not put in its place");
-        }
         // A fix task borrowed the author's pane: give the pane back.
         if let Some(m) = &pane_meta {
             if m.parent_pane.is_none() && m.task.as_deref() == Some(task_id.as_str()) {

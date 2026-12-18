@@ -524,7 +524,7 @@ fn screenshots_of_every_view() {
         std::path::PathBuf::from(std::env::var("SPANDECK_SHOTS").expect("set SPANDECK_SHOTS"));
     std::fs::create_dir_all(&dir).unwrap();
     let prices = fake_prices::Prices::start();
-    let s = Station::start_with("spark2", &prices.config(), &[]);
+    let s = Station::start_with("studio", &prices.config(), &[]);
     // What each agent's session file says it used.
     let used = |id: &str, model: &str, side: bool, n: [u64; 4]| {
         json!({"transcript": {"type": "assistant", "isSidechain": side, "message": {"id": id, "model": model,
@@ -559,9 +559,15 @@ fn screenshots_of_every_view() {
         "tester",
         json!({"steps": [{"prompt": "run tests"}, used("m1", "claude-experimental-9", false, [120, 800, 31_000, 9000]), {"tool": {"name": "Bash", "command": "cargo test"}}, {"turn_end": "All 42 tests pass."}]}),
     );
+    // These screenshots go in the public README. Clear the original
+    // prompt and avoid printing account and group names with the files.
     s.call(
         "pane.send_text",
-        json!({"pane": "term", "text": "git log --oneline && ls -la"}),
+        json!({"pane": "term", "text": "PS1='$ '; printf '\\033[2J\\033[3J\\033[H'"}),
+    );
+    s.call(
+        "pane.send_text",
+        json!({"pane": "term", "text": "git log --oneline && ls -A"}),
     );
     s.wait_state(&dev, "working");
     s.wait_state("reviewer", "needs_you");
@@ -577,7 +583,7 @@ fn screenshots_of_every_view() {
         "!!document.querySelector('.tile.station .agent-line')",
     );
     shoot(&page, "1-fleet");
-    page.goto("/s/spark2");
+    page.goto("/s/studio");
     page.wait(
         "deck",
         "document.querySelectorAll('.pane-tile').length === 4",
@@ -643,14 +649,14 @@ fn screenshots_of_every_view() {
         if s.try_call("project.link", json!({"project": "api", "with": "web"}))
             .is_err()
         {
-            page.js("(() => { const parse = JSON.parse; JSON.parse = (t) => { const v = parse(t); if (Array.isArray(v?.result)) for (const x of v.result) if (x && x.definition && x.name === 'api') x.links = [{ with: 'web', station: 'spark2' }]; return v; }; return true; })()");
+            page.js("(() => { const parse = JSON.parse; JSON.parse = (t) => { const v = parse(t); if (Array.isArray(v?.result)) for (const x of v.result) if (x && x.definition && x.name === 'api') x.links = [{ with: 'web', station: 'studio' }]; return v; }; return true; })()");
         }
         page.wait(
             "linked",
             "!!document.querySelector('.sidebar .chip.linked')",
         );
         shoot(&page, "2g-linked-layout");
-        page.goto("/s/spark2/w/api");
+        page.goto("/s/studio/w/api");
         // The linked project runs a shell only: Watch has a row for each
         // agent, so it has none there, and says the two are linked.
         page.wait(
@@ -660,15 +666,15 @@ fn screenshots_of_every_view() {
         shoot(&page, "2h-watch-linked");
         // A global layout with a pane that is in no project, pins, and menus.
         s.call("deck.layout.save", json!({"layout": {"name": "everything", "tree": {"dir": "row", "ratio": 550,
-            "a": {"pane": names[0], "project": "api", "station": "spark2"},
-            "b": {"dir": "col", "ratio": 500, "a": {"pane": "logs", "project": "web", "station": "spark2"}, "b": {"id": s.pane("scratch")["id"], "station": "spark2"}}}}}));
+            "a": {"pane": names[0], "project": "api", "station": "studio"},
+            "b": {"dir": "col", "ratio": 500, "a": {"pane": "logs", "project": "web", "station": "studio"}, "b": {"id": s.pane("scratch")["id"], "station": "studio"}}}}}));
         s.call(
             "deck.pin",
             json!({"pin": {"kind": "layout", "name": "everything"}}),
         );
         s.call(
             "deck.pin",
-            json!({"pin": {"kind": "pane", "station": "spark2", "id": dev}}),
+            json!({"pin": {"kind": "pane", "station": "studio", "id": dev}}),
         );
         page.wait("global layout row", &layout("everything"));
         page.wait(
@@ -721,7 +727,7 @@ fn screenshots_of_every_view() {
             "document.querySelectorAll('.hid-chip').length === 1",
         );
     }
-    page.goto(&format!("/s/spark2/p/{dev}"));
+    page.goto(&format!("/s/studio/p/{dev}"));
     page.terminal_face();
     page.wait("pane", "!!document.querySelector('.pane .xterm-rows')");
     shoot(&page, "3-pane");
@@ -743,7 +749,7 @@ fn screenshots_of_every_view() {
     page.wait("fleet usage", "!!document.querySelector('.usage-station')");
     shoot(&page, "13-fleet-usage");
     page.js(close);
-    page.goto(&format!("/s/spark2/p/{dev}"));
+    page.goto(&format!("/s/studio/p/{dev}"));
     page.wait("the gauge", "!!document.querySelector('.strip .usage-ctx')");
     page.js("document.querySelector('.strip .usage-ctx').click()");
     page.wait(
@@ -751,24 +757,34 @@ fn screenshots_of_every_view() {
         "!!document.querySelector('.usage-dialog .facts')",
     );
     shoot(&page, "14-pane-usage");
+    // Release the desktop size so the picture shows the phone fitting the terminal.
+    page.goto("#/fleet");
+    page.wait(
+        "leaving the desktop pane",
+        "!document.querySelector('.zoomed')",
+    );
     let phone = Page::open(&s, 390, 844);
+    phone.phone_screen();
+    phone.touches();
     phone.wait("phone", "!!document.querySelector('main.phone .approval')");
     shoot(&phone, "7-phone");
-    phone.goto(&format!("/s/spark2/p/{dev}"));
+    phone.goto(&format!("/s/studio/p/{dev}"));
     phone.wait(
         "phone pane",
         "(t => (t && t.click(), !!document.querySelector('.phone-pane .composer-box')))([...document.querySelectorAll('.phone-chat .chat-switch button')].find(b => b.innerText === 'Terminal'))",
     );
-    phone.js("(document.querySelector('.composer-box').value = 'run the tests and tell me what fails', true)");
+    phone.js("(b => { b.value = 'run the tests and tell me what fails'; b.dispatchEvent(new Event('input')); })(document.querySelector('.composer-box'))");
     shoot(&phone, "8-phone-pane");
-    phone.js("document.querySelector('.phone-usage').click()");
+    phone.js("document.querySelector('.chat-title b').click()");
+    phone.wait("pane details", "!!document.querySelector('.pane-details')");
+    phone.js("[...document.querySelectorAll('.pane-details button')].find(b=>b.textContent==='Usage').click()");
     phone.wait(
         "phone usage",
         "!!document.querySelector('.usage-dialog .facts')",
     );
     shoot(&phone, "15-phone-pane-usage");
     phone.js("(document.querySelector('.dialog .icon-btn').click(), true)");
-    phone.goto("/s/spark2/l/api/build");
+    phone.goto("/s/studio/l/api/build");
     phone.wait(
         "phone layout",
         "document.querySelectorAll('.lay-map button').length === 3 && !!document.querySelector('.phone-layout .xterm-rows')",
@@ -783,7 +799,7 @@ fn screenshots_of_every_view() {
     );
     shoot(&phone, "8d-phone-global-layout");
     if names.len() >= 3 {
-        phone.goto("/s/spark2/l/api/hide");
+        phone.goto("/s/studio/l/api/hide");
         phone.wait(
             "phone layout with a hidden pane",
             "!!document.querySelector('.lay-map .map-box.hid') && !!document.querySelector('.phone-layout .xterm-rows')",
@@ -796,7 +812,7 @@ fn screenshots_of_every_view() {
         );
         shoot(&phone, "22-phone-looking-at-hidden");
     }
-    phone.goto("/s/spark2/w/api");
+    phone.goto("/s/studio/w/api");
     phone.wait(
         "phone watch",
         "!!document.querySelector('.phone-watch .watch-agent')",

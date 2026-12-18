@@ -4,7 +4,7 @@
 // version from before it could, is said to be so and is never shown as zero.
 // Everything a station says is put on the page as text.
 
-import { h, ago, copyText, showMenu } from './ui.js';
+import { h, ago, copyText, showMenu, dialog } from './ui.js';
 
 // What a figure means is its `title`, which a mouse shows by resting on it.
 // A finger has nothing to rest: a tap on a figure with such words shows them
@@ -304,6 +304,30 @@ export function asText(data, facts) {
 }
 
 // `ctx`: { data, api, phone, reload, explain(name, info, more) }.
+function storagePanel(api, rows) {
+  const stations = rows.filter(r => r.s.caps?.includes('station_storage'));
+  const box = h('div', {}, h('p', { class: 'muted' }, 'File sizes in each supported station’s state folder. Links are skipped. Shared files can count more than once.'));
+  dialog('Station storage', () => box);
+  for (const { s } of stations) {
+    const result = h('div', {}, 'Measuring…');
+    box.append(h('h3', {}, s.station), result);
+    api.on(s.station, 'station.storage', {}).then(report => {
+      const items = Object.entries(report.bytes).sort((a, b) => b[1] - a[1]);
+      const size = n => (n / 1048576).toLocaleString(undefined, { maximumFractionDigits: 2 }) + ' MiB';
+      const total = items.reduce((sum, item) => sum + item[1], 0);
+      const key = 'spandeck.storage.' + s.station;
+      let previous;
+      try {
+        previous = JSON.parse(localStorage.getItem(key));
+        if (!report.incomplete) localStorage.setItem(key, JSON.stringify({ total, at: Date.now() }));
+      } catch { /* measurements are still available */ }
+      const change = previous && !report.incomplete ? ' · change since ' + new Date(previous.at).toLocaleString() + ' ' + size(total - previous.total) : '';
+      result.replaceChildren(h('b', {}, (report.incomplete ? 'Partial count · ' : '') + size(total) + change),
+        ...items.map(([name, n]) => h('div', { class: 'row' }, name, h('span', { class: 'grow' }), size(n))));
+    }).catch(e => { result.textContent = e.message; });
+  }
+}
+
 export function perfPage(ctx) {
   const { data, api, phone } = ctx;
   const head = (extra) => h('div', { class: 'row perf-head' }, phone ? h('a', { class: 'btn', href: '#/fleet' }, '‹ Back') : null, h('h1', {}, 'Performance'), h('span', { class: 'grow' }), extra);
@@ -322,6 +346,7 @@ export function perfPage(ctx) {
   const echo = mine.echo, asked = [...mine.asked.entries()].sort();
   return h('main', { class: 'perf-page' + (phone ? ' phone' : ''), onclick: explain },
     head([h('span', { class: 'muted small', 'aria-live': 'polite' }, `as of ${new Date(data.at).toLocaleTimeString()} · asked in ${ms(data.took)}`),
+      data.rows.some(r => r.s.caps?.includes('station_storage')) ? h('button', { onclick: () => storagePanel(api, data.rows) }, 'Storage') : null,
       h('button', { onclick: ctx.reload }, 'Refresh'), h('button', { onclick: () => copyText(asText(data, facts), 'Copied as text') }, 'Copy as text')]),
     h('p', { class: 'muted small' }, `Each station answers for itself, so this page is the same from any of them. Figures are of the last 5 minutes unless they say otherwise. It refreshes by itself.`),
     h('ul', { class: 'perf-verdicts', 'aria-label': 'Each station in a sentence' }, facts.map(x => h('li', { class: 'verdict ' + x.v.level },
