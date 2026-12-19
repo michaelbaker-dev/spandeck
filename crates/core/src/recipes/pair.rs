@@ -106,6 +106,9 @@ pub fn process_text(
         ),
     };
     PROCESS
+        // A Windows checkout can include CRLF. Match the entire optional
+        // stage line even there, so an omitted user leaves no marker.
+        .replace("\r\n", "\n")
         .replace("{{user}}", &user_line)
         .replace("{{user_stage}}\n", &user_stage)
         .replace("{{stage_minutes}}", &minutes.to_string())

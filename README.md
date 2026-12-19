@@ -136,6 +136,9 @@ private browser lets Claude Code or Codex receive the provider’s response
 directly. Antigravity uses your device browser and the manual flow.
 You can remember which option comes first for each agent type and station.
 
+On Windows, new pair projects now fill in the optional user stage in
+`PROCESS.md` even if Git checked out the template with Windows line endings.
+
 GitHub Actions now prepares the five platform packages during CI. A tag
 can reuse verified packages for that exact commit. See the
 [release checklist](docs/release/DECISIONS.md).
@@ -962,6 +965,7 @@ is working. To keep it awake whenever spandeckd runs, add `stay_awake = true` to
 | --- | --- |
 | Agent sign-in (0.4.42) | Choose the agent station, this device or manual instructions. The station option depends on the CLI and its return address. |
 | Release preparation (0.4.42) | CI builds five packages. The tag workflow verifies and attests them before publication. |
+| Pair projects (0.4.42) | New process instructions handle both Windows and Unix line endings. |
 | 0.4.41 | Compact touch details and sidebar, reading mode, expandable command and shortcut rows, earlier terminal output after fitting, microphone timer and recording recovery. |
 | More in 0.4.41 | Clipboard protection, local link preservation, safer project registration and task reports, workflow templates and save checks, Antigravity session lookup, activity, handover and storage views. |
 | Daemon | Panes survive client disconnects. An upgrade replaces the daemon in place and keeps every terminal (`spandeck upgrade <binary>`), and undoes itself if the new version fails its health check. After a crash or reboot each agent resumes its conversation by session id. |
@@ -992,6 +996,11 @@ two linked test stations and a wrapped Google link on a simulated phone.
 Live provider approval, MFA, organization SSO,
 macOS launch behavior and physical iPhone and Duo screens still need
 verification. A provider may require a separate browser or device code.
+
+**Windows and clipboard (0.4.42).** The Windows checks cover generated
+pair instructions and stopping an upgraded station. A browser clipboard
+test now waits for Chrome to clear the selection before confirming a
+delayed cut. Manual Windows desktop testing remains outstanding.
 
 **0.4.41.** During candidate testing on Linux ARM64, the 543 workspace tests, 32 focused
 browser and station checks, and five live canary checks passed. The

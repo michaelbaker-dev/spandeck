@@ -83,7 +83,9 @@ jobs:
       - name: Tests (terminal, agents, archive, core, Windows station scenarios)
         run: |
           cargo test -p spandeck-terminal -p spandeck-agents -p spandeck-archive -p spandeck-core -p spandeck-web --no-fail-fast
+          $workspaceExit = $LASTEXITCODE
           cargo test -p spandeck --test windows --test phase1 --no-fail-fast
+          if ($workspaceExit -ne 0 -or $LASTEXITCODE -ne 0) { exit 1 }
       - name: Scenario tests written for Unix (reported, not yet required)
         continue-on-error: true
         run: |

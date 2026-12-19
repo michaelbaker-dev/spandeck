@@ -238,6 +238,8 @@ fn a_station_stopped_on_purpose_is_not_started_again() {
     );
     s.wait_text(&pane, "a-pane");
     let daemon = upgrade(&s);
+    let started_at = spandeck_terminal::sys::process_started(daemon)
+        .expect("the upgraded daemon is running before the stop");
 
     let out = s
         .command(SPANDECK)
@@ -261,7 +263,16 @@ fn a_station_stopped_on_purpose_is_not_started_again() {
         "nothing answers: {}",
         supervisor_log(&s)
     );
-    assert!(!spandeck_terminal::sys::pid_alive(daemon as i32));
+    // A busy runner can reuse the PID while we wait for a restart.
+    // An unrelated process with that PID has a different creation time.
+    if spandeck_terminal::sys::pid_alive(daemon as i32) {
+        let current = spandeck_terminal::sys::process_started(daemon);
+        assert!(
+            current.is_some_and(|t| t != started_at)
+                || !spandeck_terminal::sys::pid_alive(daemon as i32),
+            "the upgraded daemon is still alive after the stop"
+        );
+    }
     let log = supervisor_log(&s);
     assert_eq!(log.matches("started a daemon").count(), 1, "{log}");
     assert!(log.contains("stopped on purpose"), "{log}");

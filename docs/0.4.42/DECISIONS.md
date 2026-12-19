@@ -33,3 +33,15 @@ CI prepares five platform packages in parallel with the checks. The release
 workflow verifies the exact commit and checksums before signing. See the
 [release decisions](../release/DECISIONS.md) for the fallback and the
 operator checklist.
+
+## Release checks on Windows and in Chromium (issues #7 and #8)
+
+A Windows checkout left the optional user stage in the pair template
+unexpanded. Normalize its line endings before filling in either variant.
+Compare the path in the copy test using native path components. Check the
+creation time of a still-live PID when verifying shutdown, because another
+process may have reused it. Both Windows test commands must pass.
+
+Browser input is queued. The delayed clipboard test now confirms that
+Chrome has cleared the selection before finishing the previous cut.
+The production clipboard behavior is unchanged.

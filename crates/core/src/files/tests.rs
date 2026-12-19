@@ -567,7 +567,10 @@ fn a_tree_is_copied_with_its_modes_and_times_and_what_fails_is_listed() {
     );
     assert_eq!(v["state"], json!("done"));
     assert_eq!(v["errors"].as_array().unwrap().len(), 1, "{v}");
-    assert_eq!(v["errors"][0]["path"], json!(s(&from.join("src/run.sh"))));
+    assert_eq!(
+        v["errors"][0]["path"],
+        json!(s(&from.join("src").join("run.sh")))
+    );
     assert_eq!(
         std::fs::read(to.join("src/main.rs")).unwrap(),
         b"fn main() {}"
