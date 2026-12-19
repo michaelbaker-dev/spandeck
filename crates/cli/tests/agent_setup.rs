@@ -1061,7 +1061,7 @@ fn screenshots_of_agent_programs() {
     script(&first, "npm", "true");
     let path = format!("{}:{}:/usr/bin:/bin", first.display(), second.display());
     let s = Station::start_with(
-        "m4-macbook",
+        "example-laptop",
         &format!(
             "[agents.claude]\nprogram = \"{}\"\n",
             t.join("missing").display()
@@ -1294,7 +1294,7 @@ fn an_opencode_pane_is_configured_for_the_model_server_on_its_machine() {
         ])
     );
     // The model new OpenCode panes start with, from Agent setup.
-    let mut setup = bravo.call("setup.get", json!({}));
+    let mut setup = bravo.call("setup.get", json!({}))["setup"].clone();
     setup["defaults"]["opencode"] = json!({"model": "bravo/qwen/coder-27b"});
     bravo.call("setup.set", json!({"setup": setup}));
     let config_of = |s: &Station| {
@@ -1345,8 +1345,283 @@ fn an_opencode_pane_is_configured_for_the_model_server_on_its_machine() {
         args.contains("--standalone") && !args.contains("--model"),
         "{args}"
     );
-    // On the other station: that server answers only on bravo's machine.
+    // That server answers only on bravo's machine. Starting with no
+    // model for a saved choice could send a private prompt elsewhere.
+    let error = alpha
+        .try_call(
+            "pane.spawn",
+            json!({"agent":"opencode","cwd":alpha.root.join("home")}),
+        )
+        .unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("bravo/qwen/coder-27b is unavailable"),
+        "{error}"
+    );
+    let mut reset = alpha.call("setup.get", json!({}))["setup"].clone();
+    reset["defaults"]["opencode"]["model"] = Value::Null;
+    alpha.call("setup.set", json!({"setup":reset}));
     let config = config_of(alpha);
     assert_eq!(config.get("provider"), None, "{config}");
     assert_eq!(config.get("model"), None);
+}
+
+/// #3: a private vision model worked on its host but other stations did
+/// not get the same model, image support, reasoning or loading route.
+#[test]
+#[cfg_attr(windows, ignore = "runs a Unix shell script (/bin/sh)")]
+fn shared_opencode_vision_follows_the_pane_across_stations() {
+    use std::fs;
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let tools = tempfile::tempdir().unwrap();
+    let program = script(
+        tools.path(),
+        "opencode",
+        r#"
+if [ "$1" = --version ]; then echo 2.6.4; exit 0; fi
+printf '%s' "$OPENCODE_CONFIG_CONTENT" > oc-config.json
+echo AGENT-STARTED
+sleep 60"#,
+    );
+    let upstream = std::thread::spawn(move || {
+        let (mut conn, headers) = loop {
+            let (mut conn, _) = listener.accept().unwrap();
+            conn.set_read_timeout(Some(std::time::Duration::from_secs(3)))
+                .unwrap();
+            let mut buf = Vec::new();
+            let mut byte = [0];
+            while !buf.ends_with(b"\r\n\r\n") {
+                conn.read_exact(&mut byte).unwrap();
+                buf.push(byte[0]);
+            }
+            let headers = String::from_utf8(buf).unwrap();
+            if headers.starts_with("GET /v1/models ") {
+                assert!(!headers.to_lowercase().contains("authorization:"));
+                conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"data\":[{\"id\":\"vision\",\"max_model_len\":262144},{\"id\":\"hidden\"}]}").unwrap();
+                continue;
+            }
+            break (conn, headers);
+        };
+        assert!(headers.starts_with("POST /v1/chat/completions "));
+        assert!(!headers.to_lowercase().contains("authorization:"));
+        let len = headers
+            .lines()
+            .find_map(|l| l.strip_prefix("content-length: "))
+            .unwrap()
+            .parse()
+            .unwrap();
+        let mut body = vec![0; len];
+        conn.read_exact(&mut body).unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["model"], "vision");
+        assert_eq!(body["messages"][0]["content"][0]["type"], "image_url");
+        conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: first\n\n").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(140));
+        conn.write_all(b"data: [DONE]\n\n").unwrap();
+    });
+    let fleet = Station::fleet(&["alpha", "bravo"], |name, root| {
+        if name == "bravo" {
+            fs::write(
+                root.join("config/opencode-share.json"),
+                json!({"default":"ssd/alias","providers":{"ssd":{"port":port,"models":["vision"]}}})
+                    .to_string(),
+            )
+            .unwrap();
+            fs::write(root.join("config/opencode-import.json"),json!({
+                "station":"bravo","default":"ssd/alias","providers":{"ssd":{"name":"Internal","npm":"@ai-sdk/openai-compatible",
+                    "options":{"apiKey":"private-example","baseURL":format!("http://127.0.0.1:{port}/v1")},
+                    "models":{"alias":{"id":"vision","name":"Vision","tool_call":true,"limit":{"context":262144,"input":131072,"output":32768},
+                    "modalities":{"input":["text","image"]},"options":{"reasoningEffort":"low","unsafe":"private-example"},
+                    "variants":{"medium":{"reasoningEffort":"low"}}}}}}
+            }).to_string()).unwrap();
+        }
+        (
+            format!("[agents.opencode]\nprogram = \"{program}\"\n"),
+            vec![],
+        )
+    });
+    let (alpha, bravo) = (&fleet[0], &fleet[1]);
+    let view = wait_for("shared OpenCode catalog", 20, || {
+        alpha.call("fleet.refresh", json!({}));
+        let v = alpha.call("setup.get", json!({}));
+        v.to_string().contains("reasoningEffort").then_some(v)
+    });
+    assert!(!view.to_string().contains("private-example"));
+    assert!(!bravo.root.join("config/opencode-import.json").exists());
+    assert!(alpha.root.join("config/agent-setup.json").exists());
+    assert_eq!(view["opencode_default"], "fleet-bravo-ssd/alias");
+    assert_eq!(view["opencode_online"], true);
+    let report = alpha.call("models.saved", json!({}));
+    assert_eq!(report["models"][0]["status"], "available");
+    assert_eq!(report["models"][0]["server_context"], 262144);
+    let mut mismatch = view["setup"].clone();
+    mismatch["opencode_catalog"]["providers"]["ssd"]["models"]["alias"]["limit"]["context"] =
+        json!(1048576);
+    let mut enlarged = alpha.call("setup.set", json!({"setup":mismatch}))["setup"].clone();
+    assert_eq!(
+        alpha.call("models.saved", json!({}))["models"][0]["status"],
+        "saved context exceeds server limit"
+    );
+    enlarged["opencode_catalog"] = view["setup"]["opencode_catalog"].clone();
+    alpha.call("setup.set", json!({"setup":enlarged}));
+    assert!(!report.to_string().contains("hidden"));
+    let config_of = |s: &Station| {
+        let home = s.root.join("home");
+        let pane = s.call("pane.spawn", json!({"agent":"opencode","cwd":home}))["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        s.wait_text(&pane, "AGENT-STARTED");
+        serde_json::from_slice::<Value>(&fs::read(home.join("oc-config.json")).unwrap()).unwrap()
+    };
+    let a = config_of(alpha);
+    let b = config_of(bravo);
+    assert_eq!(a["model"], "fleet-bravo-ssd/alias");
+    assert_eq!(a["model"], b["model"]);
+    let p = &a["provider"]["fleet-bravo-ssd"];
+    assert_eq!(p["models"], b["provider"]["fleet-bravo-ssd"]["models"]);
+    let m = &p["models"]["alias"];
+    assert_eq!(m["attachment"], true);
+    assert_eq!(m["modalities"]["input"], json!(["text", "image"]));
+    assert_eq!(m["limit"]["input"], 131072);
+    assert_eq!(m["variants"]["medium"]["reasoningEffort"], "low");
+    assert!(!p.to_string().contains("private-example"));
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let url=format!("{}/chat/completions",p["options"]["baseURL"].as_str().unwrap());
+        let http=spandeck_core::http::builder().no_proxy().timeout(std::time::Duration::from_secs(10)).build().unwrap();
+        let send=|key:&str,id:&str|http.post(&url).bearer_auth(key).json(&json!({"model":id,"stream":true,"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,YQ=="}}]}]})).send();
+        let key=p["options"]["apiKey"].as_str().unwrap();
+        assert_eq!(send("wrong","vision").await.unwrap().status(),401);
+        assert!(!send(key,"other").await.unwrap().status().is_success());
+        let reply=send(key,"vision").await.unwrap();
+        let status=reply.status();
+        let data=reply.text().await.unwrap();
+        assert!(status.is_success(),"{status} {data}");
+        assert_eq!(data,"data: first\n\ndata: [DONE]\n\n");
+    });
+    upstream.join().unwrap();
+    let stopped = alpha.call("setup.get", json!({}));
+    assert_eq!(stopped["opencode_online"], false);
+    assert_eq!(stopped["opencode_station_online"], true);
+    assert_eq!(
+        stopped["opencode_models"][0]["status"],
+        "server unavailable"
+    );
+    fs::remove_file(bravo.root.join("config/opencode-share.json")).unwrap();
+    assert_eq!(
+        alpha.call("models.saved", json!({}))["models"][0]["status"],
+        "not shared"
+    );
+}
+
+/// An import before the first fleet round used to overwrite newer defaults.
+/// A station upgraded after receiving the same setup stamp could then be
+/// missing the catalog forever. Exercise both cases and a stale removal.
+#[test]
+fn catalog_and_agent_settings_catch_up_independently() {
+    let fleet = Station::fleet(&["alpha", "bravo", "charlie"], |name, root| {
+        let config = root.join("config");
+        if name == "alpha" {
+            std::fs::write(config.join("opencode-import.json"),json!({
+                "station":"alpha","default":"ssd/vision","providers":{"ssd":{"models":{"vision":{}}}}
+            }).to_string()).unwrap();
+        } else {
+            std::fs::write(
+                config.join("agent-setup.json"),
+                json!({
+                    "updated_ms":100,"defaults":{"claude":{"model":"opus"}}
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
+        (String::new(), vec![])
+    });
+    for station in &fleet {
+        wait_for("both revisions on every station", 15, || {
+            station.call("fleet.refresh", json!({}));
+            let s = station.call("setup.get", json!({}))["setup"].clone();
+            (s["opencode_catalog"]["default"] == "ssd/vision"
+                && s["defaults"]["claude"]["model"] == "opus"
+                && s["updated_ms"] == 100)
+                .then_some(())
+        });
+    }
+    let a = &fleet[0];
+    let mut setup = a.call("setup.get", json!({}))["setup"].clone();
+    setup["defaults"]["opencode"] = json!({"model":"fleet-alpha-ssd/missing"});
+    assert!(a
+        .try_call("setup.set", json!({"setup":setup}))
+        .unwrap_err()
+        .message
+        .contains("missing"));
+    setup["defaults"]["opencode"]["model"] = json!("fleet-alpha-ssd/vision");
+    setup = a.call("setup.set", json!({"setup":setup}))["setup"].clone();
+    let stale = setup.clone();
+    setup["opencode_catalog"] = Value::Null;
+    a.call("setup.set", json!({"setup":setup}));
+    for station in &fleet {
+        wait_for("catalog removal", 15, || {
+            station.call("fleet.refresh", json!({}));
+            let s = station.call("setup.get", json!({}))["setup"].clone();
+            (s["opencode_catalog"].is_null()
+                && s["defaults"]["opencode"]["model"].is_null()
+                && s["opencode_updated_ms"].as_u64() > stale["opencode_updated_ms"].as_u64())
+            .then_some(())
+        });
+    }
+    assert!(a.try_call("setup.set", json!({"setup":stale})).is_err());
+}
+
+/// The catalog and choice must survive a cold start without the model
+/// station. Saving another default offline must preserve all profiles.
+#[test]
+#[ignore = "merge tier: real browser, saved catalog and offline station"]
+fn the_deck_keeps_an_offline_opencode_catalog() {
+    use common::browser::Page;
+    let mut s = Station::not_started("guest", "");
+    std::fs::write(s.root.join("config/opencode-import.json"),json!({
+        "station":"host","default":"ssd/vision","providers":{"ssd":{
+            "models":{"vision":{"modalities":{"input":["text","image"]}},"other":{"name":"Other"}}
+        }}
+    }).to_string()).unwrap();
+    s.launch();
+    let page = Page::open(&s, 1400, 900);
+    page.wait("Agent setup","(b => b ? (b.click(), true) : false)([...document.querySelectorAll('.topbar button')].find(b => b.innerText === 'Agent setup'))");
+    page.wait("the saved offline vision model",r#"
+        document.querySelector('.dialog [aria-label="OpenCode model"]')?.options.length===3 &&
+        document.querySelector('.dialog').textContent.includes('host offline') &&
+        [...document.querySelectorAll('.dialog button')].some(b=>b.innerText==='Test vision' && !b.hidden)"#);
+    page.js(r#"(() => {
+        const el=document.querySelector('.dialog [aria-label="OpenCode model"]');
+        el.value='fleet-host-ssd/other';
+        el.dispatchEvent(new Event('change',{bubbles:true}));
+        if ([...document.querySelectorAll('.dialog button')].some(b=>b.innerText==='Test vision' && !b.hidden)) throw Error('text-only model');
+        [...document.querySelectorAll('.dialog button')].find(b=>b.innerText==='Save for every station').click();return true;
+    })()"#);
+    wait_for("model default saved offline", 10, || {
+        let v = s.call("setup.get", json!({}));
+        (v["setup"]["defaults"]["opencode"]["model"] == "fleet-host-ssd/other"
+            && v["opencode_models"].as_array()?.len() == 2)
+            .then_some(())
+    });
+    page.wait("setup closed", "!document.querySelector('.dialog')");
+    page.wait("reopen setup","(b => b ? (b.click(), true) : false)([...document.querySelectorAll('.topbar button')].find(b => b.innerText === 'Agent setup'))");
+    page.wait("remove saved profiles", "(b => b ? (b.click(), true) : false)([...document.querySelectorAll('.dialog button')].find(b=>b.innerText==='Remove saved models'))");
+    page.wait(
+        "removal pending",
+        "document.querySelector('.dialog').textContent.includes('Saving will remove')",
+    );
+    assert!(s.call("setup.get", json!({}))["setup"]["opencode_catalog"].is_object());
+    assert_eq!(page.js("([...document.querySelectorAll('.dialog button')].find(b=>b.innerText==='Save for every station').click(), true)"),json!(true));
+    wait_for("removed saved profiles", 10, || {
+        let v = s.call("setup.get", json!({}));
+        (v["setup"]["opencode_catalog"].is_null()
+            && v["setup"]["defaults"]["opencode"]["model"].is_null()
+            && v["opencode_models"] == json!([]))
+        .then_some(())
+    });
 }

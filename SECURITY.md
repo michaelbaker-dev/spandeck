@@ -495,7 +495,7 @@ days, not hours.
   acting for itself, no read-only caller), and the deck shows it as text. Read it before
   you share it: it does say which agent programs you have, their versions, and what is
   not set up.
-- **Local models** (5 Dec 2026). A station asks its own machine's model-server ports
+- **Automatic model discovery** (5 Dec 2026). A station asks its own machine's model-server ports
   (`127.0.0.1`, and the same ports at its own Tailscale address) for their list of
   models, and no other machine unless you name an address in `[local_models]`. No key
   is stored or sent. What a model server says is data: an id is used only if it is made
@@ -506,6 +506,20 @@ days, not hours.
   Studio's own command on the station that has the model, and never unloads anything.
   A model server that listens on your tailnet has no login of its own: every device on
   the tailnet can use it, with or without spandeck.
+
+- **Shared OpenCode models** (0.4.43, issue #3). Agent setup stores
+  model metadata locally and syncs it across the fleet. A separate local
+  `opencode-share.json` grants access to specific model IDs on loopback
+  ports. A signed peer can request a listing of the granted models
+  (`models.status`) or send prompts and embedded images (`models.chat`).
+  The serving station selects the port from its grant and uses fixed
+  paths on IPv4 loopback without redirects or proxy settings. The client
+  pane uses a credential scoped to its provider and active pane. The
+  serving station receives no model API key. The catalog contains no
+  credentials, executable plugins or endpoint URLs. Only the owner can
+  request the saved-model report or run the vision check. Removing a
+  grant stops new requests through Spandeck. Any direct access you
+  provide to the server remains independent of these controls.
 
 ## Known limits
 

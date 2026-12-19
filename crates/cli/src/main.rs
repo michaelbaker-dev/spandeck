@@ -1852,7 +1852,12 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
             }
         }
         Cmd::Models { cmd: None } => {
-            let v = c.call("fleet.view", json!({}))?;
+            let mut v = c.call("fleet.view", json!({}))?;
+            match c.call("models.saved", json!({})) {
+                Ok(saved) => v["saved"] = saved,
+                Err(e) if e.to_string().contains("not available") => (),
+                Err(e) => return Err(e.into()),
+            }
             show(j, &v, models_words);
         }
         Cmd::Models {
@@ -2374,6 +2379,19 @@ fn models_words(v: &Value) -> String {
             .collect()
     };
     let mut out = vec![];
+    for m in v["saved"]["models"].as_array().into_iter().flatten() {
+        let context = m["server_context"]
+            .as_u64()
+            .map(|n| format!(" · server window {n}"))
+            .unwrap_or_default();
+        out.push(format!(
+            "Saved · {} · {} ({}) · {}{context}",
+            plain(&v["saved"]["station"]),
+            plain(&m["name"]),
+            plain(&m["id"]),
+            plain(&m["status"])
+        ));
+    }
     for s in v["stations"].as_array().into_iter().flatten() {
         for server in s["local_models"]["servers"]
             .as_array()

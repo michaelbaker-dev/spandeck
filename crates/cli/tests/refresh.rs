@@ -95,6 +95,11 @@ fn one_answer_says_what_the_seven_lists_say() {
         ("look", "look.get", json!({})),
         ("prefs", "prefs.get", json!({})),
     ];
+    // The prompt reaches the archive independently of the permission
+    // hook. Its first usage update is a real change to the pane (#9).
+    wait_for("the prompt counted before the idle snapshot", 10, || {
+        (a.pane(&pane)["usage"]["turns"] == 1).then_some(())
+    });
     // The agent is waiting for its answer, so nothing is changing.
     let whole = a.call("deck.snapshot", json!({"docs": true}));
     for (section, method, params) in &lists {
@@ -120,7 +125,9 @@ fn one_answer_says_what_the_seven_lists_say() {
     for (section, _, _) in &lists {
         assert!(
             again[*section].is_null(),
-            "{section} had not changed: {again}"
+            "{section} changed from {} to {}",
+            whole[*section],
+            again[*section]
         );
     }
     // The approval is answered: the approvals changed, and the pane, and

@@ -78,6 +78,7 @@ pub mod made;
 pub mod manage;
 pub mod memory;
 pub mod messages;
+mod modelshare;
 pub mod modelswitch;
 pub mod names;
 pub mod newrelease;

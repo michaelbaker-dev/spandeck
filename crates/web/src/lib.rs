@@ -359,6 +359,10 @@ pub async fn start(daemon: Daemon) -> anyhow::Result<Vec<SocketAddr>> {
         clocks: Default::default(),
     };
     let app = Router::new()
+        .route(
+            "/api/models/{provider}/v1/chat/completions",
+            post(model_chat),
+        )
         .route("/api/rpc", post(http_rpc))
         .route("/api/peer/rpc", post(peer_rpc))
         .route("/api/peer/relay/{station}/rpc", post(relay_rpc))
@@ -485,6 +489,60 @@ impl<S: Sync> axum::extract::FromRequestParts<S> for Via {
     ) -> Result<Self, Self::Rejection> {
         Ok(Via(parts.extensions.get::<tls::Secure>().is_some()))
     }
+}
+
+/// The OpenAI-compatible adapter is only for a local OpenCode pane.
+/// Never expose a browser cookie, the pane token or a provider key upstream.
+async fn model_chat(
+    State(web): State<Web>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(provider): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> axum::response::Response {
+    if !addr.ip().is_loopback()
+        || headers.contains_key(header::ORIGIN)
+        || origin_ok(&web, &headers, false, false).is_err()
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(bearer) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|h| h.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+    else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let (chat, status, sse) = match web.daemon.open_model_chat(bearer, &provider, body).await {
+        Ok(r) => r,
+        Err(e) if e.code() == "denied" => return StatusCode::UNAUTHORIZED.into_response(),
+        Err(e) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({"error":{"message":e.to_string()}})),
+            )
+                .into_response()
+        }
+    };
+    let stream = futures_util::stream::try_unfold(chat, |mut chat| async move {
+        chat.chunk()
+            .await
+            .map(|data| data.map(|bytes| (bytes, chat)))
+    });
+    let mime = if sse {
+        "text/event-stream"
+    } else {
+        "application/json"
+    };
+    (
+        StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        Body::from_stream(stream),
+    )
+        .into_response()
 }
 
 /// The page a browser's request came from.
@@ -3844,14 +3902,17 @@ mod tests {
         let hosts: Vec<String> = [
             "100.64.0.1:7391",
             "100.64.0.1:7392",
-            "spark2.tail0.ts.net:7392",
-            "spark2.tail0.ts.net:*",
+            "alpha.tail0.ts.net:7392",
+            "alpha.tail0.ts.net:*",
         ]
         .map(String::from)
         .to_vec();
         let decks = vec![
-            ("http://100.64.0.2:7391".to_string(), "m4".to_string()),
-            ("https://m4.tail0.ts.net:7392".to_string(), "m4".to_string()),
+            ("http://100.64.0.2:7391".to_string(), "bravo".to_string()),
+            (
+                "https://bravo.tail0.ts.net:7392".to_string(),
+                "bravo".to_string(),
+            ),
         ];
         let refused = Err((StatusCode::FORBIDDEN, "cross-origin requests are refused"));
         let at =
@@ -3871,8 +3932,8 @@ mod tests {
         );
         assert_eq!(
             at(
-                "Spark2.tail0.ts.net:7392",
-                Some("https://spark2.tail0.ts.net:7392"),
+                "Alpha.tail0.ts.net:7392",
+                Some("https://alpha.tail0.ts.net:7392"),
                 true,
                 None
             ),
@@ -3882,8 +3943,8 @@ mod tests {
         // station sees the plain port: as before.
         assert_eq!(
             at(
-                "spark2.tail0.ts.net",
-                Some("https://spark2.tail0.ts.net"),
+                "alpha.tail0.ts.net",
+                Some("https://alpha.tail0.ts.net"),
                 false,
                 None
             ),
@@ -3892,8 +3953,8 @@ mod tests {
         // On the TLS port a page that is not https is not this deck.
         assert_eq!(
             at(
-                "spark2.tail0.ts.net:7392",
-                Some("http://spark2.tail0.ts.net:7392"),
+                "alpha.tail0.ts.net:7392",
+                Some("http://alpha.tail0.ts.net:7392"),
                 true,
                 None
             ),
@@ -3903,22 +3964,22 @@ mod tests {
         // allows it (`/api/ws`, `/api/ping`), on either port.
         for secure in [false, true] {
             let host = if secure {
-                "spark2.tail0.ts.net:7392"
+                "alpha.tail0.ts.net:7392"
             } else {
                 "100.64.0.1:7391"
             };
             assert_eq!(
                 at(host, Some("http://100.64.0.2:7391"), secure, Some(&decks)),
-                Ok(Page::Deck("m4".into()))
+                Ok(Page::Deck("bravo".into()))
             );
             assert_eq!(
                 at(
                     host,
-                    Some("https://M4.tail0.ts.net:7392"),
+                    Some("https://Bravo.tail0.ts.net:7392"),
                     secure,
                     Some(&decks)
                 ),
-                Ok(Page::Deck("m4".into()))
+                Ok(Page::Deck("bravo".into()))
             );
         }
         // Where it does not (`/api/rpc`, `/api/device/*`, `/api/font`,
@@ -3938,9 +3999,9 @@ mod tests {
             "https://example.com",
             "http://100.64.0.2:8080",
             "https://100.64.0.2:7391",
-            "http://m4.tail0.ts.net:7392",
-            "https://m4.tail0.ts.net:7392.example.com",
-            "https://m4.tail0.ts.net",
+            "http://bravo.tail0.ts.net:7392",
+            "https://bravo.tail0.ts.net:7392.example.com",
+            "https://bravo.tail0.ts.net",
             "null",
         ] {
             assert_eq!(

@@ -10,6 +10,9 @@ use base64::Engine;
 use common::*;
 use serde_json::{json, Value};
 
+use spandeck_terminal::sys::WINDOWS;
+
+const SHELL: &str = if WINDOWS { "cmd.exe" } else { "/bin/sh" };
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0";
 const PAGE: &[u8] = b"<!doctype html><script>document.title = 'ran'</script>";
 
@@ -344,7 +347,16 @@ fn a_stations_files_are_the_owners_and_a_download_never_runs_in_the_page() {
             .as_u16()
     });
     assert_eq!(other_origin, 403);
-    assert_eq!(get(&rt, &s, "path=/no/such/file", Some(&token)).status, 404);
+    assert_eq!(
+        get(
+            &rt,
+            &s,
+            &format!("path={}", enc(&dir.join("no-such-file"))),
+            Some(&token)
+        )
+        .status,
+        404
+    );
     assert_eq!(
         get(&rt, &s, &format!("path={}", enc(&dir)), Some(&token)).status,
         400
@@ -398,7 +410,7 @@ fn a_pane_is_moved_to_another_folder_and_stays_there() {
     std::fs::write(home.join("a-file"), b"x").unwrap();
     let sh = s.call(
         "pane.spawn",
-        json!({"program": "/bin/sh", "name": "sh", "cwd": home}),
+        json!({"program": SHELL, "name": "sh", "cwd": home}),
     )["id"]
         .as_str()
         .unwrap()
@@ -406,7 +418,7 @@ fn a_pane_is_moved_to_another_folder_and_stays_there() {
     // Not a folder: refused, and the shell is still the same shell.
     s.call(
         "pane.send_text",
-        json!({"pane": sh, "text": "echo still-$((40+2))"}),
+        json!({"pane": sh, "text": if WINDOWS {"echo still-4^2"} else {"echo still-$((40+2))"}}),
     );
     s.wait_text(&sh, "still-42");
     for bad in [home.join("a-file"), home.join("nowhere"), "relative".into()] {
@@ -426,13 +438,19 @@ fn a_pane_is_moved_to_another_folder_and_stays_there() {
     assert_eq!(moved["cwd"], json!(there));
     s.call(
         "pane.send_text",
-        json!({"pane": sh, "text": "echo in:$(pwd -P | tr a-z A-Z)"}),
+        json!({"pane": sh, "text": if WINDOWS {"echo in:%CD%"} else {"echo in:$(pwd -P | tr a-z A-Z)"}}),
     );
-    let real = std::fs::canonicalize(&there).unwrap();
-    s.wait_text(
-        &sh,
-        &format!("in:{}", real.display().to_string().to_uppercase()),
-    );
+    let expected = if WINDOWS {
+        // cmd prints a drive path. canonicalize would add a verbatim prefix.
+        there.display().to_string()
+    } else {
+        std::fs::canonicalize(&there)
+            .unwrap()
+            .display()
+            .to_string()
+            .to_uppercase()
+    };
+    s.wait_text(&sh, &format!("in:{expected}"));
     let logged = s.log("pane.restarted");
     assert_eq!(logged[0]["data"]["cwd"], json!(there), "{logged:?}");
     assert_eq!(logged[0]["data"]["moved_from"], json!(home));
@@ -518,7 +536,7 @@ fn nothing_a_pane_works_in_is_deleted_renamed_or_moved() {
     std::fs::write(a.join("free.txt"), b"x").unwrap();
     let sh = s.call(
         "pane.spawn",
-        json!({"program": "/bin/sh", "name": "builder", "cwd": a.join("b")}),
+        json!({"program": SHELL, "name": "builder", "cwd": a.join("b")}),
     )["id"]
         .as_str()
         .unwrap()

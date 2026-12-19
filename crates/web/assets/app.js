@@ -1437,7 +1437,7 @@ function joinName(r, boxes, preset) {
       r.clash ? 'Letters, digits, - _ and . only. It takes the name as it joins.' : r.tailscale ? `It calls itself ${r.name}; Tailscale calls that machine ${r.tailscale}.` : null));
 }
 
-// "RTX6000 and rtx6000 differ only by capitals": a fleet from before names
+// "ALPHA and alpha differ only by capitals": a fleet from before names
 // had to differ keeps working as it did, and one quiet line offers to end
 // the doubt.
 function twinsLine() {
@@ -1807,12 +1807,9 @@ function commandDialog(st, pane) {
 // them. Everything a program or a station said (an error line, a path, a
 // command, what an updater printed) is put in as text.
 //
-// The owner, 17 Nov 2026, from an iPhone: "I picked update all on
-// m4-MacBook, no feedback, don't know if it's doing it, if it worked, don't
-// know if the version listed is the latest or not"; and "I can't press
-// update twice in a row, it should grey out until the update process is
-// complete". So (DECISIONS.md, "Agent programs: every action says what it
-// did"):
+// Show progress and the resulting version on phones. Disable a repeated
+// update while the first one is running. See DECISIONS.md.
+// Agent programs report each action.
 // - An update or install is a job its station keeps (`job` in each row of
 //   `agents.status`). What a row shows, and whether its buttons are greyed,
 //   comes from that record, not from this page's memory: it is the same on
@@ -2244,6 +2241,49 @@ async function setupPanel() {
       const sName = h('input', { placeholder: 'name', 'aria-label': 'Skill name' });
       const sDesc = h('input', { placeholder: 'When the agent should use it (one line)', 'aria-label': 'Skill description' });
       const sBody = h('textarea', { rows: 5, placeholder: 'The instructions (the body of SKILL.md)', 'aria-label': 'Skill content' });
+      const oc = setup.opencode_catalog;
+      const ocModel = () => {
+        const picked = setup.defaults.opencode?.model || '';
+        const models = view.opencode_models || [];
+        if (!oc) return def('opencode', 'model', 'provider/model');
+        const fallback = models.find(m => m.id === view.opencode_default);
+        const select = h('select', { 'aria-label': 'OpenCode model', style: { maxWidth: 'min(40vw, 22rem)', minWidth: '0', width: '100%' },
+          onchange: e => { setup.defaults.opencode ||= {}; setup.defaults.opencode.model = e.target.value || null; } },
+          h('option', { value: '', selected: !picked }, fallback ? 'Default · ' + fallback.name : 'OpenCode default'),
+          picked && !models.some(m => m.id === picked) ? h('option', { value: picked, selected: true }, picked + ' (unavailable)') : null,
+          models.map(m => h('option', { value: m.id, selected: picked === m.id }, m.name + ' · ' + m.says + (m.status ? ' · ' + m.status : ''))));
+        const result = h('small', { role: 'status' });
+        const test = h('button', { type: 'button', class: 'mini', onclick: async () => {
+          const model = select.value || view.opencode_default;
+          const colors = ['red', 'yellow', 'blue', 'green'];
+          const canvas = document.createElement('canvas');
+          canvas.width = 512; canvas.height = 256;
+          const ctx = canvas.getContext('2d'), expected = [];
+          for (let x = 0; x < canvas.width; x += 128) {
+            const color = colors.splice(Math.floor(Math.random() * colors.length), 1)[0];
+            expected.push(color);
+            ctx.fillStyle = color === 'green' ? '#00ff00' : color;
+            ctx.fillRect(x, 0, 128, 256);
+          }
+          test.disabled = select.disabled = true;
+          result.textContent = 'Testing a generated picture…';
+          try {
+            const { answer } = await api.call('models.vision', { model, png: canvas.toDataURL() });
+            const read = answer.toLowerCase().match(/[a-z]+/g) || [];
+            result.textContent = read.join() === expected.join() ? 'Vision passed' : 'Could not verify the color order';
+          } catch (e) { result.textContent = e.message; }
+          finally { test.disabled = select.disabled = false; }
+        } }, 'Test vision');
+        const sync = () => {
+          const m = models.find(m => m.id === (select.value || view.opencode_default));
+          test.hidden = !m?.vision || !m.id.startsWith('fleet-');
+          test.disabled = !!m?.status && m.status !== 'available';
+          result.textContent = m ? (m.status || '') + (m.server_context ? ' · server limit ' + m.server_context + ' tokens' : '') : 'Missing model. Choose another model.';
+        };
+        select.addEventListener('change', sync);
+        sync();
+        return h('div', { class: 'col' }, select, test, result);
+      };
       const def = (agent, key, placeholder) => h('input', { placeholder, value: setup.defaults[agent]?.[key] || '', 'aria-label': `${agent} ${key}`,
         oninput: (e) => { setup.defaults[agent] ||= {}; setup.defaults[agent][key] = e.target.value.trim() || null; } });
       return h('div', {},
@@ -2274,9 +2314,18 @@ async function setupPanel() {
         h('h3', {}, 'Defaults for new agent panes'),
         h('table', { class: 'table' },
           h('thead', {}, h('tr', {}, h('th', {}, 'Agent'), h('th', {}, 'Model'), h('th', {}, 'Effort'), h('th', {}, 'Installed here'), h('th', {}, 'Running here'))),
-          h('tbody', {}, view.agents.map(a => h('tr', {}, h('td', {}, a.name), h('td', {}, def(a.agent, 'model', 'default')), h('td', {}, def(a.agent, 'effort', 'default')),
+          h('tbody', {}, view.agents.map(a => h('tr', {}, h('td', {}, a.name), h('td', {}, a.agent === 'opencode' ? ocModel() : def(a.agent, 'model', 'default')), h('td', {}, a.agent === 'opencode' ? 'Model preset' : def(a.agent, 'effort', 'default')),
             h('td', { class: 'muted' }, a.installed_version || ({ missing: 'not installed', broken: 'installed but not working', no_answer: 'installed, version not known' })[a.health] || 'installed, version not read'),
             h('td', {}, a.running.length ? a.running.map(r => h('span', { class: 'chip ' + (r.state === 'needs_you' ? 'warn' : ''), title: r.needs_reason || '' }, r.name)) : h('span', { class: 'muted' }, 'none')))))),
+        oc ? h('div', { class: 'row' },
+          h('span', { class: view.opencode_online ? 'muted small' : 'warn-text small' },
+            'OpenCode models saved in Agent setup · ' + oc.station + (view.opencode_station_online ? ' online. Availability is shown for each model.' : ' offline. Your selection is saved.')),
+          h('button', { type: 'button', class: 'mini', onclick: () => {
+            setup.opencode_catalog = null;
+            if (setup.defaults.opencode?.model?.startsWith('fleet-')) setup.defaults.opencode.model = null;
+            draw();
+          } }, 'Remove saved models')) : setup.opencode_catalog === null ?
+          h('p', { class: 'warn-text small' }, 'Saving will remove the shared OpenCode catalog from every station. Cancel to keep it.') : null,
         h('p', { class: 'muted small' }, 'Agents that are already running keep their settings. To change them now, use "Run a command in agents" (for example /model opus).'),
         h('h3', {}, 'Permission mode for new agent panes'),
         h('p', { class: 'muted small perm-rule' }, 'How far each program goes without asking you. It applies to panes started from now on, on every station of the fleet; panes that are running keep what they were started with. A station running an older spandeck may ignore it.'),
@@ -3213,8 +3262,7 @@ function addMachineDialog(target) {
   const closeBtn = (label = 'Close') => h('button', { onclick: () => d.close() }, label);
   // Said under the user name, before anything is tapped.
   // The station is named with why it is the one: the stations of a fleet
-  // are peers, and this one acts only because the page is open on it (the
-  // owner, 17 Nov 2026: "It sound like spark2 is some master machine").
+  // are peers. This one acts because the page is open on it.
   const here = () => `${info.station} (the station this page is open on)`;
   const userHint = (name, does) => `${here()} connects to ${name} over SSH as this user${does}. If ${name} asks for a password you will be asked for it next; it is used for that one connection and not kept. With Tailscale SSH or an SSH key that already lets ${info.station} in, none is asked.`;
   // A machine with no Tailscale is not in the list, and never will be.
@@ -3869,7 +3917,7 @@ function agentRows(st, p, depth = 0, seen = new Set()) {
   return rows;
 }
 
-// An address in a message ("dev", "proj/dev", "p-123@spark2") to the pane it names.
+// An address in a message ("dev", "proj/dev", "p-123@alpha") to the pane it names.
 // What comes after an @ is a station, or (between linked projects) a project.
 // `among` are the projects on screen: a bare name that is one pane's name
 // among them is that pane, which is how a message to a linked project resolves.
@@ -4357,7 +4405,7 @@ function leafPane(lay, n) {
   return panesOf(st).find(p => !p.exited && (p.project || null) === project && p.name === n.pane) || null;
 }
 // A leaf's name within its layout, short where it can be: "dev",
-// "web/logs" (another project), "spark2:web/logs" (another station),
+// "web/logs" (another project), "alpha:web/logs" (another station),
 // "#p-01abc" (a pane in no project).
 function leafRef(lay, n) {
   const st = lay.station ? (n.station && n.station !== lay.station ? n.station : '') : (n.station || '');

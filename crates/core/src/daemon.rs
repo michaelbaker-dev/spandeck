@@ -604,6 +604,7 @@ pub struct Inner {
     pub perf: Arc<crate::perf::Perf>,
     /// The model servers found on this machine (localmodels.rs).
     pub local_models: Mutex<Value>,
+    pub(crate) model_streams: crate::modelshare::Streams,
     /// The largest window worked out for each LM Studio model here.
     pub local_fits: Mutex<std::collections::HashMap<String, crate::localmodels::Fit>>,
     /// What the local Tailscale client last said of key expiry.
@@ -838,6 +839,7 @@ impl Daemon {
             held: Default::default(),
             link: Default::default(),
             local_models: Mutex::new(json!({"servers": []})),
+            model_streams: Default::default(),
             local_fits: Default::default(),
             quit: tokio::sync::Notify::new(),
         }));
@@ -853,6 +855,9 @@ impl Daemon {
         // Before anything is restored or served: is this station's name
         // the one it last ran under (rename.rs)?
         daemon.rename_started();
+        if let Err(e) = daemon.import_opencode() {
+            tracing::warn!(%e,"OpenCode import was not completed");
+        }
         if !adopted {
             // Restore first, serve afterwards: no deck ever sees this
             // station with its panes missing.
@@ -1055,6 +1060,11 @@ impl Daemon {
         spawn(&self.perf, local("upkeep", 10_000), move |n| {
             d.restore_alive();
             d.expire_signins();
+            // A client that disconnected is no longer pulling its stream.
+            d.model_streams
+                .lock()
+                .unwrap()
+                .retain(|_, (at, _)| at.elapsed() < Duration::from_secs(40));
             // Each pane's guard, on a thread of its own (it reads the
             // orders files): what a hook does while this daemon is away,
             // and by its age, for how long it has been (guard.rs).
@@ -1389,7 +1399,7 @@ impl Daemon {
                 extra.extend(opts.model_args.iter().cloned());
                 extra.extend(opts.args.iter().cloned());
                 if agent == AgentKind::OpenCode {
-                    self.opencode_model_arg(&mut extra, &mut agent_env);
+                    self.opencode_model_arg(&mut extra, &mut agent_env)?;
                 }
                 own_review = extra.iter().any(|a| a == "--approve-for-me");
                 if resume.is_none() && opts.resume_last {
@@ -3560,6 +3570,7 @@ impl Daemon {
     }
 
     pub fn info(&self) -> Value {
+        let setup = self.setup();
         let panes = self.list_panes();
         let count = |s: AgentState| {
             panes
@@ -3638,7 +3649,7 @@ impl Daemon {
             // What this station's release host said of the newest spandeck
             // (newrelease.rs): a public version number, or why not.
             "update": self.update_brief(),
-            "setup": {"updated_ms": self.setup().updated_ms},
+            "setup": {"updated_ms": setup.updated_ms, "opencode_updated_ms": setup.opencode_updated_ms},
             "deck": {"updated_ms": self.deck().updated_ms},
             // Said only by a station that keeps the look document: one that
             // does not say it is never sent a copy.
@@ -3757,7 +3768,7 @@ mod tests {
             pane("p-5", "shell", None),
             pane("p-6", "shell", None),
         ];
-        let find = |name: &str, own: Option<&str>| by_name(&panes, name, own, "spark2");
+        let find = |name: &str, own: Option<&str>| by_name(&panes, name, own, "alpha");
         assert_eq!(find("critic", Some("hero3")), Ok(Some(2)));
         assert_eq!(find("critic", Some("pairtest")), Ok(Some(0)));
         // None of that name in its own project: the station's, if one.
@@ -3766,8 +3777,8 @@ mod tests {
         assert_eq!(find("nobody", Some("hero3")), Ok(None));
         // The owner, and a pane of a project that has no critic.
         let both = vec![
-            "hero3/critic@spark2".to_string(),
-            "pairtest/critic@spark2".to_string(),
+            "hero3/critic@alpha".to_string(),
+            "pairtest/critic@alpha".to_string(),
         ];
         assert_eq!(find("critic", None), Err(both.clone()));
         assert_eq!(find("critic", Some("other")), Err(both));
@@ -3775,7 +3786,7 @@ mod tests {
         // Two panes that one address would name are told apart by id.
         assert_eq!(
             find("shell", None),
-            Err(vec!["p-5@spark2".to_string(), "p-6@spark2".to_string()])
+            Err(vec!["p-5@alpha".to_string(), "p-6@alpha".to_string()])
         );
     }
 }

@@ -483,7 +483,7 @@ impl Daemon {
                 .insert(name.to_string(), Tool::from_server(&server));
             Ok(())
         })?;
-        self.setup_set(setup, by, true).await?;
+        self.setup_set(setup, by, true, false).await?;
         Ok(true)
     }
 
@@ -578,7 +578,7 @@ impl Daemon {
             if setup.mcp_servers.remove(name).is_none() {
                 return Err(invalid(format!("there is no tool called {name}")));
             }
-            self.setup_set(setup, by, true).await?;
+            self.setup_set(setup, by, true, false).await?;
             return Ok(json!({"station": self.station, "removed": name, "from_setup": true}));
         }
         let doc = self.tools_edit(by, "remove", |doc| {

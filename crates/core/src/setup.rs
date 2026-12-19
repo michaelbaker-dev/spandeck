@@ -68,6 +68,11 @@ pub struct AgentSetup {
     pub skills: BTreeMap<String, Skill>,
     /// Keyed by agent: "claude", "codex", "antigravity".
     pub defaults: BTreeMap<String, AgentDefaults>,
+    /// Shared model metadata, independent of the serving station's uptime.
+    #[serde(skip_serializing_if = "Value::is_null")]
+    pub opencode_catalog: Value,
+    // Independent of updated_ms. A nonzero stamp with no catalog is a removal.
+    pub opencode_updated_ms: u64,
     /// Which stations' changes this copy holds (sync.rs).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub changes: crate::sync::Changes,
@@ -86,8 +91,27 @@ fn applies(agents: &[String], kind: AgentKind) -> bool {
     agents.is_empty() || agents.iter().any(|a| a == kind.as_str())
 }
 
+pub(crate) static SETUP_WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 impl AgentSetup {
+    // Before the two revisions were separated only copies which actually
+    // contain a catalog can vouch for having seen it.
+    pub(crate) fn catalog_stamp(&self) -> u64 {
+        if self.opencode_updated_ms == 0 && !self.opencode_catalog.is_null() {
+            self.updated_ms.max(1)
+        } else {
+            self.opencode_updated_ms
+        }
+    }
+
     pub fn validate(&self) -> std::result::Result<(), String> {
+        if !self.opencode_catalog.is_null()
+            && crate::modelshare::catalog(&self.opencode_catalog).as_ref()
+                != Some(&self.opencode_catalog)
+        {
+            return Err("invalid shared OpenCode catalog".into());
+        }
+
         if !crate::sync::changes_ok(&self.changes) {
             return Err("the record of changes is not one".into());
         }
@@ -289,10 +313,12 @@ impl Daemon {
     }
 
     pub fn setup(&self) -> AgentSetup {
-        std::fs::read(self.setup_file())
+        let mut setup: AgentSetup = std::fs::read(self.setup_file())
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        setup.opencode_updated_ms = setup.catalog_stamp();
+        setup
     }
 
     /// Does this station write into the agents' own settings under the
@@ -435,24 +461,19 @@ impl Daemon {
             json!({"mcp": servers, "skills": {"paths": [skills.display().to_string()]}});
         // The model servers this station can reach, each a provider named
         // for its machine (localmodels.rs). With none, nothing is added.
-        let providers = self.opencode_local_providers();
+        let mut providers = self.opencode_local_providers();
+        let shared = self.shared_providers(&mut providers, token, &setup.opencode_catalog);
+        // Validate after the pane override is known. Dropping an absent
+        // default here would let OpenCode silently choose another provider.
+        if let Some(model) = setup
+            .defaults
+            .get("opencode")
+            .and_then(|d| d.model.clone())
+            .or(shared)
+        {
+            config["model"] = json!(model);
+        }
         if providers.as_object().is_some_and(|p| !p.is_empty()) {
-            // The model new OpenCode panes start with, when Agent setup
-            // names one of these.
-            let wanted = setup
-                .defaults
-                .get("opencode")
-                .and_then(|d| d.model.clone())
-                .filter(|m| {
-                    m.split_once('/').is_some_and(|(provider, model)| {
-                        providers[provider]["models"].get(model).is_some()
-                    })
-                });
-            if let Some(model) = wanted {
-                // Not loaded yet: loaded now, by the station that has it.
-                self.opencode_model_ready(&model, "a new OpenCode pane");
-                config["model"] = json!(model);
-            }
             config["provider"] = providers;
         }
         config
@@ -624,7 +645,7 @@ impl Daemon {
             json!({"mcp_servers": setup.mcp_servers.len(), "skills": setup.skills.len(), "problems": problems}),
         );
         Ok(
-            json!({"station": self.station, "ok": true, "updated_ms": setup.updated_ms, "problems": problems}),
+            json!({"station": self.station, "ok": true, "updated_ms": setup.updated_ms, "opencode_updated_ms":setup.opencode_updated_ms, "problems": problems}),
         )
     }
 
@@ -634,21 +655,67 @@ impl Daemon {
     /// stamp of the copy the editor opened. If the setup here has been
     /// changed since (at this station or another), saving would undo that
     /// change, so it is refused and the owner opens the setup again. A
-    /// caller that sends no stamp (0) replaces whatever is here, as before.
-    pub async fn setup_set(&self, mut setup: AgentSetup, by: &str, fleet: bool) -> Result<Value> {
+    /// legacy caller that sends neither stamp replaces ordinary settings as before.
+    fn setup_save(&self, setup: &mut AgentSetup, by: &str, edit_catalog: bool) -> Result<Value> {
+        let _writer = SETUP_WRITER.lock().unwrap();
         let mine = self.setup();
-        if setup.updated_ms != 0 && setup.updated_ms < mine.updated_ms {
+        if (setup.updated_ms != 0 || setup.opencode_updated_ms != 0)
+            && setup.updated_ms < mine.updated_ms
+        {
             return Err(invalid(format!(
                 "not saved: the agent setup was changed ({}) after you opened it. Open it again and make your change there.",
                 mine.updated_by
             )));
+        }
+        if !edit_catalog {
+            setup.opencode_catalog = mine.opencode_catalog.clone();
+        } else if setup.opencode_updated_ms != mine.opencode_updated_ms {
+            return Err(invalid(
+                "OpenCode models changed. Reopen Agent setup before saving.",
+            ));
+        }
+        setup.opencode_updated_ms = mine.opencode_updated_ms;
+        if setup.opencode_catalog != mine.opencode_catalog {
+            setup.opencode_updated_ms = self.sync_stamp("opencode", mine.opencode_updated_ms);
+            if setup.opencode_catalog.is_null() {
+                if let Some(d) = setup.defaults.get_mut("opencode") {
+                    if d.model.as_deref().is_some_and(|m| m.starts_with("fleet-")) {
+                        d.model = None;
+                    }
+                }
+            }
+        }
+        if let Some(selected) = setup
+            .defaults
+            .get("opencode")
+            .and_then(|d| d.model.as_deref())
+            .filter(|m| m.starts_with("fleet-"))
+        {
+            let mut providers = json!({});
+            self.shared_providers(&mut providers, "", &setup.opencode_catalog);
+            if !selected
+                .split_once('/')
+                .is_some_and(|(provider, id)| providers[provider]["models"].get(id).is_some())
+            {
+                return Err(invalid(format!("OpenCode model {selected} is missing. Choose another model or reset the default.")));
+            }
         }
         setup.updated_ms = self.sync_stamp("setup", mine.updated_ms);
         // The record is this station's, not the editor's.
         setup.changes = mine.changes.clone();
         self.sync_mark(&mut setup.changes, mine.updated_ms, setup.updated_ms);
         setup.updated_by = format!("{by} at {}", self.station);
-        let mut results = vec![self.setup_apply(&setup, by)?];
+        self.setup_apply(setup, by)
+    }
+
+    pub async fn setup_set(
+        &self,
+        mut setup: AgentSetup,
+        by: &str,
+        fleet: bool,
+        edit_catalog: bool,
+    ) -> Result<Value> {
+        let mut results = vec![self.setup_save(&mut setup, by, edit_catalog)?];
         if fleet {
             // Every station at the same time, each within its own five
             // seconds: the answer waits for the slowest, not for the sum.
@@ -674,6 +741,8 @@ impl Daemon {
                             "it kept the setup it has"
                         },
                     }),
+                    Ok(v) if setup.opencode_updated_ms > 0 && v["opencode_updated_ms"] != setup.opencode_updated_ms =>
+                        json!({"station":peer.station,"ok":false,"pending":true,"why":"OpenCode catalog not confirmed. Check the station version and refresh."}),
                     Ok(v) => v.clone(),
                     Err(e) => json!({"station": peer.station, "ok": false, "why": e}),
                 };
@@ -688,16 +757,36 @@ impl Daemon {
     }
 
     /// Another station offering its copy. Accepted only if it is newer.
-    pub fn setup_push(&self, setup: AgentSetup, from: &str) -> Result<Value> {
-        self.sync_saw("setup", setup.updated_ms);
+    pub fn setup_push(&self, mut setup: AgentSetup, from: &str) -> Result<Value> {
+        let _writer = SETUP_WRITER.lock().unwrap();
         let mine = self.setup();
-        if setup.updated_ms <= mine.updated_ms {
+        setup.opencode_updated_ms = setup.catalog_stamp();
+        self.sync_saw("setup", setup.updated_ms);
+        self.sync_saw("opencode", setup.opencode_updated_ms);
+        let newer = setup.updated_ms > mine.updated_ms;
+        let models_newer = setup.opencode_updated_ms > mine.opencode_updated_ms;
+        if !newer && !models_newer {
             return Ok(
-                json!({"station": self.station, "ok": true, "kept": "this station's copy is as new or newer", "updated_ms": mine.updated_ms}),
+                json!({"station":self.station,"ok":true,"kept":"this station's copy is as new or newer","updated_ms":mine.updated_ms,"opencode_updated_ms":mine.opencode_updated_ms}),
             );
         }
-        self.sync_replaced("setup", &mine.changes, &setup.changes);
-        let out = self.setup_apply(&setup, from)?;
+        if !newer {
+            let catalog = setup.opencode_catalog;
+            let stamp = setup.opencode_updated_ms;
+            setup = mine;
+            setup.opencode_catalog = catalog;
+            setup.opencode_updated_ms = stamp;
+        } else {
+            self.sync_replaced("setup", &mine.changes, &setup.changes);
+            if !models_newer {
+                setup.opencode_catalog = mine.opencode_catalog;
+                setup.opencode_updated_ms = mine.opencode_updated_ms;
+            }
+        }
+        let mut out = self.setup_apply(&setup, from)?;
+        if !newer {
+            out["kept"] = json!("kept local settings, updated OpenCode catalog");
+        }
         self.emit(
             "setup.updated",
             None,
@@ -714,7 +803,10 @@ impl Daemon {
             .pointer("/setup/updated_ms")
             .and_then(|v| v.as_u64())
             .unwrap_or(0);
-        if mine.updated_ms == 0 || peer.state != "online" || theirs >= mine.updated_ms {
+        let needs_catalog = peer.info["setup"]["opencode_updated_ms"]
+            .as_u64()
+            .is_some_and(|stamp| stamp < mine.opencode_updated_ms);
+        if peer.state != "online" || (theirs >= mine.updated_ms && !needs_catalog) {
             return;
         }
         let r = self
@@ -725,8 +817,7 @@ impl Daemon {
             .await;
     }
 
-    pub fn setup_view(&self) -> Value {
-        let setup = self.setup();
+    pub fn setup_view(&self, setup: &AgentSetup) -> Value {
         let agents: Vec<Value> = spandeck_agents::catalogue::all()
             .iter()
             .map(|entry| {
@@ -741,7 +832,8 @@ impl Daemon {
                 json!({"agent": k, "name": k.display(), "installed_version": probe.version, "health": probe.health, "running": panes})
             })
             .collect();
-        json!({"station": self.station, "setup": setup, "agents": agents})
+        let preferred = self.shared_providers(&mut json!({}), "", &setup.opencode_catalog);
+        json!({"station": self.station, "setup": setup, "agents": agents, "opencode_models":self.opencode_model_choices(&setup.opencode_catalog), "opencode_default":preferred})
     }
 
     /// Type a command (for example `/compact` or `/model opus`) into running

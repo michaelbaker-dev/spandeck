@@ -2348,7 +2348,7 @@ fn a_terminal_does_not_jump_to_the_top_of_its_history() {
     let program = s.root.join("again.sh");
     std::fs::write(
         &program,
-        "draw() { printf '\\033[2J\\033[3J\\033[H'; case \"$1\" in 0.*) sleep \"$1\";; esac; seq -f 'line %g' 1 300; printf 'drawn %s> ' \"$1\"; }\n\
+        "draw() { if [ \"$1\" = three ]; then sleep 0.08; fi; printf '\\033[2J\\033[3J\\033[H'; case \"$1\" in 0.*) sleep \"$1\";; esac; if [ \"$1\" = three ]; then seq -f 'line %g' 1 100; sleep 0.2; seq -f 'line %g' 101 300; else seq -f 'line %g' 1 300; fi; printf 'drawn %s> ' \"$1\"; }\n\
          trap 'draw \"$(stty size)\"' WINCH\n\
          draw first\n\
          while :; do if read -r word; then draw \"$word\"; fi; done\n",
@@ -2378,7 +2378,7 @@ fn a_terminal_does_not_jump_to_the_top_of_its_history() {
     // terminal `t` and its lines `b`.
     let until = |page: &Page, t: &str, what: &str, pane: &str, word: &str, also: &str| {
         let seen = || {
-            page.js(&format!("(t => (b => JSON.stringify({{ last: b.getLine(b.baseY + b.cursorY).translateToString(true), baseY: b.baseY, viewportY: b.viewportY, rows: t.term.rows, cols: t.term.cols, following: t.following, top: t.body.scrollTop }}))(t.term.buffer.active))({t})")).to_string()
+            page.js(&format!("(t => (b => JSON.stringify({{ last: b.getLine(b.baseY + b.cursorY).translateToString(true), baseY: b.baseY, viewportY: b.viewportY, rows: t.term.rows, cols: t.term.cols, following: t.following, top: t.body.scrollTop, before: window.scrollSample, live: t._metrics?.().liveTop }}))(t.term.buffer.active))({t})")).to_string()
         };
         wait_for_or(what, 10, seen, || {
             let word = if word.is_empty() {
@@ -2512,13 +2512,32 @@ fn a_terminal_does_not_jump_to_the_top_of_its_history() {
     // Earlier output is read: afterwards the view is no further from the end
     // than it was, whether the wipe and the lines come together or apart.
     for word in ["three", "0.2"] {
+        // A marker from the previous swipe is still present until
+        // _settled runs for this one. Measure only the new reading position.
+        assert_eq!(
+            phone.js(&format!(
+                "(window.previousRead = {T}._read, window.scrollSample = null, true)"
+            )),
+            json!(true)
+        );
         phone.touch_drag(&format!("{T}.body"), 0.0, 300.0, 16);
         let back = phone.wait(
             "earlier output on the phone",
-            &format!("(t => !t.following && !!t._read && t._metrics().liveTop - t.body.scrollTop > 200 && t._metrics().liveTop - t.body.scrollTop)({T})"),
+            &format!(
+                r#"(t => {{
+                const now = performance.now(), top = t.body.scrollTop, sample = window.scrollSample;
+                const back = t._metrics().liveTop - top;
+                if (!sample || sample.top !== top || sample.back !== back) {{
+                    window.scrollSample = {{ top, back, at: now }};
+                    return false;
+                }}
+                return now - sample.at >= 200 && !t.following && !!t._read &&
+                    t._read !== window.previousRead && !t._gest && top > 0 && back > 200 && back;
+            }})({T})"#
+            ),
         );
         type_word(&narrow, word);
-        let near = format!("b.viewportY === b.baseY && t.hist.lines > 200 && t._metrics().liveTop - t.body.scrollTop <= {back} + 1");
+        let near = format!("b.viewportY === b.baseY && t.hist.lines > 200 && !t.following && Math.abs(t._metrics().liveTop - t.body.scrollTop - {back}) <= 1");
         until(
             &phone,
             T,

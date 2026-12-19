@@ -219,7 +219,14 @@ impl Daemon {
             let newer_elsewhere = self.fleet.peers().iter().any(|p| {
                 p.state == "online" && p.station != peer.station && stamp(p) > Some(theirs)
             });
-            if theirs > self.sync_stamp_here(doc) && !newer_elsewhere {
+            let catalog_newer = doc == "setup"
+                && peer.info["setup"]["opencode_updated_ms"]
+                    .as_u64()
+                    .is_some_and(|stamp| {
+                        self.sync_saw("opencode", stamp);
+                        stamp > self.setup().opencode_updated_ms
+                    });
+            if catalog_newer || (theirs > self.sync_stamp_here(doc) && !newer_elsewhere) {
                 self.sync_pull_from(&peer.station, doc).await;
             }
         }

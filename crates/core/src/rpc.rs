@@ -19,6 +19,127 @@ use crate::project::PaneSlot;
 use crate::relay::SendMark;
 use crate::rids::{Begin, Kept, Retry, StopBegin};
 
+/// A capability for one chat, never an arbitrary URL or peer RPC.
+/// The web adapter can only consume subsequent frames of this response.
+pub struct ModelChat {
+    daemon: Daemon,
+    station: String,
+    next: Option<Value>,
+}
+
+impl Daemon {
+    pub async fn open_model_chat(
+        &self,
+        bearer: &str,
+        provider: &str,
+        body: Value,
+    ) -> Result<(ModelChat, u16, bool)> {
+        if !self.list_panes().iter().any(|p| {
+            if !constant_eq(&crate::modelshare::access(&p.token, provider), bearer) {
+                return false;
+            }
+            let m = p.meta.lock().unwrap();
+            m.agent == AgentKind::OpenCode && m.exit.is_none()
+        }) {
+            return Err(Error::Denied("invalid model credential".into()));
+        }
+        self.start_model_chat(provider, body).await
+    }
+
+    /// An owner can check a saved model before choosing it. The page
+    /// supplies a small picture. Only the page knows the expected answer.
+    async fn check_vision(&self, model: &str, png: &str) -> Result<Value> {
+        if png.len() > 64000 || !png.starts_with("data:image/png;base64,iVBOR") {
+            return Err(invalid("expected a small PNG"));
+        }
+        let (provider, alias) = model
+            .split_once('/')
+            .ok_or_else(|| invalid("choose a saved model"))?;
+        let mut providers = json!({});
+        self.shared_providers(&mut providers, "", &self.setup().opencode_catalog);
+        let entry = &providers[provider]["models"][alias];
+        if entry["attachment"] != true {
+            return Err(invalid("choose a saved model with image input"));
+        }
+        let request = json!({"model":entry["id"],"stream":false,"temperature":0,"max_tokens":256,
+        "chat_template_kwargs":{"enable_thinking":false},
+        "messages":[{"role":"user","content":[
+            {"type":"text","text":"List the vertical stripe colors in order from left to right. Return only a comma-separated list of color names."},
+            {"type":"image_url","image_url":{"url":png}}
+        ]}]});
+        let (mut chat, status, _) = self.start_model_chat(provider, request).await?;
+        if status != 200 {
+            return Err(invalid(format!("The model returned HTTP {status}")));
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = chat.chunk().await? {
+            bytes.extend_from_slice(&chunk);
+            if bytes.len() > 128 * 1024 {
+                return Err(invalid("vision test response too large"));
+            }
+        }
+        let reply: Value =
+            serde_json::from_slice(&bytes).map_err(|_| invalid("invalid vision test response"))?;
+        Ok(
+            json!({"answer":reply.pointer("/choices/0/message/content").and_then(Value::as_str).unwrap_or("").chars().take(128).collect::<String>()}),
+        )
+    }
+
+    async fn start_model_chat(
+        &self,
+        provider: &str,
+        body: Value,
+    ) -> Result<(ModelChat, u16, bool)> {
+        let (station, key) =
+            self.model_destination(provider, body["model"].as_str().unwrap_or(""))?;
+        let mut chat = ModelChat {
+            daemon: self.clone(),
+            station,
+            next: None,
+        };
+        let frame = chat.fetch(json!({"provider":key,"body":body})).await?;
+        let status = frame["status"].as_u64().unwrap_or(502) as u16;
+        let sse = frame["sse"] == true;
+        chat.next = Some(frame);
+        Ok((chat, status, sse))
+    }
+}
+
+impl ModelChat {
+    async fn fetch(&self, params: Value) -> Result<Value> {
+        if self.station == self.daemon.station {
+            self.daemon.model_frame(&self.station, params).await
+        } else {
+            self.daemon
+                .fleet
+                .call_bulk(
+                    &self.station,
+                    "models.chat",
+                    params,
+                    Duration::from_secs(300),
+                )
+                .await
+                .map_err(|why| invalid(format!("Model station {}: {why}", self.station)))
+        }
+    }
+
+    pub async fn chunk(&mut self) -> Result<Option<Vec<u8>>> {
+        let Some(mut frame) = self.next.take() else {
+            return Ok(None);
+        };
+        if frame.get("data").is_none() {
+            frame = self.fetch(frame).await?;
+        }
+        let data = base64::engine::general_purpose::STANDARD
+            .decode(frame["data"].as_str().unwrap_or(""))
+            .map_err(|_| invalid("bad model frame"))?;
+        if let Some(id) = frame["next"].as_str() {
+            self.next = Some(json!({"next":id}));
+        }
+        Ok(Some(data))
+    }
+}
+
 /// Methods an agent in a pane may call. Everything else needs the user.
 /// Agents never get anything that administers a station.
 const AGENT_METHODS: &[&str] = &[
@@ -90,6 +211,8 @@ const PEER_METHODS: &[&str] = &[
     // loaded at the largest window that fits, for a pane of its own
     // (localmodels.rs). `models.load` itself stays the owner's.
     "models.want",
+    "models.chat",
+    "models.status",
     "sync.pull",
     "prefs.push",
     // A station offering its copy of the tools document (tooldoc.rs).
@@ -2587,6 +2710,13 @@ impl Daemon {
             // Load one of this machine's LM Studio models at the largest
             // window that fits in the memory free now (localmodels.rs).
             "models.load" => self.local_model_load(s(&params, "model")?, by).await?,
+            "models.status" => self.model_status().await?,
+            "models.saved" => self.saved_models(&self.setup()).await,
+            "models.chat" => self.model_frame(by, params).await?,
+            "models.vision" => {
+                self.check_vision(s(&params, "model")?, s(&params, "png")?)
+                    .await?
+            }
             "models.want" => self.local_model_want(s(&params, "model")?, by).await?,
             // This station's links, for its own deck.
             "link.view" => self.link_list(),
@@ -2795,9 +2925,27 @@ impl Daemon {
 
             "setup.get" => {
                 let d = self.clone();
-                tokio::task::spawn_blocking(move || d.setup_view())
-                    .await
-                    .map_err(|e| invalid(e.to_string()))?
+                let setup = self.setup();
+                let snapshot = setup.clone();
+                let (view, status) = tokio::join!(
+                    tokio::task::spawn_blocking(move || d.setup_view(&snapshot)),
+                    self.saved_models(&setup)
+                );
+                let mut view = view.map_err(|e| invalid(e.to_string()))?;
+                view["opencode_station_online"] = status["online"].clone();
+                let mut available = false;
+                for m in view["opencode_models"].as_array_mut().into_iter().flatten() {
+                    if let Some(saved) = status["models"]
+                        .as_array()
+                        .and_then(|a| a.iter().find(|v| v["id"] == m["id"]))
+                    {
+                        m["status"] = saved["status"].clone();
+                        m["server_context"] = saved["server_context"].clone();
+                        available |= m["status"] == "available";
+                    }
+                }
+                view["opencode_online"] = json!(available);
+                view
             }
             "setup.set" => {
                 let setup: crate::setup::AgentSetup = p(params
@@ -2807,7 +2955,13 @@ impl Daemon {
                     .get("fleet")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(true);
-                self.setup_set(setup, by, fleet).await?
+                self.setup_set(
+                    setup,
+                    by,
+                    fleet,
+                    params["setup"].get("opencode_catalog").is_some(),
+                )
+                .await?
             }
             // ------------------------------------------------------ the deck
             // Global layouts and pins, the same on every station. The owner's
@@ -3913,8 +4067,16 @@ mod tests {
         assert!(allowed(Authority::Owner, "models.load") && !reads("models.load"));
         // A station may ask another to have ready a model that one serves
         // to the fleet (7 Dec 2026); an agent may not.
+        assert!(allowed(Authority::Peer, "models.chat"));
+        assert!(allowed(Authority::Peer, "models.status"));
+        for who in [Authority::Peer, Authority::Agent, Authority::ReadOnly] {
+            assert!(!allowed(who, "models.vision"));
+            assert!(!allowed(who, "models.saved"));
+        }
         assert!(allowed(Authority::Peer, "models.want") && !reads("models.want"));
         for who in [Authority::Agent, Authority::ReadOnly] {
+            assert!(!allowed(who, "models.chat"));
+            assert!(!allowed(who, "models.status"));
             assert!(!allowed(who, "models.want"), "{who:?}");
         }
         assert_eq!(class("link.unlock", &json!({"name": "x"})), Class::Never);

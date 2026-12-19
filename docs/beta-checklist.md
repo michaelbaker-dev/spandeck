@@ -10,6 +10,16 @@ Things automation checks poorly. Run on the fleet after `scripts/check.sh` and
 - [ ] One delegated task with a review loop completes end to end
 - [ ] `spandeck doctor` is clean on every station
 
+## Phone terminal and saved models (0.4.43)
+
+- [ ] While reading earlier terminal output, let a program clear and redraw
+  its scrollback in two batches. Check the reading position, scroll again
+  during a redraw, and check that **New output** returns to the live prompt.
+- [ ] Check **Agent setup** against `spandeck models` on a second station.
+  Try an image model and an unavailable model. Restart the test station
+  offline and verify the catalog and selection. Use a disposable fleet
+  for removal and mixed-version tests.
+
 ## Agent sign-in (0.4.42, issue #6)
 
 - [ ] On a test account, open a new Claude Code pane and request sign-in.

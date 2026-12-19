@@ -43,15 +43,14 @@ every station, and passes what you do on to the one it is for.
 [Usage and cost](#usage-and-cost) · [From your phone](#from-your-phone) ·
 [What it does](#what-it-does) · [Not verified](#not-verified) · [More documents](#more-documents)
 
-Read [the project decisions](DECISIONS.md), the [0.4.41 supplement](docs/0.4.41/DECISIONS.md) and the [0.4.42 supplement](docs/0.4.42/DECISIONS.md) before changing anything. These decisions take precedence over other documents.
+Read [the project decisions](DECISIONS.md), the [0.4.41 supplement](docs/0.4.41/DECISIONS.md), the [0.4.42 supplement](docs/0.4.42/DECISIONS.md) and the [0.4.43 supplement](docs/0.4.43/DECISIONS.md) before changing anything. These decisions take precedence over other documents.
 
 ## Status
 
-**0.4.42** is the stable release. Run `spandeck update` on the station
-serving the Control Deck and on the stations running your agents. Reload
-the deck. To enable the new browser choice for an existing Claude Code or
-Codex session, restart its pane when convenient. To roll back, run
-`spandeck update v0.4.41`.
+**0.4.43** is the stable release. Run `spandeck update` on the station
+serving the Control Deck, the station serving your models and each station
+running OpenCode. Reload the deck. Start a new pane to pick up the saved
+models. To roll back, run `spandeck update v0.4.42`.
 
 Spandeck is built on one Linux arm64 machine and tested there and in CI on
 macOS, Linux and Windows, and is in daily use on a fleet of Linux machines, Macs and one
@@ -128,6 +127,18 @@ To update a station without losing its terminals: install the new release, then
 the station goes back to the one it was running and keeps every terminal.
 
 ## The Control Deck
+
+### What's new in 0.4.43
+
+- [Save OpenCode models](docs/shared-models.md) once for the fleet. Each
+  synced station keeps its own copy. Importing a catalog preserves newer
+  settings on other stations. An upgraded station can recover missing
+  models even when its other settings are up to date.
+- Check availability in **Agent setup** or with `spandeck models`. Check
+  image input with **Test vision**. A missing selection stops launch
+  before OpenCode can choose a different provider.
+- Keep your reading position on a phone when a terminal clears its history
+  and redraws it in batches.
 
 ### What's new in 0.4.42
 
@@ -796,12 +807,22 @@ A station looks, once a minute, for model servers on its own machine (LM Studio,
 Ollama, oMLX and the like: anything that answers `/v1/models` on the ports they use)
 and tells the fleet what it found. `spandeck models` lists each machine's servers and
 models: each model's window, whether it is loaded, and whether it can be used from
-other stations (a server that listens only on `127.0.0.1` serves the panes of its own
-station).
+other stations. Automatic discovery keeps a server bound to loopback local.
+
+**Shared OpenCode models (0.4.43).** [Save a catalog](docs/shared-models.md)
+once in Spandeck. In **Agent setup**, choose the OpenCode default and use
+**Test vision** on an image-capable model. Every synced station keeps the
+profile even if the serving station goes offline. The serving station must
+be online to run the model. Its local allowlist controls which models it
+serves. An oMLX server can keep listening on loopback. Agent setup and
+`spandeck models` check availability for each saved model, including
+permissions and the server's reported context limit. A missing saved
+model stops launch and tells you how to choose another. **Remove saved
+models** clears the catalog when you save for every station.
 
 An **OpenCode** pane is configured for them by itself. Every model server the pane's
 station can reach is a provider named for its machine, with all of its models, so a
-model is `rtx6000/qwen3.8-27b`; they appear in OpenCode's own model picker. Your own
+model is `alpha/qwen3.8-27b`; they appear in OpenCode's own model picker. Your own
 OpenCode settings are not written to. The model new OpenCode panes start with is set
 under Agent setup; the Model button of a pane starts that pane alone on another.
 
@@ -980,14 +1001,34 @@ is working. To keep it awake whenever spandeckd runs, add `stay_awake = true` to
 | Performance | One page for the fleet, the same from any station: a sentence per station, request and link timings, restarts and why, clocks that differ, and each machine's Tailscale key expiry with warnings at 14, 7, 3 and 1 day. |
 | Files | A file browser for every station: preview, upload, download, a trash, copies between stations. |
 | Tools and roles | Tools for agents installed and versioned across the fleet; a role library whose prompts you can read and change. |
-| Local models | Model servers on your machines are found, and OpenCode panes are configured for them. |
+| Local models | Automatic discovery and, in 0.4.43, a saved OpenCode catalog, per-model availability, image support and private inference across stations. |
 | Web browser | A browser on a station, shown and used in a pane of the deck: address box, mouse, keyboard, copy and paste, uploads from your device, downloads to the station and on to your device, and the page's sound with its picture as one stream when you turn it on. For you alone; no agent has it. |
 | Looks | Themes for the deck, a layout or a pane. |
-| Phone | The whole deck on a phone, saved to the home screen, with a conversation view, dictation and failover to another station. |
+| Phone | The whole deck on a phone, saved to the home screen, with a conversation view, dictation, failover and, in 0.4.43, position recovery across terminal redraws. |
 | Windows | A Windows PC is a full station (not code-signed yet). |
 | Agent setup | MCP servers, skills and default model and effort, set once and applied on every station; run a command (`/login`, `/model …`) in one agent or all of them. |
 
 ## Not verified
+
+**Shared OpenCode models (0.4.43).** Tested OpenCode on two Linux arm64
+stations over Tailscale with a real macOS oMLX backend reached through a
+temporary SSH forward from the serving test station. Both read text-free
+images. The guest kept its six profiles over an offline restart and answered
+again after reconnecting. Two Linux machines also read generated images
+directly through both live oMLX model routes. Separate guest and serving
+test stations also passed an OpenCode image request on each route with a
+temporary loopback adapter to that backend. Tested profile recovery
+after upgrade, an import from a stale station, and offline starts with the
+import file removed. Running the new serving daemon directly on macOS,
+a Windows client, and a cold load from external storage remain unverified.
+
+**Phone terminal (0.4.43).** Tested split and delayed history redraws
+with touch emulation in Chromium on Linux. The CI jobs use a simulated
+phone. A physical phone check remains outstanding.
+
+**Windows scenarios (0.4.43).** The file and idle snapshot checks passed
+on Linux. The Windows CI job reports the native command shell, path and
+snapshot scenarios separately from its required suite.
 
 **Agent sign-in (0.4.42).** Tested browser requests from the Linux
 Claude Code and Codex CLIs and the printed Google link from Antigravity

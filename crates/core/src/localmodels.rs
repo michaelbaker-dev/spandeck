@@ -365,6 +365,10 @@ pub fn opencode_providers(station: &str, own: &Value, others: &[(String, Value)]
                     continue;
                 };
                 let mut model = json!({"name": id});
+                if m["vision"] == true {
+                    model["attachment"] = json!(true);
+                    model["modalities"] = json!({"input":["text","image"],"output":["text"]});
+                }
                 // The window it has: the one it is loaded with; else the
                 // largest that fits in the memory that is free; else its
                 // largest. (What OpenCode is told must be what the server
@@ -486,15 +490,22 @@ impl Daemon {
         self.local_models.lock().unwrap().clone()
     }
 
-    async fn local_models_ask(&self, http: &reqwest::Client, url: &str) -> Option<Value> {
-        let got = http.get(url).timeout(ASK).send().await.ok()?;
+    pub(crate) async fn local_models_ask(
+        &self,
+        http: &reqwest::Client,
+        url: &str,
+    ) -> Option<Value> {
+        let mut got = http.get(url).timeout(ASK).send().await.ok()?;
         if !got.status().is_success() {
             return None;
         }
         // A megabyte is far more than any such list.
-        let raw = got.bytes().await.ok()?;
-        if raw.len() > 1_000_000 {
-            return None;
+        let mut raw = vec![];
+        while let Some(chunk) = got.chunk().await.ok()? {
+            if raw.len() + chunk.len() > 1_000_000 {
+                return None;
+            }
+            raw.extend_from_slice(&chunk);
         }
         serde_json::from_slice(&raw).ok()
     }
@@ -840,31 +851,62 @@ impl Daemon {
     /// such flag, so it is taken out and named in the settings the pane
     /// is started with. One of this machine's own that is not loaded is
     /// loaded at the largest window that fits.
-    pub(crate) fn opencode_model_arg(&self, args: &mut Vec<String>, env: &mut [(String, String)]) {
-        let mut model = None;
+    pub(crate) fn opencode_model_arg(
+        &self,
+        args: &mut Vec<String>,
+        env: &mut [(String, String)],
+    ) -> crate::daemon::Result<()> {
+        use crate::daemon::invalid;
+        let mut selected = None;
         while let Some(at) = args.iter().position(|a| a == "--model") {
-            let taken: Vec<String> = args.drain(at..(at + 2).min(args.len())).collect();
-            model = taken.get(1).cloned().or(model);
+            args.remove(at);
+            if at == args.len() {
+                return Err(invalid("missing OpenCode model"));
+            }
+            selected = Some(args.remove(at));
         }
-        let Some(model) = model.filter(|m| id_ok(m) && m.contains('/')) else {
-            return;
+        let Some((_, value)) = env.iter_mut().find(|(k, _)| k == "OPENCODE_CONFIG_CONTENT") else {
+            return Err(invalid("missing OpenCode settings"));
         };
-        for (name, value) in env.iter_mut() {
-            if name != "OPENCODE_CONFIG_CONTENT" {
-                continue;
-            }
-            if let Ok(mut config) = serde_json::from_str::<Value>(value) {
-                config["model"] = json!(model);
-                *value = config.to_string();
-            }
+        let mut config: Value =
+            serde_json::from_str(value).map_err(|_| invalid("invalid OpenCode settings"))?;
+        // An explicit native provider can be defined in OpenCode's own
+        // settings. Saved Spandeck choices and shared aliases must resolve here.
+        let explicit = selected.is_some();
+        let Some(model) = selected.or_else(|| config["model"].as_str().map(String::from)) else {
+            return Ok(());
+        };
+        if !id_ok(&model)
+            || !model.split_once('/').is_some_and(|(provider, id)| {
+                (explicit
+                    && !provider.starts_with("fleet-")
+                    && !provider.is_empty()
+                    && !id.is_empty()
+                    && config["provider"].get(provider).is_none())
+                    || config["provider"][provider]["models"].get(id).is_some()
+            })
+        {
+            return Err(invalid(format!("OpenCode model {model} is unavailable. Reconnect its station or choose another model in Agent setup.")));
         }
-        self.opencode_model_ready(&model, "a pane's own model");
+        if model.starts_with("fleet-") {
+            config["small_model"] = json!(model);
+            config["enabled_providers"] = json!(config["provider"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .collect::<Vec<_>>());
+        }
+        config["model"] = json!(model);
+        *value = config.to_string();
+        self.opencode_model_ready(&model, "a new OpenCode pane");
+        Ok(())
     }
 
     /// The models a pane on this station may be started on, for the
     /// deck's chooser: `<provider>/<model>`, and what is known of each.
-    pub(crate) fn opencode_model_choices(&self) -> Vec<Value> {
-        let providers = self.opencode_local_providers();
+    pub(crate) fn opencode_model_choices(&self, catalog: &Value) -> Vec<Value> {
+        let mut providers = self.opencode_local_providers();
+        self.shared_providers(&mut providers, "", catalog);
         let mut out = vec![];
         for (provider, p) in providers.as_object().into_iter().flatten() {
             for (id, m) in p["models"].as_object().into_iter().flatten() {
@@ -872,7 +914,13 @@ impl Daemon {
                     Some(n) => format!("{} · a window of {n} tokens", text(&p["name"], 80)),
                     None => text(&p["name"], 80),
                 };
-                out.push(json!({"id": format!("{provider}/{id}"), "name": id, "says": says}));
+                let vision = m["attachment"] == true;
+                let says = if vision {
+                    format!("{says} · images")
+                } else {
+                    says
+                };
+                out.push(json!({"id": format!("{provider}/{id}"), "name": text(&m["name"],128), "says": says, "vision":vision}));
             }
         }
         out
@@ -1094,13 +1142,13 @@ mod tests {
             "models": [{"id": "hidden"}],
         }]});
         let providers = opencode_providers(
-            "RTX6000",
+            "ALPHA",
             &own,
-            &[("Spark One".into(), reachable), ("mac".into(), local_only)],
+            &[("Beta One".into(), reachable), ("mac".into(), local_only)],
         );
         let names: Vec<&String> = providers.as_object().unwrap().keys().collect();
-        assert_eq!(names, ["rtx6000", "spark-one"]);
-        let mine = &providers["rtx6000"];
+        assert_eq!(names, ["alpha", "beta-one"]);
+        let mine = &providers["alpha"];
         assert_eq!(mine["npm"], json!("@ai-sdk/openai-compatible"));
         assert_eq!(
             mine["options"]["baseURL"],
@@ -1115,7 +1163,7 @@ mod tests {
             mine["models"]["gpt-oss-20b"],
             json!({"name": "gpt-oss-20b"})
         );
-        let theirs = &providers["spark-one"];
+        let theirs = &providers["beta-one"];
         assert_eq!(
             theirs["options"]["baseURL"],
             json!("http://100.64.0.9:8000/v1")

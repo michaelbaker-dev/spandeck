@@ -852,7 +852,7 @@ impl Daemon {
             // OpenCode's are the models of the fleet's own machines that
             // this station can reach (localmodels.rs).
             "models": match meta.agent {
-                spandeck_agents::AgentKind::OpenCode => self.opencode_model_choices(),
+                spandeck_agents::AgentKind::OpenCode => self.opencode_model_choices(&self.setup().opencode_catalog),
                 _ if !listed.is_empty() => listed.iter().map(|m| json!({"id": m.id, "name": m.name, "says": m.says, "efforts": m.efforts})).collect(),
                 _ => menu.models.iter().map(|m| json!({"id": m.id, "name": m.name, "says": m.says})).collect::<Vec<_>>(),
             },

@@ -161,11 +161,27 @@ export class PaneTerm {
     // a wheel, a finger, the scrollbar, a key. The lines that were read are
     // gone. The library's own handling of the sequence comes after this.
     this.term.parser.registerCsiHandler({ final: 'J' }, (params) => {
-      if (params[0] === 3) { this._wiped = true; this._keepEnd(); }
+      if (params[0] === 3) {
+        // The browser clamps scrollTop when the history briefly empties.
+        // Keep a reader's distance from the prompt across a split redraw.
+        if (this.flow && !this.following && !this._alt && this.hist.lines && !this._redraw) {
+          const live = this._metrics().liveTop;
+          this._redraw = { live, top: this.body.scrollTop };
+          // A genuine clear may have no replacement rows.
+          clearTimeout(this._redrawTimer);
+          this._redrawTimer = setTimeout(() => {
+            if (!this._redraw) return;
+            this._redraw = null;
+            this._scrolled();
+          }, 1500);
+        }
+        this._wiped = true;
+        this._keepEnd();
+      }
       return false;
     });
     this.term.onScroll(() => this._keepEnd());
-    const byHand = () => { this._wiped = false; this._viewSet = false; this._hand = performance.now(); };
+    const byHand = () => { this._redraw = null; this._wiped = false; this._viewSet = false; this._hand = performance.now(); };
     for (const kind of ['wheel', 'touchstart', 'pointerdown', 'keydown']) this.el.addEventListener(kind, byHand, { capture: true, passive: true });
     // Copy and paste by the keys of the device. Cmd-C and Cmd-V on a Mac
     // need nothing here. Elsewhere Ctrl+Shift+C copies what is selected and
@@ -805,6 +821,7 @@ export class PaneTerm {
 
   // Back to the live screen (the button, and anything typed).
   toEnd() {
+    this._redraw = null;
     this.following = true;
     this.pill.hidden = true;
     // What was kept only for the reader goes now.
@@ -834,6 +851,7 @@ export class PaneTerm {
     if (alt !== this._alt) {
       // A full-screen program has no history of ours to show: the element
       // holds its screen alone, and a drag is passed on to it (`_drive`).
+      this._redraw = null;
       this._alt = alt;
       this.body.classList.toggle('alt', alt);
       this._drive(alt);
@@ -846,6 +864,19 @@ export class PaneTerm {
     const got = this.hist.sync();
     // The terminal's own lines stay at their end: it is never scrolled.
     if (!alt && t.buffer.active.viewportY !== t.buffer.active.baseY) t.scrollToBottom();
+    const redraw = this._redraw;
+    if (got && redraw) {
+      if (got < 0 && this._fetched) this._offerEarlier();
+      this._bottom();
+      const live = this._metrics().liveTop;
+      // The command echo can add a row just before the wipe. When the
+      // same line fits again, never shift it up to compensate for the echo.
+      const growth = live - redraw.live;
+      this.body.scrollTop = live > redraw.top ? redraw.top + Math.max(0, growth) : Math.max(0, redraw.top + growth);
+      if (live >= redraw.live) this._redraw = null;
+      this._scrolled();
+      return got;
+    }
     if (got < 0) {
       // What was fetched from the station went with the old rows.
       if (this._fetched) this._offerEarlier();
@@ -903,7 +934,7 @@ export class PaneTerm {
   _scrolled() {
     if (this.disposed) return;
     const m = this._metrics(), top = this.body.scrollTop;
-    const end = top >= Math.min(m.liveTop, m.max) - m.lh / 2;
+    const end = !this._redraw && top >= Math.min(m.liveTop, m.max) - m.lh / 2;
     this.following = end;
     this._liveTop = m.liveTop;
     this._top = top;
@@ -1294,6 +1325,7 @@ export class PaneTerm {
     clearTimeout(this._lateTimer);
     clearTimeout(this._lostTimer);
     clearTimeout(this._settle);
+    clearTimeout(this._redrawTimer);
     if (this.hist) this.hist.dispose();
     if (this.seltext) this.seltext.dispose();
     this._stopGlide();
