@@ -863,6 +863,7 @@ function paneMenu(e, st, p, where, term) {
     overTop && '-',
     term && { label: 'Copy', hint: 'Cmd+C · Ctrl+Shift+C', disabled: !marked && !term.hasSelection(), action: () => marked ? copyText(marked) : term.copySelection() },
     term?.web && { label: 'Cut', hint: 'Cmd+X · Ctrl+X', action: () => term.web.cut() },
+    term?.signIn && alive && { label: 'Sign in…', action: () => term.signIn() },
     term && alive && { label: 'Paste', hint: 'Cmd+V · Ctrl+Shift+V', action: () => pasteInto(term) },
     term && !p.browser && { label: 'Copy everything on screen', action: () => copyScreen(st, p) },
     term && term.tracksMouse() && { note: 'To select text here, hold Option (Mac) or Shift while dragging.' },
@@ -1756,7 +1757,7 @@ function doctorShare(st) {
 // ----------------------------------------------------------- agent setup
 
 const COMMAND_PRESETS = [
-  ['/login', 'Sign in again (finish in the terminal)'],
+  ['/login', 'Sign in again and choose a browser in Terminal'],
   ['/model ', 'Change the model'],
   ['/effort ', 'Change the effort level'],
   ['/compact', 'Compact the conversation'],
@@ -1781,7 +1782,7 @@ function commandDialog(st, pane) {
       const out = await rpc(pane ? st : api.station, 'agents.command', params);
       if (pane) {
         close();
-        // Commands like /login are finished by hand: bring the terminal up
+        // Show the sign-in shortcut and any prompts from the program
         // (an agent's pane opens as its conversation otherwise).
         setFace(st, pane, 'terminal');
         go(paneUrl(st, pane.id));

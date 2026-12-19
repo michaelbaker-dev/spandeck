@@ -1004,6 +1004,10 @@ fn start_chrome(
 /// One pane's page.
 #[derive(Default)]
 struct Tab {
+    // A sign-in tab has a fresh, off-the-record Chrome context.
+    private: bool,
+    ready: bool,
+    context: Option<String>,
     // One pending selection per tab. Chrome keeps the actual DOM references.
     cut: Option<(String, String)>,
     target: String,
@@ -1054,7 +1058,9 @@ impl Tab {
     fn state(&self) -> Value {
         json!({
             "rev": self.rev, "seq": self.seq, "width": self.width, "height": self.height,
-            "url": self.url, "title": self.title, "loading": self.loading,
+            "private": self.context.is_some() && self.ready,
+            "url": if self.private { self.url.split(['?', '#']).next().unwrap_or("") } else { &self.url },
+            "title": self.title, "loading": self.loading,
             "can_back": self.can_back, "can_forward": self.can_forward,
             "dialog": self.dialog, "error": self.error, "fix": self.fix, "fix_cmd": self.fix_cmd,
             "note": self.note.as_ref().map(|(id, text)| json!({"id": id, "text": text})),
@@ -1395,13 +1401,48 @@ impl Service {
     async fn open(self: &Svc, pane: &str, url: Option<String>) {
         let made = async {
             let cdp = self.ensure().await?;
-            let target = cdp
-                .call(
-                    None,
-                    "Target.createTarget",
-                    json!({"url": "about:blank", "newWindow": true}),
-                )
-                .await?["targetId"]
+            let mut options = json!({"url": "about:blank", "newWindow": true});
+            if self
+                .tabs
+                .lock()
+                .unwrap()
+                .get(pane)
+                .is_some_and(|t| t.private)
+            {
+                if let Some(Some(old)) = self.with(pane, |t| {
+                    t.ready = false;
+                    t.context.take()
+                }) {
+                    cdp.send(
+                        None,
+                        "Target.disposeBrowserContext",
+                        json!({"browserContextId":old}),
+                    );
+                }
+                let created = cdp
+                    .call(
+                        None,
+                        "Target.createBrowserContext",
+                        json!({"disposeOnDetach":true}),
+                    )
+                    .await?;
+                let id = created["browserContextId"]
+                    .as_str()
+                    .ok_or("No private browser context")?;
+                if self
+                    .with(pane, |t| t.context = Some(id.to_owned()))
+                    .is_none()
+                {
+                    cdp.send(
+                        None,
+                        "Target.disposeBrowserContext",
+                        json!({"browserContextId":id}),
+                    );
+                    return Err("Sign-in was closed".into());
+                }
+                options["browserContextId"] = json!(id);
+            }
+            let target = cdp.call(None, "Target.createTarget", options).await?["targetId"]
                 .as_str()
                 .unwrap_or_default()
                 .to_string();
@@ -1484,6 +1525,7 @@ impl Service {
                 json!({"format": "jpeg", "quality": 72, "everyNthFrame": 1}),
             )
             .await;
+        self.with(pane, |t| t.ready = true);
         if let Some(url) = url.filter(|u| !u.is_empty()) {
             self.navigate(pane, &url).await;
         }
@@ -2541,7 +2583,15 @@ pub fn service_main() -> i32 {
                         break;
                     };
                     if let Some(pane) = req["hold"].as_str() {
-                        hold(&svc, pane, req["url"].as_str(), &mut lines, &mut w).await;
+                        hold(
+                            &svc,
+                            pane,
+                            req["url"].as_str(),
+                            req["private"] == true,
+                            &mut lines,
+                            &mut w,
+                        )
+                        .await;
                         break;
                     }
                     let mut out = serde_json::to_vec(&svc.answer(&req).await).unwrap_or_default();
@@ -2562,6 +2612,7 @@ async fn hold<R, W>(
     svc: &Svc,
     pane: &str,
     url: Option<&str>,
+    private: bool,
     lines: &mut tokio::io::Lines<BufReader<R>>,
     w: &mut W,
 ) where
@@ -2571,6 +2622,7 @@ async fn hold<R, W>(
     let first = {
         let mut tabs = svc.tabs.lock().unwrap();
         let t = tabs.entry(pane.to_string()).or_insert_with(|| Tab {
+            private,
             width: 1280,
             height: 800,
             scale: 1.0,
@@ -2591,7 +2643,7 @@ async fn hold<R, W>(
             line = lines.next_line() => if !matches!(line, Ok(Some(_))) { break },
             _ = changed.changed() => {
                 let now = svc.tabs.lock().unwrap().get(pane).map(|t| t.url.clone()).unwrap_or_default();
-                if now != told {
+                if !private && now != told {
                     told = now;
                     let mut out = serde_json::to_vec(&json!({"url": told})).unwrap_or_default();
                     out.push(b'\n');
@@ -2607,11 +2659,18 @@ async fn hold<R, W>(
                 t.holds -= 1;
                 None
             }
-            Some(_) => tabs.remove(pane).map(|t| (t.target, t.sound)),
+            Some(_) => tabs.remove(pane).map(|t| (t.target, t.sound, t.context)),
             None => None,
         }
     };
-    if let (Some((target, sound)), Some(cdp)) = (closed, svc.chrome()) {
+    if let (Some((target, sound, context)), Some(cdp)) = (closed, svc.chrome()) {
+        if let Some(id) = context {
+            cdp.send(
+                None,
+                "Target.disposeBrowserContext",
+                json!({"browserContextId":id}),
+            );
+        }
         for target in [Some(target), sound.map(|s| s.0)].into_iter().flatten() {
             if !target.is_empty() {
                 cdp.send(None, "Target.closeTarget", json!({"targetId": target}));
@@ -2636,7 +2695,10 @@ pub fn host_main() -> i32 {
     let station = std::env::var("SPANDECK_STATION").unwrap_or_default();
     // Where the pane's page was, kept beside the browser's own profile (which
     // holds its history anyway): a pane started again opens there.
-    let kept = std::env::var_os(ENV_DIR).map(|d| PathBuf::from(d).join("pages").join(&pane));
+    let private = std::env::var_os(crate::signin::PRIVATE).is_some();
+    let kept = std::env::var_os(ENV_DIR)
+        .filter(|_| !private)
+        .map(|d| PathBuf::from(d).join("pages").join(&pane));
     let mut url = std::env::var(ENV_URL).ok().or_else(|| {
         kept.as_ref()
             .and_then(|f| std::fs::read_to_string(f).ok())
@@ -2688,7 +2750,8 @@ pub fn host_main() -> i32 {
             continue;
         };
         tries = 0;
-        let mut line = serde_json::to_vec(&json!({"hold": pane, "url": url})).unwrap_or_default();
+        let mut line = serde_json::to_vec(&json!({"hold": pane, "url": url, "private": private}))
+            .unwrap_or_default();
         line.push(b'\n');
         if conn.write_all(&line).is_ok() {
             // Told where the page is, until the service is gone.
@@ -2698,7 +2761,7 @@ pub fn host_main() -> i32 {
                     .ok()
                     .and_then(|v| v["url"].as_str().map(str::to_string))
                 {
-                    if !at.is_empty() && at != "about:blank" {
+                    if !private && !at.is_empty() && at != "about:blank" {
                         if let Some(f) = &kept {
                             let _ = f.parent().map(std::fs::create_dir_all);
                             let _ = sys::write_private(f, at.as_bytes());

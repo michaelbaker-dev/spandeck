@@ -26,6 +26,7 @@ const AGENT_METHODS: &[&str] = &[
     "pane.list",
     "pane.get",
     "pane.text",
+    "signin.offer",
     "pane.report_agent",
     "pane.report_metadata",
     "hook.ingest",
@@ -1826,9 +1827,14 @@ impl Daemon {
                 .await
                 .map_err(|e| invalid(e.to_string()))??
             }
-            // A browser pane (browser.rs): what it shows, and what the
-            // owner does in it. The owner's alone: on no other list.
-            // A station's browser, as its owner set it (its menu in the deck).
+            // An agent can offer its own login. Only the owner can use it.
+            "signin.offer" => self.signin_offer(caller, s(&params, "url")?)?,
+            "signin.request" => self.signin_request(
+                s(&params, "pane")?,
+                s(&params, "ticket")?,
+                s(&params, "action")?,
+            )?,
+            // Only the owner can view, use or configure a browser pane.
             "browser.setup" => match params.get("set") {
                 Some(set) => self.browser_setup_set(set).await?,
                 None => self.browser_setup().await?,
@@ -3838,7 +3844,12 @@ mod tests {
         assert!(allowed(Authority::Owner, "station.rename"));
         // A browser pane (browser.rs) is looked at and used by the owner
         // alone: it holds the owner's sign-ins to web sites.
-        for m in ["browser.frame", "browser.do", "browser.setup"] {
+        for m in [
+            "browser.frame",
+            "browser.do",
+            "browser.setup",
+            "signin.request",
+        ] {
             assert!(allowed(Authority::Owner, m), "{m}");
             assert!(
                 !allowed(Authority::Agent, m) && !allowed(Authority::Peer, m),
@@ -3999,7 +4010,9 @@ mod tests {
         assert_eq!(class("pane.spawn", &none), Class::Once(Mark::Before));
         // The lists do not overlap, and every call an agent has is on one
         // of them on purpose: the only ones never kept are what it types
-        // through its hook and its reports, and the vault's proxy.
+        // through its hook, its reports, sign-in offers and the vault proxy.
+        // Saving or replaying a login could expose a stale request.
+        assert_eq!(class("signin.request", &none), Class::Never);
         for m in DONE_ONCE {
             assert!(!READ_METHODS.contains(m) && !REPEATABLE.contains(m), "{m}");
         }
@@ -4011,6 +4024,7 @@ mod tests {
         assert_eq!(
             never,
             [
+                "signin.offer",
                 "pane.report_agent",
                 "pane.report_metadata",
                 "hook.ingest",

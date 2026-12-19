@@ -105,6 +105,7 @@ pub mod rpc;
 pub mod screentalk;
 pub mod server;
 pub mod setup;
+pub mod signin;
 pub mod snapshot;
 pub mod speech;
 pub mod startscreen;

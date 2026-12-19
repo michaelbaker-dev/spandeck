@@ -2105,3 +2105,23 @@ path.wf-line, path.wf-hit { fill: none; }
 .composer:has(.mic-live) :is(.more-keys,.command-toggle,.keys) { display: none !important; }
 .mic-said { margin: 0; overflow-wrap: anywhere; font-size: max(14px, .9em); }
 .mic-said button { min-height: 44px; }
+
+/* Agent sign-in. Keep the station and visible site beside a way back, even
+   with the touch keyboard open. The normal address bar stays out of the way. */
+.signin-strip:not([hidden]), .signin-tools { display: flex; flex: none; gap: 6px; align-items: center; padding: 3px 6px; background: var(--panel); }
+.signin-strip { justify-content: center; }
+.signin-choices { display: grid; gap: 8px; overflow-wrap: anywhere; }
+.signin-choices p { margin: 0; }
+.signin-choices label { display: flex; gap: 6px; align-items: center; min-height: 44px; }
+.signin-choices input { width: auto; }
+.signin-choices .signin-option { display: grid; text-align: left; gap: 4px; white-space: normal; padding: 10px; line-height: 1.35; }
+.signin-option.preferred { border-color: var(--blue); }
+.signin-option:disabled { opacity: .7; }
+.backdrop:has(.signin-browser) { place-items: center; padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px); grid-template-rows: minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); }
+.dialog.wide.signin-browser { width: min(1080px, 100%); height: 100%; max-height: min(100%, 960px); }
+.signin-browser .dialog-head, .signin-browser .web-bar { display: none; }
+.signin-browser .dialog-body, .signin-window { padding: 0; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.signin-origin { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 14px; }
+@media (pointer: coarse) {
+  .signin-strip button, .signin-tools button, .signin-choices button { min-width: 44px; min-height: 44px; }
+}

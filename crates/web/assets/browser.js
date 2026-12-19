@@ -371,7 +371,7 @@ export function browserFace(pane, env) {
   // What the station offers for a browser it does not have: it is done
   // there, on the owner's word, given here.
   const retry = () => { msg.hidden = true; act('retry'); };
-  const offer = (s) => s.fix === 'install' ? ['Download a browser', () => { words('Asking where a browser is to be had…'); act('install'); }]
+  const offer = (s) => env.onFrame ? null : s.fix === 'install' ? ['Download a browser', () => { words('Asking where a browser is to be had…'); act('install'); }]
     : s.fix === 'sandbox' ? ['Run it without its sandbox', () => { words('Starting the browser…'); act('unsandboxed'); }]
     : null;
   const apply = (s) => {
@@ -381,6 +381,8 @@ export function browserFace(pane, env) {
       return;
     }
     v.state = s; v.rev = s.rev;
+    env.onFrame?.(s);
+    if (v.stopped) return;
     loud.hidden = !s.sound || !window.RTCPeerConnection;
     // The station ended the stream (its browser was started again, say).
     if (v.live && s.sounding === false) hush('The page\'s sound stopped.');

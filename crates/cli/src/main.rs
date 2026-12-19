@@ -727,6 +727,16 @@ fn askpass(socket: &str) -> i32 {
 }
 
 fn main() {
+    if std::env::args_os().next().is_some_and(|name| {
+        std::path::Path::new(&name)
+            .file_name()
+            .is_some_and(|n| n == "spandeck-open")
+    }) {
+        let ok = std::env::args()
+            .nth(1)
+            .is_some_and(|url| spandeck_core::signin::launch(&url));
+        std::process::exit(i32::from(!ok));
+    }
     if let Ok(socket) = std::env::var("SPANDECK_ASKPASS_SOCK") {
         std::process::exit(askpass(&socket));
     }

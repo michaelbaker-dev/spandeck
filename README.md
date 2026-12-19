@@ -43,13 +43,15 @@ every station, and passes what you do on to the one it is for.
 [Usage and cost](#usage-and-cost) · [From your phone](#from-your-phone) ·
 [What it does](#what-it-does) · [Not verified](#not-verified) · [More documents](#more-documents)
 
-Read [the project decisions](DECISIONS.md) and the [0.4.41 supplement](docs/0.4.41/DECISIONS.md) before changing anything. These decisions take precedence over other documents.
+Read [the project decisions](DECISIONS.md), the [0.4.41 supplement](docs/0.4.41/DECISIONS.md) and the [0.4.42 supplement](docs/0.4.42/DECISIONS.md) before changing anything. These decisions take precedence over other documents.
 
 ## Status
 
-**0.4.41** is the stable release. Run `spandeck update` on the station
-serving the Control Deck and reload the page. To roll back to the previous
-release, run `spandeck update v0.4.40`.
+**0.4.42** is the stable release. Run `spandeck update` on the station
+serving the Control Deck and on the stations running your agents. Reload
+the deck. To enable the new browser choice for an existing Claude Code or
+Codex session, restart its pane when convenient. To roll back, run
+`spandeck update v0.4.41`.
 
 Spandeck is built on one Linux arm64 machine and tested there and in CI on
 macOS, Linux and Windows, and is in daily use on a fleet of Linux machines, Macs and one
@@ -126,6 +128,17 @@ To update a station without losing its terminals: install the new release, then
 the station goes back to the one it was running and keeps every terminal.
 
 ## The Control Deck
+
+### What's new in 0.4.42
+
+Choose where to sign in from Chat or Terminal. On supported stations, a
+private browser lets Claude Code or Codex receive the provider’s response
+directly. Antigravity uses your device browser and the manual flow.
+You can remember which option comes first for each agent type and station.
+
+GitHub Actions now prepares the five platform packages during CI. A tag
+can reuse verified packages for that exact commit. See the
+[release checklist](docs/release/DECISIONS.md).
 
 ### What's new in 0.4.41
 
@@ -209,6 +222,31 @@ opened over plain http, say), **Paste** shows a box: paste into it with the devi
 Paste or Ctrl-V and the text goes to the pane at once. That is also how a sign-in code
 gets into an agent's terminal.
 
+**Signing in to an agent (0.4.42).** Start sign-in in Claude Code,
+Codex or Antigravity. Tap a recognized sign-in link or **Open sign-in…**
+in Terminal. Chat shows **Sign in…** when a browser request arrives.
+The chooser always waits for your choice. **Remember my preference** puts
+that choice first for this agent type and station on this device.
+
+- **On station** opens a temporary private window on the machine running
+  Claude Code or Codex. Approve there. When the browser reaches the
+  program’s local return address, the deck takes you back to the agent.
+  Check the result there. **Back to agent** also closes the browser.
+  The window expires after ten minutes.
+- **On this device** opens a tab on the device in your hand. Use this for
+  Antigravity and Google sign-in. If the provider gives you a code, paste
+  it into the agent’s prompt. A link returning to `localhost` only works
+  from a browser on the agent’s own machine.
+- **Finish manually** keeps the original terminal prompts available.
+  For a remote Codex session you can also run `codex login --device-auth`
+  in a shell on that station. For Antigravity use `agy login --no-browser`.
+
+The station option needs an updated deck and agent station, a working
+station browser on Linux or macOS, and a new Claude Code or Codex pane
+that requests a browser through `BROWSER`. Restart a pre-update pane
+when convenient. Spandeck respects a custom `BROWSER`. A printed link
+alone might only support the device or manual option.
+
 **A web browser in a pane.** **+ Pane → Web browser** (or **Add pane** in a layout) opens a browser that runs on the
 station and is shown in the deck: a pane like any other, alone or in a layout, on a
 phone too. So a page only that station can reach (a dev server on `localhost`, a site on
@@ -217,7 +255,7 @@ words to search for), Back, Forward and Reload; you click, scroll, type and past
 **Copy** takes what is selected in the page, and pastes into a terminal pane as from
 anywhere else. A page that asks for a file takes one from the device you are at; what a
 page saves is kept in the station's `Downloads`, with **Save to this device** beside it.
-Sign-ins are kept, and shared by the browser panes of one station.
+Regular browser panes on a station share saved sign-ins. The temporary agent sign-in window uses a separate, disposable profile.
 
 - **Which browser** is a station's setting: its menu, **Web browser…**. It lists the
   browsers the machine has installed (Chrome, Chromium, Edge, Brave), and Automatic
@@ -922,6 +960,8 @@ is working. To keep it awake whenever spandeckd runs, add `stay_awake = true` to
 
 | Area | What works |
 | --- | --- |
+| Agent sign-in (0.4.42) | Choose the agent station, this device or manual instructions. The station option depends on the CLI and its return address. |
+| Release preparation (0.4.42) | CI builds five packages. The tag workflow verifies and attests them before publication. |
 | 0.4.41 | Compact touch details and sidebar, reading mode, expandable command and shortcut rows, earlier terminal output after fitting, microphone timer and recording recovery. |
 | More in 0.4.41 | Clipboard protection, local link preservation, safer project registration and task reports, workflow templates and save checks, Antigravity session lookup, activity, handover and storage views. |
 | Daemon | Panes survive client disconnects. An upgrade replaces the daemon in place and keeps every terminal (`spandeck upgrade <binary>`), and undoes itself if the new version fails its health check. After a crash or reboot each agent resumes its conversation by session id. |
@@ -944,6 +984,14 @@ is working. To keep it awake whenever spandeckd runs, add `stay_awake = true` to
 | Agent setup | MCP servers, skills and default model and effort, set once and applied on every station; run a command (`/login`, `/model …`) in one agent or all of them. |
 
 ## Not verified
+
+**Agent sign-in (0.4.42).** Tested browser requests from the Linux
+Claude Code and Codex CLIs and the printed Google link from Antigravity
+with temporary profiles. Chromium tests covered a local callback through
+two linked test stations and a wrapped Google link on a simulated phone.
+Live provider approval, MFA, organization SSO,
+macOS launch behavior and physical iPhone and Duo screens still need
+verification. A provider may require a separate browser or device code.
 
 **0.4.41.** During candidate testing on Linux ARM64, the 543 workspace tests, 32 focused
 browser and station checks, and five live canary checks passed. The

@@ -40,4 +40,5 @@ Rust cache.
    disagrees with the workspace version stops before compilation.
 4. Check all ten release assets, verify the downloads and confirm that
    GitHub offers only stable versions as latest. Record the results on
-   the issue. The next real tag is the live test of signing and publication.
+   the issue. For the first release using this workflow, v0.4.42, record the time from
+   tag to publication separately from the CI preparation time on issue #4.

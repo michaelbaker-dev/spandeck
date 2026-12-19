@@ -14,6 +14,7 @@
 // symbols font) is the same case: the terminal measured its cells with the
 // font that stood in for it, so it measures again and then does as above.
 
+import { watchSignIn } from './signin.js';
 import { stripChips, fitStrip, watchGlance } from './chips.js';
 import { h, ago, dot, STATE_LABEL, stateOf, toast, copyText, heldWords, rapidLine, RELEASE_SAYS, trustAsksWords, trustAnsweredWords, hooksAsksWords, hooksAnsweredWords, kindTag } from './ui.js';
 import { paneIcon, iconName, hideIcon, fileIcon } from './icons.js';
@@ -138,6 +139,7 @@ export class PaneTerm {
     this.fit = new FitAddon.FitAddon();
     this.term.loadAddon(this.fit);
     this.term.onData((data) => this._typed(data));
+    watchSignIn(this);
     // The link changed, or the station has read this page's clock: what was
     // held may go now. The page was not running: what was held is too old.
     this._offStatus = api.onStatus(() => this._linkChanged());
@@ -1146,7 +1148,7 @@ export class PaneTerm {
   // when it arrives more than ten seconds late. Rejects with what to show.
   pasteNow(text) { return sendAct(this.api, this.station, 'pane.paste', { pane: this.pane.id, text, enter: false }); }
 
-  update(pane) { this.pane = pane; this.renderStrip(); }
+  update(pane) { this.pane = pane; this.refreshSignIn?.(); this.renderStrip(); }
 
   // Shown in a layout that is not its own project's, or not on its station:
   // the strip says where the pane is from ("from web", "from web on studio").

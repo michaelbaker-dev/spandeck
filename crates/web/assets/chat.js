@@ -35,6 +35,7 @@
 // - Times are the station's: an elapsed time is worked out from the clock the
 //   station sent with its answer, plus the time since that answer arrived.
 
+import { chatSignIn } from './signin.js';
 import { chipsSig, chatChips, phoneChips, watchGlance } from './chips.js';
 import { h, showMenu, toast, dialog, copyText, dot, stateOf, STATE_LABEL, fmtTokens, fmtCost, exact, modelShort, heldWords, rapidLine, RELEASE_SAYS, trustAnsweredWords, trustTick, trustCard, hooksTick } from './ui.js';
 import { renderMarkdown } from './md.js';
@@ -518,6 +519,10 @@ class Conv {
 
   why() { return (this.reason || '').startsWith(NO_CONV) ? this.reason.slice(NO_CONV.length) : this.reason; }
 
+  signIn(raw) {
+    return !this.readOnlyView && chatSignIn(env.api, this.st, this.p, () => setFace(this.st, this.p, 'terminal'), raw);
+  }
+
   drawBar() {
     const p = this.p, phone = env.isPhone(), face = faceOf(this.st, p);
     const next = this.where === 'leaf' ? [] : queue(this.key);
@@ -530,7 +535,7 @@ class Conv {
     const pct = [p.usage ? 1 : 0, p.usage?.context_pct ?? null, p.usage?.context_tokens ?? null];
     const files = env.files ? env.files(this.st, p) : null;
     const compact = env.compactPane() && this.where !== 'leaf';
-    const sig = JSON.stringify([compact, this.readOnlyView, phone, tint, !!files, title, sub, p.cwd || '', state, p.needs_reason, face, this.available, this.available === false ? this.reason : '', next.length, next[0] && keyOf(next[0].st, next[0].p), this.where, p.name, pct, p.rapid?.says, chipsSig(this.st, p), this.subsSig(), p.role || '', !!(env.role && env.role(this.st, p, null))]);
+    const sig = JSON.stringify([compact, p.signin, this.readOnlyView, phone, tint, !!files, title, sub, p.cwd || '', state, p.needs_reason, face, this.available, this.available === false ? this.reason : '', next.length, next[0] && keyOf(next[0].st, next[0].p), this.where, p.name, pct, p.rapid?.says, chipsSig(this.st, p), this.subsSig(), p.role || '', !!(env.role && env.role(this.st, p, null))]);
     if (sig === this.barSig) return;
     this.barSig = sig;
     const pick = (to) => h('button', { type: 'button', class: face === to ? 'on' : '', 'aria-pressed': String(face === to), onclick: (e) => { e.currentTarget.blur(); if (face !== to) setFace(this.st, p, to); } }, to === 'chat' ? 'Chat' : 'Terminal');
@@ -544,7 +549,9 @@ class Conv {
     if (tint) this.bar.style.setProperty('--st', tint); else this.bar.style.removeProperty('--st');
     sync(this.bar, [
       phone ? h('a', { class: 'btn chat-back', href: '#/fleet', 'aria-label': 'Back to the list' }, '‹') : null,
-      h('span', { class: 'dot ' + state, title: p.needs_reason || STATE_LABEL[state] || state }),
+      face === 'chat' && p.signin && !this.readOnlyView
+        ? h('button', { class: 'primary', onclick: () => this.signIn() }, 'Sign in…')
+        : h('span', { class: 'dot ' + state, title: p.needs_reason || STATE_LABEL[state] || state }),
       h('div', { class: 'chat-title', title: `${p.name} · ${p.address}` }, h('b', compact ? {
         role: 'button', tabIndex: 0, 'aria-haspopup': 'dialog', onclick: env.paneDetails,
         onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); env.paneDetails(); } },
@@ -922,7 +929,7 @@ class Conv {
   itemEl(it, done) {
     const text = this.full.get(it.id) ?? (typeof it.text === 'string' ? it.text : '');
     const rest = it.more && !this.full.has(it.id) ? h('button', { type: 'button', class: 'mini', onclick: () => this.whole(it) }, 'Show all of it') : null;
-    const md = (src) => renderMarkdown(src, { openLink, copy: (t) => copyText(t) });
+    const md = (src) => renderMarkdown(src, { openLink: url => this.signIn(url) || openLink(url), copy: (t) => copyText(t) });
     if (it.kind === 'user') {
       const from = { you: '', queued: 'sent when the agent was free', agent: `from ${it.from || 'another agent'}`, task: 'from a background task', schedule: 'a scheduled wake-up', system: 'from the agent program' };
       const mine = !it.origin || it.origin === 'you' || it.origin === 'queued';

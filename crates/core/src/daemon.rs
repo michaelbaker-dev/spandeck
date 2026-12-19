@@ -325,6 +325,8 @@ pub struct PaneEntry {
     /// What was sent to this pane and what it printed after each
     /// (screentalk.rs): its Chat face when it has no transcript.
     pub talk: Mutex<crate::screentalk::Talk>,
+    /// An outstanding browser launch. Its URL must never enter a snapshot.
+    pub(crate) signin: Mutex<Option<crate::signin::Offer>>,
     /// The clients that have this pane's terminal open to size it (attached
     /// in control), and how many attachments each has. A phone asks before
     /// it fits a pane to itself: it takes the size from nobody.
@@ -403,7 +405,16 @@ impl PaneEntry {
             "program": m.spec.program,
             "icon": spandeck_agents::icon(m.agent, &m.spec.program),
         });
-        // A web browser, shown by the deck as one (browser.rs).
+        // The owner asks separately for the link (signin.rs).
+        if let Some(offer) = self
+            .signin
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|o| o.live() && m.exit.is_none())
+        {
+            view["signin"] = json!(offer.id);
+        }
         view["browser"] = json!(m.browser);
         if m.browser {
             view["icon"] = json!("browser");
@@ -1043,6 +1054,7 @@ impl Daemon {
         let d = self.clone();
         spawn(&self.perf, local("upkeep", 10_000), move |n| {
             d.restore_alive();
+            d.expire_signins();
             // Each pane's guard, on a thread of its own (it reads the
             // orders files): what a hook does while this daemon is away,
             // and by its age, for how long it has been (guard.rs).
@@ -1520,7 +1532,7 @@ impl Daemon {
         .iter()
         .map(|s| s.to_string())
         .collect();
-        let spec = SpawnSpec {
+        let mut spec = SpawnSpec {
             program,
             args,
             cwd: Some(cwd.clone()),
@@ -1538,6 +1550,14 @@ impl Daemon {
         } else {
             Ok(vec![])
         };
+        let pane_env = self.pane_env();
+        if !pane_env
+            .iter()
+            .chain(shell_env.iter().flatten())
+            .any(|(k, _)| k == "BROWSER")
+        {
+            self.signin_env(agent, &mut spec.env);
+        }
         let (tx, _) = broadcast::channel(1024);
         // An agent can call in the moment it starts, with its pane's token.
         // Hold the pane table from before the process exists until the pane
@@ -1590,7 +1610,7 @@ impl Daemon {
             Ok(vars) => (vars, None),
             Err(why) => (vec![], Some(why)),
         };
-        let with_pane_env = match (shell_vars, self.pane_env()) {
+        let with_pane_env = match (shell_vars, pane_env) {
             (shell, table) if shell.is_empty() && table.is_empty() => None,
             (shell, table) => Some(SpawnSpec {
                 env: crate::paneenv::pane_vars(
@@ -1680,6 +1700,7 @@ impl Daemon {
             wake: Default::default(),
             screen_needs: Default::default(),
             talk: Default::default(),
+            signin: Default::default(),
             holders: Default::default(),
         });
         panes.insert(id.clone(), entry.clone());
@@ -3007,6 +3028,7 @@ impl Daemon {
                         wake: Default::default(),
                         screen_needs: Default::default(),
                         talk: Default::default(),
+                        signin: Default::default(),
                         holders: Default::default(),
                     });
                     self.panes.write().unwrap().insert(h.id.clone(), entry);
@@ -3347,6 +3369,7 @@ impl Daemon {
                         wake: Default::default(),
                         screen_needs: Default::default(),
                         talk: Default::default(),
+                        signin: Default::default(),
                         holders: Default::default(),
                     });
                     self.panes.write().unwrap().insert(id, entry.clone());
@@ -3416,6 +3439,7 @@ impl Daemon {
                     wake: Default::default(),
                     screen_needs: Default::default(),
                     talk: Default::default(),
+                    signin: Default::default(),
                     holders: Default::default(),
                 });
                 self.panes.write().unwrap().insert(id, entry);
@@ -3433,6 +3457,7 @@ impl Daemon {
         // A web browser in a pane (browser.rs), where it is built.
         if self.browser_can() {
             caps.push(crate::browser::CAP);
+            caps.push("signin");
         }
         // A tool step that sent files to the owner carries them (`sent`).
         caps.push(crate::conversation::SENT_CAP);

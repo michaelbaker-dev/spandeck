@@ -10,6 +10,22 @@ Things automation checks poorly. Run on the fleet after `scripts/check.sh` and
 - [ ] One delegated task with a review loop completes end to end
 - [ ] `spandeck doctor` is clean on every station
 
+## Agent sign-in (0.4.42, issue #6)
+
+- [ ] On a test account, open a new Claude Code pane and request sign-in.
+  From a second device, choose the station. Verify the provider’s origin,
+  approve, check the CLI result and confirm the temporary pane disappears.
+  Repeat with Codex. Try a remote station through the fleet.
+- [ ] Repeat from the phone, Duo cover and inner screens and a Mac. Try
+  the keyboard, rotation, **Back to agent**, cancellation and a second
+  attempt. Check that a normal browser pane keeps its original cookies.
+- [ ] Try Claude’s printed fallback, a Codex device code and Antigravity’s
+  Google link on this device. Check that manual paste reaches the right
+  pane. When remembered, the choice should move to the top for this agent
+  and station only. Check that an expired request cannot open a browser.
+- [ ] Try an existing custom `BROWSER` and a station without a working
+  browser. Keep sign-in URLs, codes and browser images out of reports.
+
 ## 0.4.41 changes to check on devices
 
 - [ ] Open the installed deck and Safari on the cover and inner screens.

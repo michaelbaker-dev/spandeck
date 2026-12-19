@@ -202,7 +202,9 @@ fn a_browser_pane_shows_a_page_of_its_station_and_is_used_as_a_browser() {
     assert_eq!(made["browser"], true);
 
     // The page, as a picture, with its address and its title.
-    let v = w.title("Page one");
+    let v = w.until("the first picture and title", |v| {
+        v["title"] == "Page one" && v["jpeg"].is_string()
+    });
     assert_eq!(v["url"], format!("{at}/index.html"));
     assert_eq!(
         v["can_back"], false,
@@ -296,6 +298,13 @@ fn a_browser_pane_shows_a_page_of_its_station_and_is_used_as_a_browser() {
     let v = w.title("Page two");
     assert_eq!(v["can_back"], true);
     w.act("back", json!({}));
+    // Chrome can restore the edited page from its back/forward cache,
+    // including the title that the file input set. Check where Back went
+    // and reload for the fresh form required by the clipboard scenario.
+    w.until("back at the first page", |v| {
+        v["url"] == format!("{at}/index.html") && v["can_forward"] == true
+    });
+    w.act("reload", json!({}));
     w.title("Page one");
 
     // The pane's terminal says nothing of the page: an agent can read it.
@@ -575,7 +584,7 @@ fn a_browser_pane_of_another_station_is_used_through_this_one() {
     let pane = made["id"].as_str().unwrap().to_string();
     let v = wait_for("the far page", 30, || {
         let v = far("browser.frame", json!({"pane": pane}));
-        (v["title"] == "Page two").then_some(v)
+        (v["title"] == "Page two" && v["jpeg"].is_string()).then_some(v)
     });
     assert!(v["jpeg"].as_str().is_some_and(|j| j.len() > 1000));
     far(
