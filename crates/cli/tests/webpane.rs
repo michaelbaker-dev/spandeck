@@ -352,6 +352,11 @@ fn a_browser_pane_shows_a_page_of_its_station_and_is_used_as_a_browser() {
     let prepared = w.act("prepare_cut", json!({}));
     assert_eq!(prepared["text"], "cutme");
     w.click(100, 35, 1);
+    // Input is queued. Confirm Chrome has actually collapsed the selection
+    // before simulating the delayed response from the clipboard.
+    wait_for("the first selection to collapse", 10, || {
+        (w.act("copy", json!({}))["text"] == "").then_some(())
+    });
     let done = s.call(
         "browser.do",
         json!({"pane":w.pane,"do":"finish_cut","ticket":prepared["ticket"],"copied":true}),
