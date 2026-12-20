@@ -817,6 +817,13 @@ and tells the fleet what it found. `spandeck models` lists each machine's server
 models: each model's window, whether it is loaded, and whether it can be used from
 other stations. Automatic discovery keeps a server bound to loopback local.
 
+**Automatic discovery (unreleased, #12).** Spandeck checks the machine's own
+Tailscale address even when the same port refuses connections on localhost.
+An oMLX model advertised there becomes available to the fleet after discovery.
+Start or restart OpenCode after the list updates. Search for the model ID
+returned by the server. Custom names in another machine's OpenCode settings
+stay on that machine.
+
 **Shared OpenCode models (0.4.43).** [Save a catalog](docs/shared-models.md)
 once in Spandeck. In **Agent setup**, choose the OpenCode default and use
 **Test vision** on an image-capable model. Every synced station keeps the
@@ -1019,7 +1026,7 @@ is working. To keep it awake whenever spandeckd runs, add `stay_awake = true` to
 | Performance | One page for the fleet, the same from any station: a sentence per station, request and link timings, restarts and why, clocks that differ, and each machine's Tailscale key expiry with warnings at 14, 7, 3 and 1 day. |
 | Files | A file browser for every station: preview, upload, download, a trash, copies between stations. |
 | Tools and roles | Tools for agents installed and versioned across the fleet; a role library whose prompts you can read and change. |
-| Local models | Automatic discovery and, in 0.4.43, a saved OpenCode catalog, per-model availability, image support and private inference across stations. |
+| Local models | Automatic discovery including Tailscale-only servers (unreleased) and, in 0.4.43, a saved OpenCode catalog, per-model availability, image support and private inference across stations. |
 | Web browser | A browser on a station, shown and used in a pane of the deck: address box, mouse, keyboard, copy and paste, uploads from your device, downloads to the station and on to your device, and the page's sound with its picture as one stream when you turn it on. For you alone; no agent has it. |
 | Looks | Themes for the deck, a layout or a pane. |
 | Phone | The whole deck on a phone, saved to the home screen, with a conversation view, dictation, failover and, in 0.4.43, position recovery across terminal redraws. |
@@ -1027,6 +1034,14 @@ is working. To keep it awake whenever spandeckd runs, add `stay_awake = true` to
 | Agent setup | MCP servers, skills and default model and effort, set once and applied on every station; run a command (`/login`, `/model …`) in one agent or all of them. |
 
 ## Not verified
+
+**Automatic discovery (unreleased, #12).** Tested two isolated Linux arm64
+stations with a simulated Tailscale interface and a replay of a real oMLX
+listing. The next scan found the added model and a new OpenCode 2.6.4 pane
+on the other station listed both. Separately checked the live listing from
+a second machine and verified both IDs with its OpenCode in a temporary
+home. The updated discovery code has yet to run on the serving Mac.
+No large model was loaded for this test.
 
 **OpenCode picker (unreleased, #11).** Tested Chat at 390 × 844 in
 Chromium with a stand-in agent. Separately tested OpenCode 2.6.4 on Linux

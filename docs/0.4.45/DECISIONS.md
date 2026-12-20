@@ -13,3 +13,14 @@ empty model search and its shortcut row. Leave manual search available.
 The owner confirms the provider and any variant. OpenCode saves the
 selection on the next message. Spandeck leaves the conversation database
 and fleet defaults untouched.
+
+## Listener discovery (20 Dec 2026, issue #12)
+
+Probe loopback and the serving station's own Tailscale IPv4 address
+independently on each standard model port. A server can bind exclusively
+to either address. If they advertise different models, keep separate
+listings and make only the Tailscale listing usable from other stations.
+Combine equivalent catalogs so one server appears once. Use oMLX's
+reported model type and context size. Leave custom endpoint scope,
+private sharing grants and saved profile defaults intact. A running
+OpenCode process keeps its startup settings until restarted.

@@ -10,6 +10,14 @@ Things automation checks poorly. Run on the fleet after `scripts/check.sh` and
 - [ ] One delegated task with a review loop completes end to end
 - [ ] `spandeck doctor` is clean on every station
 
+## Automatic discovery (unreleased, issue #12)
+
+- [ ] With a model server listening only on the serving station's Tailscale
+  address, add a model. Wait for discovery and check the list from a
+  second station. Confirm the model, image flag and context size in a
+  newly started OpenCode pane. Check that a model served only on
+  localhost stays unavailable to other stations through discovery.
+
 ## OpenCode in Chat (unreleased, issue #11)
 
 - [ ] In a new pane on a phone, open **Model** and filter by provider.

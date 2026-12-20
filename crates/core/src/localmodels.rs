@@ -9,9 +9,8 @@
 //! the list every OpenAI-compatible server gives (LM Studio, vLLM, oMLX,
 //! Ollama, llama.cpp). LM Studio and vLLM also say each model's context
 //! window, which is taken where it is said and never guessed. The same
-//! port is asked at the station's own Tailscale address: a server that
-//! answers there can be used from other stations, one that answers only
-//! on 127.0.0.1 from this station alone.
+//! port is asked independently at the station's own Tailscale address.
+//! Only models advertised there can be used from other stations.
 //!
 //! Nothing but this machine is asked unless the owner names an address,
 //! nothing is asked through a proxy, no key is stored or sent, and a
@@ -263,8 +262,11 @@ pub fn models_of(list: &Value, more: Option<&Value>) -> Option<Vec<Value>> {
             continue;
         };
         let x = extra(id);
-        let kind = x.map(|x| text(&x["type"], 20)).unwrap_or_default();
-        if embedding(id, &kind) {
+        let kind = x
+            .and_then(|x| x["type"].as_str())
+            .or_else(|| m["model_type"].as_str())
+            .unwrap_or_default();
+        if embedding(id, kind) {
             continue;
         }
         // The window, where the server says it: LM Studio's own listing,
@@ -334,9 +336,8 @@ fn output_limit(context: u64) -> u64 {
 /// The `provider` part of OpenCode's settings for a pane on `station`:
 /// one provider for each model server it can reach. `own`: what this
 /// station found (`local_models` of its own `station.info`); `others`:
-/// each other station's name and the same of theirs. This station's own
-/// are at 127.0.0.1; another's only where its server answers on the
-/// tailnet.
+/// each other station's name and the same of theirs. Only a server
+/// answering on the tailnet is usable from another station.
 pub fn opencode_providers(station: &str, own: &Value, others: &[(String, Value)]) -> Value {
     let mut providers = serde_json::Map::new();
     let mut add = |at: &str, found: &Value, mine: bool| {
@@ -471,6 +472,46 @@ fn root_of(base: &str) -> &str {
     base.strip_suffix("/v1").unwrap_or(base)
 }
 
+struct Listing {
+    url: String,
+    fleet_url: Option<String>,
+    list: Value,
+}
+
+/// Two listeners on the same port can serve different models. Combine
+/// only equivalent catalogs, ignoring order and volatile fields such as
+/// the timestamp oMLX generates for each request.
+fn listeners(local: Option<(String, Value)>, tail: Option<(String, Value)>) -> Vec<Listing> {
+    let mut found = Vec::new();
+    if let Some((url, list)) = local {
+        found.push(Listing {
+            url,
+            list,
+            fleet_url: None,
+        });
+    }
+    if let Some((url, list)) = tail {
+        let catalog = |v: &Value| {
+            let mut models = models_of(v, None)?;
+            models.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+            Some(models)
+        };
+        if let Some(same) = found
+            .first_mut()
+            .filter(|s| catalog(&list).is_some_and(|models| Some(models) == catalog(&s.list)))
+        {
+            same.fleet_url = Some(url);
+        } else {
+            found.push(Listing {
+                url: url.clone(),
+                list,
+                fleet_url: Some(url),
+            });
+        }
+    }
+    found
+}
+
 impl Daemon {
     /// Start looking for the model servers on this machine: now, and once
     /// a minute.
@@ -549,11 +590,41 @@ impl Daemon {
                         .find(|ip| ip.parse::<std::net::Ipv4Addr>().is_ok())
                 })
         };
-        let mut servers = vec![];
-        for (url, mut server, port) in places {
-            let Some(list) = self.local_models_ask(http, &under(&url, "models")).await else {
-                continue;
+        let ask = |url: String| async move {
+            let list = self.local_models_ask(http, &under(&url, "models")).await?;
+            list["data"].as_array()?;
+            Some((url, list))
+        };
+        let mut listings = vec![];
+        for (url, server, port) in places {
+            // A server may bind only to this machine's Tailscale address.
+            // Never try another address for a user-configured endpoint.
+            let (local, tail) = match (&tailnet, port) {
+                (Some(ip), Some(port)) => {
+                    tokio::join!(ask(url), ask(format!("http://{ip}:{port}/v1")))
+                }
+                _ => (ask(url).await, None),
             };
+            for listing in listeners(local, tail) {
+                listings.push((server.clone(), listing));
+            }
+        }
+        let mut servers = vec![];
+        for (
+            mut server,
+            Listing {
+                url,
+                fleet_url,
+                list,
+            },
+        ) in listings
+        {
+            if servers
+                .iter()
+                .any(|s: &Value| s["url"] == url || s["fleet_url"] == url)
+            {
+                continue;
+            }
             // LM Studio's own listing, where there is one.
             let more = self
                 .local_models_ask(http, &under(root_of(&url), "api/v0/models"))
@@ -565,22 +636,14 @@ impl Daemon {
                 server = "LM Studio".to_string();
             } else if list["data"]
                 .as_array()
+                .is_some_and(|d| d.iter().any(|m| m["owned_by"] == "omlx"))
+            {
+                server = "oMLX".to_string();
+            } else if list["data"]
+                .as_array()
                 .is_some_and(|d| d.iter().any(|m| m["max_model_len"].is_u64()))
             {
                 server = "vLLM".to_string();
-            }
-            // Does it answer beyond this machine? Asked at this station's
-            // own tailnet address, on the same port.
-            let mut fleet_url = None;
-            if let (Some(ip), Some(port)) = (&tailnet, port) {
-                let at = format!("http://{ip}:{port}/v1");
-                if self
-                    .local_models_ask(http, &under(&at, "models"))
-                    .await
-                    .is_some_and(|l| l.get("data").is_some())
-                {
-                    fleet_url = Some(at);
-                }
             }
             // LM Studio on this machine: the largest window each model
             // can be loaded with now, as far as it has been worked out.
@@ -1013,6 +1076,43 @@ impl Daemon {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue #12. A real oMLX server bound only to its Tailscale IP
+    /// was absent from the provider list even on its own machine.
+    #[test]
+    fn tailnet_models_do_not_require_or_publish_a_loopback_listener() {
+        let tail = "http://100.64.0.9:8000/v1";
+        let local = "http://127.0.0.1:8000/v1";
+        let omlx = json!({"data":[{"id":"new-vlm","model_type":"vlm","max_model_len":65536,"owned_by":"omlx"}]});
+        let private = json!({"data":[{"id":"local-only"}]});
+        for local_list in [None, Some(private)] {
+            let found = listeners(
+                local_list.map(|l| (local.into(), l)),
+                Some((tail.into(), omlx.clone())),
+            );
+            let servers: Vec<_> = found.into_iter().map(|s| json!({
+                "url":s.url, "fleet_url":s.fleet_url, "models":models_of(&s.list, None).unwrap()
+            })).collect();
+            let providers = opencode_providers(
+                "client",
+                &json!({}),
+                &[("studio".into(), json!({"servers":servers}))],
+            );
+            let provider = &providers["studio"];
+            assert_eq!(provider["options"]["baseURL"], tail);
+            assert_eq!(provider["models"].as_object().unwrap().len(), 1);
+            let model = &provider["models"]["new-vlm"];
+            assert_eq!(model["attachment"], true);
+            assert_eq!(model["limit"]["context"], 65536);
+        }
+        // One server answering at both addresses is still one provider.
+        let mut later = omlx.clone();
+        later["data"][0]["created"] = json!(123);
+        let both = listeners(Some((local.into(), omlx)), Some((tail.into(), later)));
+        assert_eq!(both.len(), 1);
+        assert_eq!(both[0].url, local);
+        assert_eq!(both[0].fleet_url.as_deref(), Some(tail));
+    }
 
     /// The owner's machine, 5 Dec 2026: LM Studio's two listings, as it
     /// gave them (shortened), and what a vLLM and a plain server give.

@@ -4,6 +4,24 @@ Use Spandeck 0.4.43 or later on the serving station and each
 station that runs OpenCode. Keep the usual loopback listener for the deck.
 The browser can be on any device.
 
+## Automatic discovery on the tailnet (unreleased, #12)
+
+If the server already advertises models on the serving station's Tailscale
+IPv4 address, Spandeck checks `/v1/models` there once a minute on ports
+1234, 11434, 8000 and 8080. The check is independent of localhost. Keep
+`local_models.discover` enabled on the serving station. Only models listed
+on Tailscale are available to other stations by this route.
+
+After adding a model, wait for it to appear in **Agent setup** or
+`spandeck models` on the other station. Start a new OpenCode pane or
+restart an idle one to refresh its startup settings. Search for the model
+ID from the server. oMLX's `model_type: vlm` enables image input and
+`max_model_len` supplies the context size. Personal display names in
+OpenCode on another machine are local to that installation.
+
+Discovery follows the live server. Use a saved catalog for persistent
+profiles, aliases, offline settings or a private loopback server.
+
 ## Set up a private model server
 
 1. On the machine serving the model, put `opencode-share.json` beside
