@@ -142,14 +142,14 @@ const CODEX: Menu = Menu {
 
 /// OpenCode. Read on 16 Nov 2026 (opencode.ai/docs/tui/ and the source):
 /// `/models` opens a picker and takes no argument, and so does its choice
-/// of a model's variant. Nothing is typed for it.
+/// of a model's variant. The owner confirms both in OpenCode.
 const OPENCODE: Menu = Menu {
     models: &[],
     efforts: &[],
     model_cmd: None,
     effort_cmd: None,
     picker: Some("/models"),
-    note: "OpenCode chooses its model in a picker of its own, in its terminal. A model of one of your machines can be chosen here for this pane alone: the pane is started again on it.",
+    note: "Confirm the provider and any variant in OpenCode’s terminal picker. Send a message to save the choice for this conversation.",
     saves: "",
     // Not a flag of OpenCode's own: spandeck takes it out of the pane's
     // arguments and names the model in the settings it starts the pane

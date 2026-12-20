@@ -43,7 +43,7 @@ every station, and passes what you do on to the one it is for.
 [Usage and cost](#usage-and-cost) · [From your phone](#from-your-phone) ·
 [What it does](#what-it-does) · [Not verified](#not-verified) · [More documents](#more-documents)
 
-Read [the project decisions](DECISIONS.md), the [0.4.41 supplement](docs/0.4.41/DECISIONS.md), the [0.4.42 supplement](docs/0.4.42/DECISIONS.md) the [0.4.43 supplement](docs/0.4.43/DECISIONS.md) and the [0.4.44 supplement](docs/0.4.44/DECISIONS.md) before changing anything. These decisions take precedence over other documents.
+Read [the project decisions](DECISIONS.md), the [0.4.41 supplement](docs/0.4.41/DECISIONS.md), the [0.4.42 supplement](docs/0.4.42/DECISIONS.md), the [0.4.43 supplement](docs/0.4.43/DECISIONS.md), the [0.4.44 supplement](docs/0.4.44/DECISIONS.md) and the [unreleased OpenCode decision](docs/0.4.45/DECISIONS.md) before changing anything. These decisions take precedence over other documents.
 
 ## Status
 
@@ -832,7 +832,15 @@ An **OpenCode** pane is configured for them by itself. Every model server the pa
 station can reach is a provider named for its machine, with all of its models, so a
 model is `alpha/qwen3.8-27b`; they appear in OpenCode's own model picker. Your own
 OpenCode settings are not written to. The model new OpenCode panes start with is set
-under Agent setup; the Model button of a pane starts that pane alone on another.
+under **Agent setup**. A resumed conversation can remember a different provider.
+
+**OpenCode in Chat (unreleased, #11).** Tap **Model** or send `/model` or
+`/models` to search all profiles on the station by model or provider. Chat
+labels the saved choice and the default for new panes separately. If the
+saved provider is missing, choose a replacement in the list. Check the
+provider in OpenCode’s terminal picker, confirm the model and any variant,
+then send a message to save your choice in the same conversation. See
+[shared models](docs/shared-models.md) for older panes and manual search.
 
 For **LM Studio**, spandeck also works out the largest context window each model can be
 loaded with in the memory that is free on its machine, by asking LM Studio's own
@@ -992,6 +1000,7 @@ is working. To keep it awake whenever spandeckd runs, add `stay_awake = true` to
 
 | Area | What works |
 | --- | --- |
+| OpenCode in Chat (unreleased) | Search the station’s model list and replace a missing provider in the same conversation. |
 | Chat (0.4.44) | Codex history shortcuts no longer open a question. Reopening a prompt shows its contents again. |
 | Agent sign-in (0.4.42) | Choose the agent station, this device or manual instructions. The station option depends on the CLI and its return address. |
 | Release preparation (0.4.42) | CI builds five packages. The tag workflow verifies and attests them before publication. |
@@ -1018,6 +1027,13 @@ is working. To keep it awake whenever spandeckd runs, add `stay_awake = true` to
 | Agent setup | MCP servers, skills and default model and effort, set once and applied on every station; run a command (`/login`, `/model …`) in one agent or all of them. |
 
 ## Not verified
+
+**OpenCode picker (unreleased, #11).** Tested Chat at 390 × 844 in
+Chromium with a stand-in agent. Separately tested OpenCode 2.6.4 on Linux
+arm64 with an isolated test endpoint, including a new pane, a resumed
+conversation with a missing provider and a restart after the next message.
+Physical phones, live inference and other OpenCode versions remain unverified
+for this flow.
 
 **Codex in Chat (0.4.44).** Checked the history indicators against
 a live terminal and tested sending on an isolated station with a

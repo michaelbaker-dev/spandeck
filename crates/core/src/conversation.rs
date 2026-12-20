@@ -838,7 +838,25 @@ impl Daemon {
             .as_str()
             .and_then(|now| listed.iter().find(|m| m.id == now))
             .filter(|m| !m.efforts.is_empty());
+        // OpenCode can resume a saved provider even if the launch default
+        // changed. Compare full IDs, including for a /new session discovered
+        // after launch. The catalog alone says nothing about server uptime.
+        let opencode = (meta.agent == spandeck_agents::AgentKind::OpenCode).then(|| self.setup());
+        let oc = opencode.as_ref().map(|setup| {
+            let saved = match session {
+                Some(s) if Some(s) != meta.session_id.as_deref() => self
+                    .archive
+                    .usage(s)
+                    .and_then(|u| Some(format!("{}/{}", u.provider?, u.model?))),
+                _ => usage["provider"]
+                    .as_str()
+                    .zip(usage["model"].as_str())
+                    .map(|(provider, id)| format!("{provider}/{id}")),
+            };
+            json!({"saved": saved, "default": setup.opencode_default()})
+        });
         json!({
+            "opencode": oc,
             "model": usage["model"], "effort": effort.0,
             "effort_from": effort.0.as_ref().map(|_| effort.2),
             // The program's own name for the model a command just set
@@ -851,8 +869,8 @@ impl Daemon {
             "chosen": match now { Now::Chosen => flag(menu.start_model), _ => None },
             // OpenCode's are the models of the fleet's own machines that
             // this station can reach (localmodels.rs).
-            "models": match meta.agent {
-                spandeck_agents::AgentKind::OpenCode => self.opencode_model_choices(&self.setup().opencode_catalog),
+            "models": match opencode {
+                Some(setup) => self.opencode_model_choices(&setup.opencode_catalog),
                 _ if !listed.is_empty() => listed.iter().map(|m| json!({"id": m.id, "name": m.name, "says": m.says, "efforts": m.efforts})).collect(),
                 _ => menu.models.iter().map(|m| json!({"id": m.id, "name": m.name, "says": m.says})).collect::<Vec<_>>(),
             },
@@ -889,6 +907,12 @@ impl Daemon {
         let p = self.pane(pane)?;
         let meta = p.meta();
         let word = |key: &str| params.get(key).and_then(|v| v.as_str());
+        if let Some(id) = word("search_model") {
+            if meta.agent != spandeck_agents::AgentKind::OpenCode {
+                return Err(invalid("model search requires an OpenCode pane"));
+            }
+            return self.opencode_search(&p, id, by).await;
+        }
         // For this pane alone: its program is started again with its own
         // flags and resumes its conversation. Nothing is typed, and the
         // program's saved defaults are not touched.

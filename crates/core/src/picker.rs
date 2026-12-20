@@ -498,6 +498,56 @@ impl Daemon {
         })
     }
 
+    /// OpenCode 2.6 searches by the displayed name, not provider/model.
+    /// Filter its own picker in place. Only the owner confirms a row:
+    /// two providers can use the same name and the list can be clipped.
+    pub(crate) async fn opencode_search(&self, p: &PaneEntry, id: &str, by: &str) -> Result<Value> {
+        use spandeck_agents::AgentKind::OpenCode;
+        let name = self
+            .opencode_model_choices(&self.setup().opencode_catalog)
+            .into_iter()
+            .find(|m| m["id"] == id)
+            .and_then(|m| m["name"].as_str().map(str::to_owned))
+            .filter(|n| !n.trim().is_empty() && !n.chars().any(char::is_control))
+            .ok_or_else(|| {
+                invalid("That model is no longer listed. Reopen Model and choose again.")
+            })?;
+        let meta = p.meta();
+        if meta.exit.is_some()
+            || matches!(meta.state, AgentState::Working | AgentState::NeedsYou)
+            || showing(OpenCode, &p.term.lines())
+        {
+            return Err(invalid(
+                "Finish the current turn or close the terminal prompt first.",
+            ));
+        }
+        let command = spandeck_agents::models::menu(OpenCode)
+            .and_then(|menu| menu.picker)
+            .ok_or_else(|| invalid("OpenCode has no model picker"))?;
+        let done = self
+            .agents_command(command, Some(&p.id), Some(OpenCode), false, false, by)
+            .await?;
+        let station = &done["stations"][0];
+        if station["sent"][0]["pane"] != p.id {
+            return Err(invalid(
+                station["skipped"][0]["why"]
+                    .as_str()
+                    .unwrap_or("OpenCode is not running"),
+            ));
+        }
+        // A different version, a nonempty search, or a different dialog
+        // must never receive the label. Do not type a confirmation key.
+        for _ in 0..20 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let lines = p.term.lines();
+            if spandeck_agents::picker::opencode_model_search(&lines) {
+                p.term.send(Item::keys(name.as_bytes()))?;
+                return Ok(json!({"ok":true, "filtered":true, "search":name}));
+            }
+        }
+        Ok(json!({"ok":false, "filtered":false, "search":name}))
+    }
+
     /// Choose a model for the session alone through Claude Code's own
     /// `/model` list: its command is typed, its list is read, the marker
     /// is taken to the model's row, and `s` is pressed ("s to use this

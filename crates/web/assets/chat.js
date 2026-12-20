@@ -2211,7 +2211,9 @@ class Conv {
     const model = M.model || this.p.usage?.model || '';
     // (A model a command has just set is named by the program before the
     // agent has answered on it: `set`.)
-    const shown = this.modelWord(M) || (model ? modelName(model) : '');
+    const saved = M.opencode?.saved;
+    const shown = saved ? (M.models?.find(m => m.id === saved)?.name || modelName(saved))
+      : this.modelWord(M) || (model ? modelName(model) : '');
     const label = shown ? [shown, M.effort ? cap1(String(M.effort)) : ''].filter(Boolean).join(' · ') : 'Model';
     b.classList.toggle('unconfirmed', !!this.modelWord(M));
     b.classList.toggle('failed', !!this.modelLast?.bad);
@@ -2235,6 +2237,7 @@ class Conv {
   // The state of the model in a sentence, so that after a change the
   // owner is never left wondering whether it worked.
   modelSays(M) {
+    if (M.opencode?.saved) return `Saved in this conversation · ${M.opencode.saved}.`;
     const name = this.p.agent_name || 'The agent', last = M.model || this.p.usage?.model || '';
     const before = last ? ` Its last reply was by ${last}.` : '';
     const effort = M.effort ? ` Effort: ${M.effort}${M.effort_from === 'chosen' ? ' (as it was started)' : M.effort_from === 'said' ? ` (as ${name} said when it was set)` : ''}.` : '';
@@ -2263,6 +2266,55 @@ class Conv {
       else if (r && r.busy && !late) { this.modelQueued = params; said(`${this.p.name} is in the middle of a turn: ${what} will be sent when this turn ends, while this page stays open.`); }
       else said(`Not changed to ${what}: ${this.p.name} is ${r?.why || 'not ready'}.`, true);
     }).catch((e) => said(`Not changed to ${what}: ${e.message}`, true));
+  }
+
+  // OpenCode has no inline model switch. Its own picker knows the live
+  // providers, and the conversation can remember a different provider
+  // from Agent setup. Keep the final choice in that picker.
+  openCodeModels(M, models, close, toPicker) {
+    const info = M.opencode, saved = info?.saved, preferred = info?.default;
+    const known = models.find(m => m.id === saved);
+    const label = id => models.find(m => m.id === id)?.name || id;
+    const search = h('input', { type: 'search', class: 'ask-other', placeholder: 'Filter by model or provider',
+      'aria-label': 'Filter OpenCode models', autocomplete: 'off', autocapitalize: 'off', spellcheck: false });
+    const empty = h('p', { class: 'muted small', role: 'status', hidden: true }, 'No matching models.');
+    const open = async (m) => {
+      if (!info) {
+        toPicker();
+        toast(`Search for ${m.name || m.id} in OpenCode.`);
+        return;
+      }
+      close();
+      try {
+        const r = await env.api.on(this.st, 'pane.model', { pane: this.p.id, search_model: m.id });
+        if (this.disposed || this.parked) return;
+        this.keysOpen = true;
+        setFace(this.st, this.p, 'terminal');
+        toast(r.filtered ? 'Confirm the provider and any variant, then send a message to save your choice.'
+          : `Search for ${m.name || m.id} in OpenCode. Check the provider before choosing.`);
+      } catch (e) { toast(e.message, 'error'); }
+    };
+    const rows = models.map(m => h('button', {
+      type: 'button', class: 'ask-opt model-opt' + (m === known ? ' on' : ''), dataset: { model: m.id },
+      onclick: () => open(m)
+    }, h('span', { class: 'ask-label' }, h('b', {}, String(m.name || m.id)),
+      h('span', { class: 'muted' }, String(m.says || m.id)),
+      m.says ? h('span', { class: 'small muted' }, m.id) : null,
+      (m === known || m.id === preferred) ? h('span', { class: 'small' },
+        [m === known && 'Saved in this conversation', m.id === preferred && 'Default for new panes'].filter(Boolean).join(' · ')) : null),
+    h('span', { 'aria-hidden': 'true' }, '›')));
+    search.addEventListener('input', () => {
+      const q = search.value.toLowerCase().trim();
+      rows.forEach((row, i) => { row.hidden = ![models[i].id, models[i].name, models[i].says].join(' ').toLowerCase().includes(q); });
+      empty.hidden = rows.some(row => !row.hidden);
+    });
+    return h('div', { class: 'model-sheet oc-models' },
+      saved && !known ? h('p', { class: 'warn-text model-missing' },
+        `This conversation saved ${saved}, which is outside the station’s current list. Check OpenCode’s picker or choose another profile.`) : null,
+      preferred ? h('p', { class: 'small' }, 'Default for new panes · ', h('b', {}, label(preferred))) : null,
+      h('p', { class: 'muted small' }, 'Choose a profile, then confirm the provider and any variant in OpenCode. Send a message to save it for this conversation.'),
+      models.length ? [search, empty, h('div', { class: 'ask-opts model-list', role: 'group', 'aria-label': 'OpenCode models' }, rows)] : null,
+      h('button', { type: 'button', class: 'model-picker', onclick: toPicker }, `Open its picker in the terminal (${M.picker})`));
   }
 
   modelSheet() {
@@ -2310,6 +2362,9 @@ class Conv {
         this.keysOpen = true;
         setFace(this.st, this.p, 'terminal');
       }).catch(() => {}); };
+      if (this.p.agent === 'opencode' && M.picker && (models.length || M.opencode?.saved)) {
+        return this.openCodeModels(M, models, close, toPicker);
+      }
       return h('div', { class: 'model-sheet' },
         h('p', { class: 'small model-now' + (this.modelWord(M) ? ' unconfirmed' : ' muted') }, this.modelSays(M)),
         this.modelLast ? h('p', { class: 'small model-last' + (this.modelLast.bad ? ' warn-text' : ' muted'), role: this.modelLast.bad ? 'alert' : 'note' }, 'The last change from here: ' + this.modelLast.text) : null,
@@ -2468,10 +2523,13 @@ class Conv {
     if (failed0.length) { this.sendSaid.textContent = `${failed0[0].name} did not reach ${this.st}: try it again or remove it, then send.`; this.sendSaid.hidden = false; return; }
     const files = this.files.filter(a => a.state === 'done' && a.id);
     if ((!text && !files.length) || this.sending) return;
-    // `/model` alone opens the program's own list. The sheet here does
-    // the same and says what each way changes: it is offered in its
-    // place (the program's list, when it is up, is still its card).
-    if (text === '/model' && this.live?.model && !this.modelBtn.hidden && !(this.live.prompt)) { this.box.value = ''; this.typed(); return this.modelSheet(); }
+    // Show the station list first. Leave an open native prompt alone.
+    const models = text === '/model' || (text === '/models' && this.p.agent === 'opencode');
+    if (models && this.live?.model && !this.modelBtn.hidden && !this.live.prompt) {
+      this.box.value = '';
+      this.typed();
+      return this.modelSheet();
+    }
     this.stopTalking();
     this.sending = true;
     this.sendSaid.hidden = true;

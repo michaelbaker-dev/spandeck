@@ -552,11 +552,12 @@ false).
 | `model` | The model behind the agent's latest reply, from its session data (as `usage.model` in the pane list), or `null`. |
 | `effort` | What the agent's hooks last said (Claude Code: `effort.level`), or `null`. |
 | `models` | What the station's adapter lists for this program (`crates/agents/src/models.rs`): never the whole truth, so always offer a field for another name. May be empty. For Codex (17 Dec 2026) they are the models of Codex's own list on that station, when it has one: each also has `efforts`, the levels that list gives it (may be empty). `name` and `says` are another program's words: insert them as text. |
+| `opencode` | OpenCode only. `saved` is the conversation's provider/model ID. `default` is the explicit Agent setup choice or the catalog preference for new panes. Either can be null. Compare the full ID to `models[].id`. An unlisted provider may be configured in OpenCode itself. |
 | `models_from` | `"program"` when `models` is the program's own list read on the station (Codex's `models_cache.json`: `crates/agents/src/codexmodels.rs`); else absent or `null`. A model of such a list is the one in use only when `model` is exactly its `id`. |
 | `efforts` | The levels to offer: those the program's own list gives the model in use, where it gives any, else the adapter's. Empty when the program has no such typed command. For a model just sent with `pane.model` and not yet answered on, offer that model's own `efforts`. |
 | `note` | A sentence for the owner; for Codex it says where its models are to be found, or that the list is Codex's own. |
 | `can_set` | `pane.model {model}` types a command. `false`: the program chooses its model only in a picker. |
-| `picker` | The command that opens that picker in its terminal (`agents.command {pane, command}`, then show the terminal), or `null`. Never send keys into a picker. |
+| `picker` | The command that opens that picker in its terminal (`agents.command {pane, command}`, then show the terminal), or `null`. Leave confirmation to the owner. OpenCode search is described below. |
 
 | Program | Model | Effort | Read (16 Nov 2026) |
 |---|---|---|---|
@@ -654,6 +655,15 @@ The owner's only (an agent, a station for itself and the read-only caller are re
 → {"ok": true, "sent": true, "command": "/model opus"}
 → {"ok": false, "sent": false, "busy": true, "why": "in the middle of a turn", "command": "/model opus"}
 ```
+
+For OpenCode, `{pane, search_model: "fleet-studio-ssd/daily"}` takes
+an exact ID from `live.model.models`. A stale ID is refused. The station
+opens `/models` in the idle pane and types only the listed display name
+when it recognizes the empty search and shortcuts. The result
+`{"ok":true,"filtered":true,"search":"Daily"}` reports search input only.
+If the search is unrecognized after two seconds, `ok` and `filtered` are
+false and the owner can search manually. The owner confirms the provider
+and any variant in Terminal. OpenCode saves the choice on the next turn.
 
 The station types the program's own command into the pane, with Enter, as `agents.command`
 does and through it: only while the agent is not in the middle of a turn. Claude Code may

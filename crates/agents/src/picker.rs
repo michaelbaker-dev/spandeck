@@ -491,6 +491,22 @@ fn status_row(line: &str) -> bool {
     (1..=40).contains(&len) && before >= len && before >= 20 && !text.contains(['>', '❯', '›', '?'])
 }
 
+/// OpenCode 2.6.4. The left shortcut wraps over as many as five
+/// lines at 35 columns. The right shortcut stays on its first row.
+pub fn opencode_model_search(lines: &[String]) -> bool {
+    let Some(header) = lines.iter().rposition(|line| {
+        line.trim()
+            .strip_prefix("Search models")
+            .is_some_and(|rest| rest.starts_with("   ") && rest.trim_start() == "esc")
+    }) else {
+        return false;
+    };
+    let below = &lines[header + 1..];
+    below.iter().enumerate().any(|(i, line)| {
+        line.contains("favorite ctrl+f") && below[i..].iter().take(5).any(|l| l.contains("ctrl+a"))
+    })
+}
+
 /// Is a program showing something of its own that is not its ordinary
 /// wait for a message, though nothing on it can be read as a list? Only
 /// what is known from a real screen of that program:
@@ -1046,6 +1062,36 @@ Keyboard: ↑/↓ Navigate  ←/→ Effort  enter Select  esc Go Back
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opencode_only_types_into_an_empty_model_search_even_on_a_phone() {
+        // Issue #11. OpenCode 2.6.4 at 35 columns, then its second dialog.
+        let mut screen: Vec<String> = [
+            "   Search models         esc",
+            "   SSD",
+            "   ┃   Daily 4-bit",
+            "   connec    favorite ctrl+f",
+            "   t",
+            "   integr",
+            "   ation",
+            "   ctrl+a",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        assert!(opencode_model_search(&screen));
+        screen.pop();
+        assert!(!opencode_model_search(&screen));
+        screen.push("   ctrl+a".into());
+        for header in [
+            "   Select variant        esc",
+            "   Daily                 esc",
+            "   Search models x       esc",
+        ] {
+            screen[0] = header.into();
+            assert!(!opencode_model_search(&screen));
+        }
+    }
 
     /// The real Antigravity 1.5.10 at the start of a turn (17 Nov 2026).
     #[test]

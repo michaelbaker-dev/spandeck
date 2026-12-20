@@ -80,6 +80,13 @@ fn provider_id(station: &str, key: &str) -> String {
     format!("fleet-{station}-{key}")
 }
 
+/// The catalog stores a provider key, OpenCode expects its fleet-wide ID.
+pub(crate) fn preferred_model(c: &Value) -> Option<String> {
+    let station = c["station"].as_str()?;
+    let (key, alias) = c["default"].as_str()?.split_once('/')?;
+    Some(format!("{}/{alias}", provider_id(station, key)))
+}
+
 pub(crate) fn access(token: &str, provider: &str) -> String {
     STANDARD.encode(Sha256::digest(format!("spandeck-model/{provider}/{token}")))
 }
@@ -145,13 +152,11 @@ impl Daemon {
         Ok(())
     }
 
-    pub(crate) fn shared_providers(
-        &self,
-        providers: &mut Value,
-        token: &str,
-        c: &Value,
-    ) -> Option<String> {
-        let station = c["station"].as_str()?;
+    pub(crate) fn shared_providers(&self, providers: &mut Value, token: &str, c: &Value) {
+        let (Some(station), Some(entries)) = (c["station"].as_str(), c["providers"].as_object())
+        else {
+            return;
+        };
         let port = self
             .web_addrs
             .lock()
@@ -161,21 +166,14 @@ impl Daemon {
             .find(|a| a.ip() == std::net::Ipv4Addr::LOCALHOST)
             .map(|a| a.port())
             .unwrap_or(self.cfg.web_port);
-        let mut default = None;
-        for (key, p) in c["providers"].as_object()? {
+        for (key, p) in entries {
             let id = provider_id(station, key);
             let provider = json!({"name":format!("{} · {station}",label(&p["name"],key)),
                 "npm":"@ai-sdk/openai-compatible","models":p["models"],
                 "options":{"baseURL":format!("http://127.0.0.1:{port}/api/models/{id}/v1"),
                     "apiKey":access(token,&id)}});
             providers[&id] = provider;
-            if let Some((k, alias)) = c["default"].as_str()?.split_once('/') {
-                if k == key {
-                    default = Some(format!("{id}/{alias}"));
-                }
-            }
         }
-        default
     }
 
     pub(crate) fn model_destination(&self, provider: &str, id: &str) -> Result<(String, String)> {

@@ -94,6 +94,13 @@ fn applies(agents: &[String], kind: AgentKind) -> bool {
 pub(crate) static SETUP_WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 impl AgentSetup {
+    pub(crate) fn opencode_default(&self) -> Option<String> {
+        self.defaults
+            .get("opencode")
+            .and_then(|d| d.model.clone())
+            .or_else(|| crate::modelshare::preferred_model(&self.opencode_catalog))
+    }
+
     // Before the two revisions were separated only copies which actually
     // contain a catalog can vouch for having seen it.
     pub(crate) fn catalog_stamp(&self) -> u64 {
@@ -462,15 +469,10 @@ impl Daemon {
         // The model servers this station can reach, each a provider named
         // for its machine (localmodels.rs). With none, nothing is added.
         let mut providers = self.opencode_local_providers();
-        let shared = self.shared_providers(&mut providers, token, &setup.opencode_catalog);
+        self.shared_providers(&mut providers, token, &setup.opencode_catalog);
         // Validate after the pane override is known. Dropping an absent
         // default here would let OpenCode silently choose another provider.
-        if let Some(model) = setup
-            .defaults
-            .get("opencode")
-            .and_then(|d| d.model.clone())
-            .or(shared)
-        {
+        if let Some(model) = setup.opencode_default() {
             config["model"] = json!(model);
         }
         if providers.as_object().is_some_and(|p| !p.is_empty()) {
@@ -832,7 +834,7 @@ impl Daemon {
                 json!({"agent": k, "name": k.display(), "installed_version": probe.version, "health": probe.health, "running": panes})
             })
             .collect();
-        let preferred = self.shared_providers(&mut json!({}), "", &setup.opencode_catalog);
+        let preferred = crate::modelshare::preferred_model(&setup.opencode_catalog);
         json!({"station": self.station, "setup": setup, "agents": agents, "opencode_models":self.opencode_model_choices(&setup.opencode_catalog), "opencode_default":preferred})
     }
 

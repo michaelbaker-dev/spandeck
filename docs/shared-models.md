@@ -47,11 +47,10 @@ The browser can be on any device.
    setup sync distributes the catalog. Check the station log if the import
    file remains. To revise the catalog, repeat with the full updated list.
 4. In **Agent setup**, choose the OpenCode model and **Save for every station**.
-   The default option follows the imported preference. A pane's **Model**
-   button applies to that pane alone. Existing processes keep their startup
-   settings. Start a fresh pane to pick up a new catalog. If a saved choice
-   no longer exists, launching the pane stops with a message. Choose a
-   listed model or reset the choice to the catalog default.
+   The default option follows the imported preference. Existing processes
+   keep their startup settings. Restart an idle pane to load a revised
+   catalog. If an explicit startup choice no longer exists, choose a listed
+   model in Agent setup or reset the choice to the catalog default.
 
 The catalog syncs independently of the rest of Agent setup. Older stations
 can still exchange ordinary settings. After upgrading, connect to any
@@ -63,6 +62,23 @@ station**. This also clears a default pointing to a removed shared model.
 Use **Cancel** to discard the pending removal. Remove the local grant on
 the serving machine to revoke access there. Deleting a catalog leaves the
 model files and local grants alone.
+
+## Change the model in one conversation (unreleased, #11)
+
+1. In Chat, tap **Model** or send `/model` or `/models` on its own. Search by
+   model or provider. The list includes profiles below the first few rows
+   in OpenCode's terminal. The saved choice can differ from the default
+   for new panes, even after a restart.
+2. If OpenCode says **unavailable**, check the full provider and model ID.
+   An older provider can have the same model name. A provider outside the
+   station list can also come from your own OpenCode settings.
+3. Choose a profile. Spandeck opens the terminal picker and fills in the
+   display name when it recognizes an empty search. Otherwise type the
+   name yourself. Check the provider before pressing Enter. Confirm
+   **Select variant** if it appears. You can also open the picker directly.
+4. Send your next message before restarting. OpenCode 2.6.4 saves the
+   selection with that turn. The conversation stays in place and the
+   Agent setup default stays unchanged.
 
 ## Check the connection
 

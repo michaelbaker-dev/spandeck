@@ -10,6 +10,15 @@ Things automation checks poorly. Run on the fleet after `scripts/check.sh` and
 - [ ] One delegated task with a review loop completes end to end
 - [ ] `spandeck doctor` is clean on every station
 
+## OpenCode in Chat (unreleased, issue #11)
+
+- [ ] In a new pane on a phone, open **Model** and filter by provider.
+  Find a model below the first screen. Check the default for new panes.
+- [ ] Resume a test conversation saved under a removed provider. Open
+  `/model`, check the old ID and choose a replacement. Confirm the provider
+  and any variant in Terminal. Send a message, restart and verify the same
+  conversation, the new selection and the unchanged Agent setup default.
+
 ## Codex in Chat (0.4.44, issue #10)
 
 - [ ] On a phone, check a Codex reply that used memory. Verify its last

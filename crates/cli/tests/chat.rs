@@ -2515,6 +2515,107 @@ mod in_a_browser {
     use super::*;
     use common::browser::Page;
 
+    /// Issue #11. An OpenCode session can retain a provider that no
+    /// longer exists. Its model ID alone matches a different profile.
+    #[test]
+    #[ignore = "merge tier: OpenCode model discovery in a phone browser"]
+    fn opencode_models_in_fresh_and_resumed_chat() {
+        let mut s = Station::not_started("alpha", "");
+        let db = opencode_store(&s);
+        let dir = folder(&s, "resume");
+        opencode_session(&db, "ses_saved", &dir, now() - 2000);
+        db.execute(
+            "UPDATE session_v2 SET model=?1 WHERE id='ses_saved'",
+            [json!({"providerID":"removed","id":"daily"}).to_string()],
+        )
+        .unwrap();
+        opencode_message(
+            &db,
+            "ses_saved",
+            1,
+            "user",
+            json!({"text":"Keep this conversation"}),
+        );
+        let mut profiles =
+            json!({"daily":{"name":"Daily · 4-bit"},"large":{"name":"Long context"}});
+        for i in 0..8 {
+            profiles[format!("extra{i}")] = json!({"name":format!("Profile {i}")});
+        }
+        std::fs::write(
+            s.root.join("config/opencode-import.json"),
+            json!({
+                "station":"studio","default":"ssd/large",
+                "providers":{"ssd":{"name":"Internal drive","models":profiles}}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        s.launch();
+        let script = s.script_file(&json!({"no_hooks":true,
+            "on_input":[{"raw":"\r\n   Search models                  esc\r\n   Daily · 4-bit\r\n   connect integration ctrl+a   favorite ctrl+f\r\n"}]}));
+        let spawn = |name: &str, path: &Path, resume: Option<&str>| {
+            s.call(
+                "pane.spawn",
+                json!({"agent":"opencode","name":name,"cwd":path,"program":FAKE,
+                "args":["--script",script],"resume":resume}),
+            )["id"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        let fresh = spawn("new", &folder(&s, "new"), None);
+        let resumed = spawn("saved", &dir, Some("ses_saved"));
+        wait_for("the saved OpenCode provider", 10, || {
+            let m = conversation(&s, &resumed, true)["live"]["model"].clone();
+            (m["opencode"]["saved"] == "removed/daily").then_some(m)
+        });
+        // A stale selection cannot fall back to a matching alias.
+        assert!(s
+            .try_call(
+                "pane.model",
+                json!({"pane":resumed,"search_model":"removed/daily"})
+            )
+            .is_err());
+        assert!(!s.text(&resumed).contains("[fake] got: /models"));
+        let page = Page::open(&s, 390, 844);
+        page.phone_screen();
+        for (id, command, missing) in [(&fresh, "/models", false), (&resumed, "/model", true)] {
+            page.goto(&format!("#/s/alpha/p/{id}"));
+            page.wait("the pane's model button", &format!("location.hash.endsWith('{id}') && !!document.querySelector('.phone-chat .chat-model:not([hidden])')"));
+            page.js(&say(".phone-chat", command));
+            let summary = page.wait(
+                "all ten models in Chat",
+                r#"(d => d && d.querySelectorAll('.model-opt').length === 10 && [
+                d.querySelector('.model-missing')?.innerText.includes('removed/daily') || false,
+                d.innerText.includes('Default for new panes · Long context'),d.querySelectorAll('.model-opt.on').length,
+                d.scrollWidth<=d.clientWidth+1])(document.querySelector('.dialog .oc-models'))"#,
+            );
+            assert_eq!(summary, json!([missing, true, 0, true]));
+            let found = page.js(r#"(() => {
+                const f=document.querySelector('.oc-models input');
+                f.value='4-bit'; f.dispatchEvent(new Event('input'));
+                return [...document.querySelectorAll('.oc-models .model-opt')].filter(e=>e.offsetHeight>0).map(e=>e.dataset.model);
+            })()"#);
+            assert_eq!(found, json!(["fleet-studio-ssd/daily"]));
+            if !missing {
+                page.js("document.querySelector('.dialog .icon-btn').click()");
+                continue;
+            }
+            page.js("document.querySelector('.oc-models .model-opt:not([hidden])').click()");
+            s.wait_text(id, "[fake] got: /models");
+            page.wait(
+                "the picker in Terminal",
+                "!!document.querySelector('.xterm') && !document.querySelector('.oc-models')",
+            );
+            let before = s.text(id);
+            assert!(!before.contains("[fake] got: Daily"), "{before}");
+            // The search text was supplied without the final Enter.
+            s.call("pane.input", json!({"pane":id,"data":"\r"}));
+            s.wait_text(id, "[fake] got: Daily · 4-bit");
+            assert_eq!(s.pane(id)["session_id"], json!("ses_saved"));
+        }
+    }
+
     pub struct Scene {
         pub s: Station,
         pub codex: String,
