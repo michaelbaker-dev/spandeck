@@ -4,7 +4,7 @@ Use Spandeck 0.4.43 or later on the serving station and each
 station that runs OpenCode. Keep the usual loopback listener for the deck.
 The browser can be on any device.
 
-## Automatic discovery on the tailnet (unreleased, #12)
+## Automatic discovery on the tailnet (0.4.45, #12)
 
 If the server already advertises models on the serving station's Tailscale
 IPv4 address, Spandeck checks `/v1/models` there once a minute on ports
@@ -81,7 +81,7 @@ Use **Cancel** to discard the pending removal. Remove the local grant on
 the serving machine to revoke access there. Deleting a catalog leaves the
 model files and local grants alone.
 
-## Change the model in one conversation (unreleased, #11)
+## Change the model in one conversation (0.4.45, #11)
 
 1. In Chat, tap **Model** or send `/model` or `/models` on its own. Search by
    model or provider. The list includes profiles below the first few rows

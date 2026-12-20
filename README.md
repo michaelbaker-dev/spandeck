@@ -43,13 +43,15 @@ every station, and passes what you do on to the one it is for.
 [Usage and cost](#usage-and-cost) · [From your phone](#from-your-phone) ·
 [What it does](#what-it-does) · [Not verified](#not-verified) · [More documents](#more-documents)
 
-Read [the project decisions](DECISIONS.md), the [0.4.41 supplement](docs/0.4.41/DECISIONS.md), the [0.4.42 supplement](docs/0.4.42/DECISIONS.md), the [0.4.43 supplement](docs/0.4.43/DECISIONS.md), the [0.4.44 supplement](docs/0.4.44/DECISIONS.md) and the [unreleased OpenCode decision](docs/0.4.45/DECISIONS.md) before changing anything. These decisions take precedence over other documents.
+Read [the project decisions](DECISIONS.md), the [0.4.41 supplement](docs/0.4.41/DECISIONS.md), the [0.4.42 supplement](docs/0.4.42/DECISIONS.md), the [0.4.43 supplement](docs/0.4.43/DECISIONS.md), the [0.4.44 supplement](docs/0.4.44/DECISIONS.md) and the [0.4.45 supplement](docs/0.4.45/DECISIONS.md) before changing anything. These decisions take precedence over other documents.
 
 ## Status
 
-**0.4.44** is the stable release. Run `spandeck update` on the station
-running Codex and the station serving the Control Deck, then reload the
-deck. To roll back, run `spandeck update v0.4.43`.
+**0.4.45** is the stable release. Run `spandeck update` on the model
+server's station, the station running OpenCode and the station serving the
+Control Deck. Update each machine once. Reload the deck, wait for the
+model to appear in **Agent setup**, then start or restart an idle OpenCode
+pane. To roll back, run `spandeck update v0.4.44`.
 
 Spandeck is built on one Linux arm64 machine and tested there and in CI on
 macOS, Linux and Windows, and is in daily use on a fleet of Linux machines, Macs and one
@@ -126,6 +128,16 @@ To update a station without losing its terminals: install the new release, then
 the station goes back to the one it was running and keeps every terminal.
 
 ## The Control Deck
+
+### What's new in 0.4.45
+
+- Spandeck now finds models served only on a station's Tailscale address.
+  It reads image support and context size from oMLX. [Automatic discovery](docs/shared-models.md)
+  checks once a minute.
+- In OpenCode Chat, tap **Model** or send `/model` or `/models` to search
+  the full station list. Chat distinguishes the saved provider from the
+  default for new panes. To replace a missing provider, confirm the model
+  and any variant in Terminal, then send a message in the same conversation.
 
 ### What's new in 0.4.44
 
@@ -817,7 +829,7 @@ and tells the fleet what it found. `spandeck models` lists each machine's server
 models: each model's window, whether it is loaded, and whether it can be used from
 other stations. Automatic discovery keeps a server bound to loopback local.
 
-**Automatic discovery (unreleased, #12).** Spandeck checks the machine's own
+**Automatic discovery (0.4.45, #12).** Spandeck checks the machine's own
 Tailscale address even when the same port refuses connections on localhost.
 An oMLX model advertised there becomes available to the fleet after discovery.
 Start or restart OpenCode after the list updates. Search for the model ID
@@ -841,7 +853,7 @@ model is `alpha/qwen3.8-27b`; they appear in OpenCode's own model picker. Your o
 OpenCode settings are not written to. The model new OpenCode panes start with is set
 under **Agent setup**. A resumed conversation can remember a different provider.
 
-**OpenCode in Chat (unreleased, #11).** Tap **Model** or send `/model` or
+**OpenCode in Chat (0.4.45, #11).** Tap **Model** or send `/model` or
 `/models` to search all profiles on the station by model or provider. Chat
 labels the saved choice and the default for new panes separately. If the
 saved provider is missing, choose a replacement in the list. Check the
@@ -1007,7 +1019,7 @@ is working. To keep it awake whenever spandeckd runs, add `stay_awake = true` to
 
 | Area | What works |
 | --- | --- |
-| OpenCode in Chat (unreleased) | Search the station’s model list and replace a missing provider in the same conversation. |
+| OpenCode in Chat (0.4.45) | Search the station’s model list and replace a missing provider in the same conversation. |
 | Chat (0.4.44) | Codex history shortcuts no longer open a question. Reopening a prompt shows its contents again. |
 | Agent sign-in (0.4.42) | Choose the agent station, this device or manual instructions. The station option depends on the CLI and its return address. |
 | Release preparation (0.4.42) | CI builds five packages. The tag workflow verifies and attests them before publication. |
@@ -1026,7 +1038,7 @@ is working. To keep it awake whenever spandeckd runs, add `stay_awake = true` to
 | Performance | One page for the fleet, the same from any station: a sentence per station, request and link timings, restarts and why, clocks that differ, and each machine's Tailscale key expiry with warnings at 14, 7, 3 and 1 day. |
 | Files | A file browser for every station: preview, upload, download, a trash, copies between stations. |
 | Tools and roles | Tools for agents installed and versioned across the fleet; a role library whose prompts you can read and change. |
-| Local models | Automatic discovery including Tailscale-only servers (unreleased) and, in 0.4.43, a saved OpenCode catalog, per-model availability, image support and private inference across stations. |
+| Local models | Automatic discovery including Tailscale-only servers (0.4.45) and, in 0.4.43, a saved OpenCode catalog, per-model availability, image support and private inference across stations. |
 | Web browser | A browser on a station, shown and used in a pane of the deck: address box, mouse, keyboard, copy and paste, uploads from your device, downloads to the station and on to your device, and the page's sound with its picture as one stream when you turn it on. For you alone; no agent has it. |
 | Looks | Themes for the deck, a layout or a pane. |
 | Phone | The whole deck on a phone, saved to the home screen, with a conversation view, dictation, failover and, in 0.4.43, position recovery across terminal redraws. |
@@ -1035,7 +1047,7 @@ is working. To keep it awake whenever spandeckd runs, add `stay_awake = true` to
 
 ## Not verified
 
-**Automatic discovery (unreleased, #12).** Tested two isolated Linux arm64
+**Automatic discovery (0.4.45, #12).** Tested two isolated Linux arm64
 stations with a simulated Tailscale interface and a replay of a real oMLX
 listing. The next scan found the added model and a new OpenCode 2.6.4 pane
 on the other station listed both. Separately checked the live listing from
@@ -1043,7 +1055,7 @@ a second machine and verified both IDs with its OpenCode in a temporary
 home. The updated discovery code has yet to run on the serving Mac.
 No large model was loaded for this test.
 
-**OpenCode picker (unreleased, #11).** Tested Chat at 390 × 844 in
+**OpenCode picker (0.4.45, #11).** Tested Chat at 390 × 844 in
 Chromium with a stand-in agent. Separately tested OpenCode 2.6.4 on Linux
 arm64 with an isolated test endpoint, including a new pane, a resumed
 conversation with a missing provider and a restart after the next message.

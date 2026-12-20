@@ -1,4 +1,4 @@
-# Unreleased Spandeck decisions
+# Spandeck 0.4.45 decisions
 
 ## OpenCode model selection (20 Dec 2026, issue #11)
 
@@ -24,3 +24,10 @@ Combine equivalent catalogs so one server appears once. Use oMLX's
 reported model type and context size. Leave custom endpoint scope,
 private sharing grants and saved profile defaults intact. A running
 OpenCode process keeps its startup settings until restarted.
+
+## Stable release (20 Dec 2026, issues #11 and #12)
+
+Follow the [release checklist](../release/DECISIONS.md). Update the
+station serving the models for discovery and the stations running
+OpenCode and serving the deck for the picker. Wait for the catalog to
+refresh before restarting an idle pane. Roll back with `spandeck update v0.4.44`.
