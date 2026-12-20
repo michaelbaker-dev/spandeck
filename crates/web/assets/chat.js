@@ -1366,6 +1366,7 @@ class Conv {
       });
       box.body.parentNode.tabIndex = -1;
       this.listBox = box;
+      this.listDrawn = null; // A new dialog needs its own first draw, even for the same prompt.
     }
     this.listSig = sig;
     const body = this.listBox.body, top = body.scrollTop;

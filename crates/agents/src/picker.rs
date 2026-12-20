@@ -287,7 +287,7 @@ pub fn read(lines: &[String]) -> Option<Picker> {
     // The key names: the last row, and the row above when they wrap.
     let mut at = lines.len() - 1;
     let mut hint = clean(&lines[at]);
-    if !is_hint(&hint) {
+    if codex_history_footer(&hint) || !is_hint(&hint) {
         return None;
     }
     // (The real Antigravity 1.5.10 at work, 17 Nov 2026: under its box
@@ -302,23 +302,8 @@ pub fn read(lines: &[String]) -> Option<Picker> {
             .unwrap_or("")
             .trim()
             .to_lowercase();
-        // (The real Codex 0.169.0, 18 Nov 2026: scrolled back in its own
-        // history, the row under its message box is "New · enter/esc
-        // latest", its way back to the newest line. Its own row, and
-        // nothing it asks: a pane at work read as needing the owner, with
-        // a new notice each second as its timer counted.)
-        left == "esc to cancel" || left == "esc to interrupt" || left.ends_with("esc latest")
+        left == "esc to cancel" || left == "esc to interrupt"
     };
-    // (Codex's row while scrolled back is its own whatever stands over
-    // it: a message waiting in its box, wrapped onto two rows, read as a
-    // list of two.)
-    if clean(&lines[at])
-        .split("          ")
-        .next()
-        .is_some_and(|l| l.trim().to_lowercase().ends_with("esc latest"))
-    {
-        return None;
-    }
     if at > 0 && is_hint(&clean(&lines[at - 1])) {
         lone_stop = false;
         at -= 1;
@@ -613,8 +598,8 @@ pub fn showing(agent: crate::AgentKind, lines: &[String]) -> bool {
 /// - **Claude Code 2.1.326**: its message box is a row beginning `❯`
 ///   between two rules, with its mode row under it. (What it draws under
 ///   the box while a command is being typed is still its wait.)
-/// - **Codex 0.169.0**: a row beginning `› ` at the left edge, and under
-///   it at most its two status rows.
+/// - **Codex**: a row beginning with › at the left edge, with room
+///   below for wrapped input, the status and the shortcuts.
 ///
 /// When a pane that has shown this once shows something else while it is
 /// not in a turn, the program is showing something of its own (the
@@ -668,6 +653,21 @@ pub fn waiting(agent: crate::AgentKind, lines: &[String]) -> Option<bool> {
     })
 }
 
+// The width determines how close the warning count is to the shortcuts.
+// Read the navigation keys themselves, independent of the right column.
+fn codex_history_footer(row: &str) -> bool {
+    let row = row.trim();
+    let Some(keys) = row
+        .strip_prefix("New activity · ")
+        .or_else(|| row.strip_prefix("New · "))
+    else {
+        return false;
+    };
+    let keys = keys.split('⚠').next().unwrap_or_default().trim_end();
+    let keys = keys.strip_suffix(" · ? shortcuts").unwrap_or(keys);
+    keys.ends_with("esc latest")
+}
+
 /// Is this Codex screen scrolled back in Codex's own history? Then what
 /// is typed into it is not sent: the Enter that should submit a message
 /// only returns Codex to its latest line, and the words sit in its box
@@ -690,12 +690,7 @@ pub fn codex_scrolled_back(lines: &[String]) -> bool {
     let Some(last) = rows.last() else {
         return false;
     };
-    // What stands at the left of the row: its right end is Codex's
-    // count of warnings.
-    let left = last.trim().split("          ").next().unwrap_or("").trim();
-    if (left.starts_with("New · ") || left.starts_with("New activity · "))
-        && left.ends_with("esc latest")
-    {
+    if codex_history_footer(last) {
         return true;
     }
     let tail = &rows[rows.len().saturating_sub(14)..];
@@ -703,7 +698,13 @@ pub fn codex_scrolled_back(lines: &[String]) -> bool {
         .rposition(|l| l.starts_with("› ") || l.as_str() == "›")
         .filter(|at| *at > 0)
         .is_some_and(|at| {
-            tail[at - 1]
+            // Current Codex puts a horizontal rule above the input.
+            let above = if at >= 2 && tail[at - 1].trim().chars().all(|c| c == '─') {
+                at - 2
+            } else {
+                at - 1
+            };
+            tail[above]
                 .trim()
                 .starts_with("New activity · ↓ Back to bottom")
         })
@@ -1090,6 +1091,34 @@ mod tests {
         let lines: Vec<String> = screen.lines().map(String::from).collect();
         assert_eq!(read(&lines), None);
         assert_eq!(waiting(crate::AgentKind::Codex, &lines), Some(true));
+    }
+
+    // At 75 columns the warning is only two spaces from the shortcuts.
+    // The December footer was offered as a choice, blocking the next send.
+    #[test]
+    fn codex_history_shortcuts_are_not_a_question() {
+        let rule = "─".repeat(75);
+        let screen = format!("  Finished.\n                   New activity · ↓ Back to bottom · esc\n{rule}\n› Ask Codex to do anything\n{rule}\n  GPT-6.3-Astra medium · ~/project · review the last\n  changes together");
+        let lines = |footer: &str| {
+            format!("{screen}\n  {footer}")
+                .lines()
+                .map(String::from)
+                .collect::<Vec<_>>()
+        };
+        let history =
+            lines("New activity · enter/esc latest · ? shortcuts  ⚠ 2 warnings · f2 to view");
+        assert_eq!(read(&history), None);
+        assert!(codex_scrolled_back(&history));
+        assert!(codex_scrolled_back(&history[2..]));
+        assert!(codex_scrolled_back(&history[..history.len() - 1]));
+        assert_eq!(waiting(crate::AgentKind::Codex, &history), Some(true));
+        let latest =
+            lines("← for agents · ? for shortcuts                    ⚠ 3 warnings · f2 to view");
+        assert_eq!(read(&latest[2..]), None);
+        assert!(!codex_scrolled_back(&latest[2..]));
+        assert_eq!(waiting(crate::AgentKind::Codex, &latest[2..]), Some(true));
+        let choice = lines("Enter to confirm · Esc to cancel");
+        assert!(read(&choice).is_some());
     }
 
     #[test]

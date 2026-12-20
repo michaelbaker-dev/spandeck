@@ -1206,8 +1206,40 @@ fn codex_made(raw: &str) -> Option<(String, Option<u64>)> {
     ))
 }
 
-fn codex_text(content: &Value) -> String {
-    content
+// Codex omits its memory references in the terminal but writes them at
+// the end of assistant messages. Only remove the complete, structured
+// suffix. Quoted examples, partial tags and user input stay as written.
+fn codex_reply(text: &str) -> &str {
+    let Some(body) = text.trim_end().strip_suffix("</oai-mem-citation>") else {
+        return text;
+    };
+    let Some((reply, footer)) = body.rsplit_once("<oai-mem-citation>") else {
+        return text;
+    };
+    if !reply.is_empty() && !reply.ends_with('\n') {
+        return text;
+    }
+    let Some((entries, rest)) = footer
+        .trim()
+        .strip_prefix("<citation_entries>")
+        .and_then(|s| s.split_once("</citation_entries>"))
+    else {
+        return text;
+    };
+    let rest = rest.trim();
+    if entries.contains("|note=[")
+        && (rest.is_empty()
+            || (rest.starts_with("<rollout_ids>") && rest.ends_with("</rollout_ids>")))
+    {
+        reply.trim_end()
+    } else {
+        text
+    }
+}
+
+fn codex_text(payload: &Value) -> String {
+    let content = &payload["content"];
+    let mut text = content
         .as_array()
         .map(|blocks| {
             blocks
@@ -1217,7 +1249,11 @@ fn codex_text(content: &Value) -> String {
                 .collect::<Vec<_>>()
                 .join("\n")
         })
-        .unwrap_or_else(|| content.as_str().unwrap_or("").to_string())
+        .unwrap_or_else(|| content.as_str().unwrap_or("").to_string());
+    if payload["role"] == "assistant" {
+        text.truncate(codex_reply(&text).len());
+    }
+    text
 }
 
 /// Codex `~/.codex/sessions/.../rollout-*.jsonl`, as 0.169.0 writes it.
@@ -1272,7 +1308,7 @@ fn codex_line(line: u64, raw: &str) -> Parsed {
         ),
         ("event_msg", other) => out.unknown = Some(kind_name("event_msg:", other)),
         (_, "message") => {
-            let text = codex_text(&p["content"]);
+            let text = codex_text(p);
             let said = text.trim();
             match p["role"].as_str().unwrap_or("") {
                 // Instructions Codex gives itself.
@@ -1855,7 +1891,7 @@ fn detail_of(
                         blocks => text_of(blocks),
                     },
                 },
-                Dialect::Codex => codex_text(&call["payload"]["content"]),
+                Dialect::Codex => codex_text(&call["payload"]),
                 Dialect::OpenCode => match call["type"].as_str() {
                     Some("user") => call["data"]["text"].as_str().unwrap_or("").to_string(),
                     Some("idle") => call["data"]["error"]["message"]
@@ -3201,6 +3237,43 @@ mod tests {
             &line("What does AGENTS.md say? # AGENTS.md instructions for me"),
         );
         assert_eq!(kinds(&typed.items), vec!["user"]);
+    }
+
+    #[test]
+    fn codex_memory_footer_stays_out_of_chat_and_expanded_replies() {
+        let footer = "<oai-mem-citation>\n<citation_entries>\nMEMORY.md:1-2|note=[example]\n</citation_entries>\n<rollout_ids>\nexample-id\n</rollout_ids>\n</oai-mem-citation>";
+        let message = |role: &str, text: &str| {
+            json!({"type":"response_item","payload":{
+            "type":"message","role":role,"content":[{"type":if role == "user" {"input_text"} else {"output_text"},"text":text}]
+        }}).to_string()
+        };
+        let item = |raw: &str| parse_line(Dialect::Codex, 1, raw).items.remove(0);
+        let reply = format!("Done.\n{footer}");
+        assert_eq!(
+            item(&message("assistant", &reply)).text.as_deref(),
+            Some("Done.")
+        );
+        assert_eq!(
+            item(&message("user", &reply)).text.as_deref(),
+            Some(reply.as_str())
+        );
+        for literal in [
+            format!("~~~xml\n{footer}\n~~~"),
+            format!("Example: {footer}"),
+            format!("{reply}\nMore text"),
+            "Done.\n<oai-mem-citation>example</oai-mem-citation>".into(),
+        ] {
+            assert_eq!(
+                item(&message("assistant", &literal)).text.as_deref(),
+                Some(literal.as_str())
+            );
+        }
+        let long = "x".repeat(TEXT_CAP + 8);
+        let raw = message("assistant", &format!("{long}\r\n{footer}\n"));
+        let capped = item(&raw);
+        assert!(capped.more);
+        let detail = detail_of(Dialect::Codex, &capped, 0, &raw, None, TEXT_CAP);
+        assert_eq!(detail["text"]["text"], json!("xxxxxxxx"));
     }
 
     /// A bug that happened (the real Codex 0.169.0, 17 Nov 2026): asked

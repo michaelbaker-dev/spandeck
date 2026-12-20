@@ -622,13 +622,12 @@ fn the_deck_and_the_phone_show_a_held_pane_and_release_it() {
 #[ignore = "merge tier: waits for a nudge that must not come"]
 fn a_codex_scrolled_back_in_its_history_is_typed_nothing_until_it_is_back() {
     let s = Station::start("alpha");
-    let scrolled = "\x1b[2J\x1b[H\
-                                         New activity · ↓ Back to bottom · esc\r\n\
-\r\n\
+    // December Codex at phone width puts shortcuts and warnings on the
+    // same row. Those keys looked like a question and blocked the draft.
+    let scrolled = "\x1b[2J\x1b[H                   New activity · ↓ Back to bottom · esc\r\n\
+───────────────────────────────────────────────────────────────────────────\r\n\
 › Ask Codex to do anything\r\n\
-\r\n\
-  GPT-6.1-Sol high · ~/code/pairtest\r\n\
-  New activity · Earlier messages available.  esc latest                 ⚠ 2 warnings · f2 to view";
+───────────────────────────────────────────────────────────────────────────\r\n  GPT-6.3-Astra medium · ~/project · review the last\r\n  changes together\r\n  New activity · enter/esc latest · ? shortcuts  ⚠ 2 warnings · f2 to view";
     let latest = "\x1b[2J\x1b[H\
 › Ask Codex to do anything\r\n\
 \r\n\
@@ -660,6 +659,15 @@ fn a_codex_scrolled_back_in_its_history_is_typed_nothing_until_it_is_back() {
     assert_eq!(held[0]["data"]["why"], json!("codex_scrolled_back"));
     let view = s.pane(&pane);
     assert_eq!(view["mail"]["waits_for"], json!("codex_scrolled_back"));
+    assert!(view["prompt"].is_null(), "{view}");
+    let err = s
+        .try_call(
+            "pane.paste",
+            json!({"pane": pane, "text": "my draft", "enter": true}),
+        )
+        .unwrap_err();
+    assert!(err.message.contains("Return to the bottom"), "{err}");
+    assert!(!s.text(&pane).contains("my draft"));
     assert_eq!(
         view["needs_reason"],
         json!("has mail waiting: Codex is scrolled back in its own history, where a message typed now would not be sent; it is told when it is back at its latest line")
@@ -673,6 +681,11 @@ fn a_codex_scrolled_back_in_its_history_is_typed_nothing_until_it_is_back() {
     let view = wait_for("the pane to say it no more", 10, || {
         Some(s.pane(&pane)).filter(|v| v["mail"]["waits_for"].is_null())
     });
+    s.call(
+        "pane.paste",
+        json!({"pane": pane, "text": "my draft", "enter": true}),
+    );
+    s.wait_text(&pane, "[fake] got: my draft");
     assert_ne!(
         view["needs_reason"]
             .as_str()

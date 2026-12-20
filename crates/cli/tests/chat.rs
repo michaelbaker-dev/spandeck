@@ -4159,6 +4159,11 @@ mod in_a_browser {
             "the window closed, the card there",
             &format!("!{win} && !!{card}"),
         );
+        // Reopening the same screen used to leave only an empty sheet.
+        page.js(&format!("{card}.querySelector('.grant-keys').click()"));
+        page.wait("the same screen and its keys on reopening", &format!("(w => w?.querySelector('.list-screen')?.innerText.includes('Allow this read outside') && !!w.querySelector('.wait-keys .key'))({win})"));
+        page.js(&format!("{win}.querySelector('.icon-btn').click()"));
+        page.wait("the reopened window closed", &format!("!{win} && !!{card}"));
         // A message written meanwhile stays in the box.
         page.js(&say(".phone-chat", "count the egrets too"));
         page.wait("the message kept", "(p => p && !p.hidden && p.innerText.includes('choose from what it shows'))(document.querySelector('.phone-chat .send-said'))");

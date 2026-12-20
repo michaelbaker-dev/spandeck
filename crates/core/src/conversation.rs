@@ -1464,6 +1464,11 @@ impl Daemon {
                 "not sent: {} is asking {asks} in this pane, and a message typed now would be taken as its answer. Answer it first (above the message box, or in the terminal), then send again",
                 p.meta().agent.display()
             ))),
+            // Enter can just leave Codex history, leaving the draft
+            // unsent. Never press a key to leave it on the owner's behalf.
+            None if p.meta().agent == spandeck_agents::AgentKind::Codex
+                && spandeck_agents::picker::codex_scrolled_back(&p.term.lines()) =>
+                Err(invalid("Codex is showing earlier messages. Return to the bottom in Terminal, then send again.")),
             None => Ok(()),
         }
     }

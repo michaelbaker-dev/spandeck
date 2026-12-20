@@ -10,6 +10,16 @@ Things automation checks poorly. Run on the fleet after `scripts/check.sh` and
 - [ ] One delegated task with a review loop completes end to end
 - [ ] `spandeck doctor` is clean on every station
 
+## Codex in Chat (0.4.44, issue #10)
+
+- [ ] On a phone, check a Codex reply that used memory. Verify its last
+  sentence in Chat, expanded text, Copy and Read aloud.
+- [ ] Scroll back in Codex until **Back to bottom** appears. Check for
+  a false question and try Send. Verify the draft stays in the box.
+  Return to the latest line and send it once. Confirm one new message.
+- [ ] Open, close and reopen a real prompt. Check the same question
+  and keys appear each time and Send cannot answer the prompt.
+
 ## Phone terminal and saved models (0.4.43)
 
 - [ ] While reading earlier terminal output, let a program clear and redraw

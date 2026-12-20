@@ -43,14 +43,13 @@ every station, and passes what you do on to the one it is for.
 [Usage and cost](#usage-and-cost) · [From your phone](#from-your-phone) ·
 [What it does](#what-it-does) · [Not verified](#not-verified) · [More documents](#more-documents)
 
-Read [the project decisions](DECISIONS.md), the [0.4.41 supplement](docs/0.4.41/DECISIONS.md), the [0.4.42 supplement](docs/0.4.42/DECISIONS.md) and the [0.4.43 supplement](docs/0.4.43/DECISIONS.md) before changing anything. These decisions take precedence over other documents.
+Read [the project decisions](DECISIONS.md), the [0.4.41 supplement](docs/0.4.41/DECISIONS.md), the [0.4.42 supplement](docs/0.4.42/DECISIONS.md) the [0.4.43 supplement](docs/0.4.43/DECISIONS.md) and the [0.4.44 supplement](docs/0.4.44/DECISIONS.md) before changing anything. These decisions take precedence over other documents.
 
 ## Status
 
-**0.4.43** is the stable release. Run `spandeck update` on the station
-serving the Control Deck, the station serving your models and each station
-running OpenCode. Reload the deck. Start a new pane to pick up the saved
-models. To roll back, run `spandeck update v0.4.42`.
+**0.4.44** is the stable release. Run `spandeck update` on the station
+running Codex and the station serving the Control Deck, then reload the
+deck. To roll back, run `spandeck update v0.4.43`.
 
 Spandeck is built on one Linux arm64 machine and tested there and in CI on
 macOS, Linux and Windows, and is in daily use on a fleet of Linux machines, Macs and one
@@ -127,6 +126,15 @@ To update a station without losing its terminals: install the new release, then
 the station goes back to the one it was running and keeps every terminal.
 
 ## The Control Deck
+
+### What's new in 0.4.44
+
+Chat leaves Codex’s internal memory footer out of replies. When Codex
+shows **Back to bottom**, return to the latest line in **Terminal** and
+send the saved draft again. Spandeck keeps your draft because Enter can
+take you back to the latest line without sending it. The history shortcuts
+no longer trigger a question. Reopening a real prompt shows its contents
+and keys again.
 
 ### What's new in 0.4.43
 
@@ -984,6 +992,7 @@ is working. To keep it awake whenever spandeckd runs, add `stay_awake = true` to
 
 | Area | What works |
 | --- | --- |
+| Chat (0.4.44) | Codex history shortcuts no longer open a question. Reopening a prompt shows its contents again. |
 | Agent sign-in (0.4.42) | Choose the agent station, this device or manual instructions. The station option depends on the CLI and its return address. |
 | Release preparation (0.4.42) | CI builds five packages. The tag workflow verifies and attests them before publication. |
 | Pair projects (0.4.42) | New process instructions handle both Windows and Unix line endings. |
@@ -1009,6 +1018,12 @@ is working. To keep it awake whenever spandeckd runs, add `stay_awake = true` to
 | Agent setup | MCP servers, skills and default model and effort, set once and applied on every station; run a command (`/login`, `/model …`) in one agent or all of them. |
 
 ## Not verified
+
+**Codex in Chat (0.4.44).** Checked the history indicators against
+a live terminal and tested sending on an isolated station with a
+stand-in agent. Reopening a prompt was tested in Chromium at phone size.
+A physical phone with the updated station and a live Codex send while
+navigating history remain unverified.
 
 **Shared OpenCode models (0.4.43).** Tested OpenCode on two Linux arm64
 stations over Tailscale with a real macOS oMLX backend reached through a

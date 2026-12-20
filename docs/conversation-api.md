@@ -1,5 +1,19 @@
 # The conversation API
 
+## Codex replies and history navigation (0.4.44, #10)
+
+For assistant messages the station removes a complete standalone
+`<oai-mem-citation>` footer before applying the item length limit and
+before paging expanded text. Raw archive records stay intact.
+
+Codex's **Back to bottom** and **enter/esc latest** indicators describe
+terminal navigation. They do not create a prompt. While Codex is showing
+history, `pane.send_text` and `pane.paste` with Enter return `invalid`
+with guidance to return to the bottom. The client keeps the draft.
+Direct terminal input and paste without Enter remain available.
+A new prompt dialog renders the current choices or terminal screen on
+first open and every reopen, including when the prompt is unchanged.
+
 ## 0.4.41 client behavior
 
 The compact touch header opens details over the pane. Reading mode hides
