@@ -10,6 +10,26 @@ Things automation checks poorly. Run on the fleet after `scripts/check.sh` and
 - [ ] One delegated task with a review loop completes end to end
 - [ ] `spandeck doctor` is clean on every station
 
+## Reused station names (0.4.46, issue #15)
+
+- [ ] On a station whose own name previously opened an offline station,
+  open two panes from its sidebar and reload each link. Check the
+  station name and visible composer in Chat, then switch to Terminal.
+- [ ] Open the same links from another station. After it sees the
+  reclaimed name, restart that second station with the first offline.
+  Check that the links still identify the right station. Check a valid
+  old bookmark after renaming a test station and renaming it back.
+
+## First Codex launch (0.4.46, issue #14)
+
+- [ ] On clean Unix and Windows test accounts without Codex, set
+  **Review for itself** in Agent setup and open a Codex pane. Expect
+  one session, no installer launch question and **Approve for me**
+  selected in `/permissions`. Check the Spandeck connection in `/mcp`.
+- [ ] Repeat with on-request approval in a separate clean account.
+  Verify the selected mode survives installation and exiting Codex
+  ends the pane without opening a second session.
+
 ## Automatic discovery (0.4.45, issue #12)
 
 - [ ] With a model server listening only on the serving station's Tailscale

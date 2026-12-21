@@ -115,11 +115,8 @@ pub(crate) enum Found {
 }
 
 /// An update or an install of one program on this station, running or
-/// ended. There is one per program: the newest. The owner, 17 Nov 2026: "I
-/// picked update all on m4-MacBook, no feedback, don't know if it's doing
-/// it, if it worked"; and "I can't press update twice in a row, it should
-/// grey out until the update process is complete". The station holds this,
-/// so every deck and the CLI show the same, whenever they look.
+/// ended. Keep the latest job for each program so the deck and CLI
+/// show its outcome and a second press cannot start a duplicate update.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Job {
@@ -1322,8 +1319,7 @@ fi
 sh -c "$cmd" </dev/tty; status=$?
 trap - INT
 # Whether it worked is judged by the program answering, not by the
-# installer's exit code: Codex's installer ends by offering to start Codex
-# and reports failure when that last step cannot run, after a good install.
+# installer's exit code. An installer can fail after copying the binary.
 # The first copy that answers is started, so a broken copy earlier on the
 # path does not hide the one just installed. A copy that is slow to answer
 # is started too, and is never stopped: slow is not broken.

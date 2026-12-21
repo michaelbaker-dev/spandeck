@@ -232,7 +232,14 @@ impl Daemon {
             .unwrap_or_default();
         let mut names = Names::from_list(kept);
         names.prune(now_ms());
-        self.fleet.names_set(names.clone());
+        // Stamp a real rename after the entire history, even if the new
+        // name occurs in it and the clock has moved backwards.
+        let stamp = names.stamp(now_ms());
+        if names.reclaim_local(&self.station) {
+            self.names_save(&names);
+        } else {
+            self.fleet.names_set(names);
+        }
         let last = self.db.kv_get(KV_NAME);
         let asked: Value = self
             .db
@@ -249,7 +256,7 @@ impl Daemon {
                 let pair = Renamed {
                     from: old.clone(),
                     to: self.station.clone(),
-                    at_ms: names.stamp(now_ms()),
+                    at_ms: stamp,
                 };
                 self.db.kv_set(KV_NAME, &self.station);
                 self.record(
@@ -332,7 +339,7 @@ impl Daemon {
             // that this station, which knows its name, is called otherwise.
             if r.at_ms > now + names::KEPT_MS
                 || now.saturating_sub(r.at_ms) >= names::KEPT_MS
-                || (r.from == self.station && names.now_called(&r.from) == self.station)
+                || r.from == self.station
                 || self.fleet.borne(&r)
             {
                 continue;
@@ -345,6 +352,7 @@ impl Daemon {
             return false;
         }
         names.prune(now);
+        names.reclaim_local(&self.station);
         self.names_save(&names);
         for r in &news {
             // Where the name leads now: a rename since undone moves nothing.
@@ -700,6 +708,17 @@ impl Daemon {
         if !self.rename_on() || peer.info["proved"] != json!(true) {
             return false;
         }
+        // #15: retain the correction across restarts, even if this peer
+        // is offline next time. Release the lock before renames_take.
+        let repaired = {
+            let _one = self.fleet.renaming.lock().unwrap();
+            if let Some(names) = self.fleet.names_after_proof(peer) {
+                self.names_save(&names);
+                true
+            } else {
+                false
+            }
+        };
         let names = self.fleet.names();
         let stale: Vec<Renamed> = self
             .fleet
@@ -712,7 +731,7 @@ impl Daemon {
                 at_ms: names.stamp(now_ms()),
             })
             .collect();
-        self.renames_take(stale, "its address")
+        self.renames_take(stale, "its address") || repaired
     }
 
     /// Pairs of stations of this fleet whose names differ only by
@@ -767,7 +786,7 @@ impl Daemon {
     }
 }
 
-/// "MacBookM5 will show RTX6000 as an unreachable station until it is
+/// "portable will show DESKBOX as an unreachable station until it is
 /// updated": the members that do not know of renames, said plainly.
 pub(crate) fn behind_words(old: &str, behind: &[(String, &'static str)]) -> Option<String> {
     if behind.is_empty() {
@@ -810,21 +829,21 @@ pub(crate) fn behind_words(old: &str, behind: &[(String, &'static str)]) -> Opti
 mod tests {
     use super::*;
 
-    // The incident's fleet: MacBookM5 on 0.4.18 and off.
+    // An offline station on an older release.
     #[test]
     fn a_rename_names_the_stations_that_will_go_on_showing_the_old_name() {
-        assert_eq!(behind_words("RTX6000", &[]), None);
+        assert_eq!(behind_words("DESKBOX", &[]), None);
         let words = behind_words(
-            "RTX6000",
+            "DESKBOX",
             &[
-                ("MacBookM5".to_string(), "off"),
-                ("spark1".to_string(), "old"),
+                ("portable".to_string(), "off"),
+                ("build1".to_string(), "old"),
             ],
         )
         .unwrap();
-        assert!(words.contains("spark1 runs a spandeck from before stations could be renamed"));
-        assert!(words.contains("MacBookM5 is off"));
-        assert!(words.contains("will list RTX6000 as well"));
+        assert!(words.contains("build1 runs a spandeck from before stations could be renamed"));
+        assert!(words.contains("portable is off"));
+        assert!(words.contains("will list DESKBOX as well"));
     }
 
     // What names the station by its old name must not break: a layout's
@@ -832,46 +851,46 @@ mod tests {
     #[test]
     fn a_layout_a_pin_and_a_look_follow_a_station_to_its_new_name() {
         let now = |s: &str| match s {
-            "RTX6000" => "rtx6000-wsl".to_string(),
+            "DESKBOX" => "deskbox-wsl".to_string(),
             other => other.to_string(),
         };
         let mut deck: crate::deck::Deck = serde_json::from_value(json!({
             "updated_ms": 5,
             "layouts": [{"name": "all", "tree": {"dir": "row", "ratio": 500,
-                "a": {"id": "p-1", "station": "RTX6000"},
-                "b": {"pane": "dev", "project": "web", "station": "rtx6000"}},
-                "hidden": [{"id": "p-1", "station": "RTX6000"}]}],
-            "pins": [{"kind": "pane", "station": "RTX6000", "id": "p-1"},
-                {"kind": "pane", "station": "rtx6000-wsl", "id": "p-1"},
-                {"kind": "layout", "station": "RTX6000", "project": "web", "name": "main"}],
+                "a": {"id": "p-1", "station": "DESKBOX"},
+                "b": {"pane": "dev", "project": "web", "station": "deskbox"}},
+                "hidden": [{"id": "p-1", "station": "DESKBOX"}]}],
+            "pins": [{"kind": "pane", "station": "DESKBOX", "id": "p-1"},
+                {"kind": "pane", "station": "deskbox-wsl", "id": "p-1"},
+                {"kind": "layout", "station": "DESKBOX", "project": "web", "name": "main"}],
         }))
         .unwrap();
         assert!(deck_renamed(&mut deck, &now));
         let v = serde_json::to_value(&deck).unwrap();
-        assert_eq!(v["layouts"][0]["tree"]["a"]["station"], "rtx6000-wsl");
+        assert_eq!(v["layouts"][0]["tree"]["a"]["station"], "deskbox-wsl");
         // The other station, whose name differs only by capitals, is not it.
-        assert_eq!(v["layouts"][0]["tree"]["b"]["station"], "rtx6000");
-        assert_eq!(v["layouts"][0]["hidden"][0]["station"], "rtx6000-wsl");
+        assert_eq!(v["layouts"][0]["tree"]["b"]["station"], "deskbox");
+        assert_eq!(v["layouts"][0]["hidden"][0]["station"], "deskbox-wsl");
         assert_eq!(v["pins"].as_array().unwrap().len(), 2, "{v}");
-        assert_eq!(v["pins"][1]["station"], "rtx6000-wsl");
+        assert_eq!(v["pins"][1]["station"], "deskbox-wsl");
         assert!(!deck_renamed(&mut deck, &now), "moved once");
 
         let mut look = crate::look::Look::default();
         let choice = crate::look::Choice::default();
-        look.panes.insert("RTX6000/p-1".into(), choice.clone());
-        look.panes.insert("rtx6000/p-1".into(), choice.clone());
+        look.panes.insert("DESKBOX/p-1".into(), choice.clone());
+        look.panes.insert("deskbox/p-1".into(), choice.clone());
         look.layouts
-            .insert("RTX6000/web/main".into(), choice.clone());
+            .insert("DESKBOX/web/main".into(), choice.clone());
         look.layouts.insert("global:all".into(), choice);
         assert!(look_renamed(&mut look, &now));
         let keys: Vec<&String> = look.panes.keys().chain(look.layouts.keys()).collect();
         assert_eq!(
             keys,
             [
-                "rtx6000-wsl/p-1",
-                "rtx6000/p-1",
-                "global:all",
-                "rtx6000-wsl/web/main"
+                "deskbox-wsl/p-1",
+                "deskbox/p-1",
+                "deskbox-wsl/web/main",
+                "global:all"
             ]
         );
     }

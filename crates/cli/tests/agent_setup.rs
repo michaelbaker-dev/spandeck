@@ -595,6 +595,63 @@ fn script(dir: &std::path::Path, name: &str, body: &str) -> String {
     path.display().to_string()
 }
 
+/// Issue #14. The vendor's "Start Codex now?" can open a session with
+/// no arguments before the station gets to start its configured one.
+#[test]
+#[cfg(unix)]
+fn first_codex_session_uses_the_panes_approval_mode() {
+    for (mode, expected) in [
+        ("auto", "--approve-for-me"),
+        ("on-request", "--ask-for-approval on-request"),
+    ] {
+        let tools = tempfile::tempdir().unwrap();
+        let dir = tools.path();
+        let codex = dir.join("codex");
+        // Stand in for the download, including accepting the launch offer
+        // if the installer can ask. Record every launch except version probes.
+        script(
+            dir,
+            "curl",
+            r#"cat <<'INSTALL'
+bin=$(dirname "$(command -v curl)")/codex
+cat > "$bin" <<'AGENT'
+#!/bin/sh
+if [ "$1" = --version ]; then echo 'codex-cli 0.179.0'; exit 0; fi
+printf '%s\n' "$*" >> "$HOME/launches"
+echo CODEX-STARTED
+AGENT
+chmod +x "$bin"
+if [ "$CODEX_NON_INTERACTIVE" != 1 ]; then "$bin"; fi
+INSTALL"#,
+        );
+        let path = format!("{}:/usr/bin:/bin", dir.display());
+        let s = Station::start_with(
+            "alpha",
+            &format!("[agents.codex]\nprogram = '{}'\n", codex.display()),
+            &[("PATH", &path)],
+        );
+        s.call(
+            "setup.set",
+            json!({"setup":{"defaults":{"codex":{"permission_mode":mode}}}}),
+        );
+        let id = s.call(
+            "pane.spawn",
+            json!({"agent":"codex","cwd":s.root.join("home")}),
+        );
+        let id = id["id"].as_str().unwrap();
+        wait_for("Codex to finish", 10, || {
+            (s.pane(id)["exited"] == true).then_some(())
+        });
+        let launches = std::fs::read_to_string(s.root.join("home/launches")).unwrap();
+        assert_eq!(launches.lines().count(), 1, "{launches}");
+        assert!(
+            launches.contains(expected) && launches.contains("mcp_servers.spandeck.command="),
+            "{launches}"
+        );
+        assert_eq!(launches.contains("--approve-for-me"), mode == "auto");
+    }
+}
+
 /// The owner: "we need an auto install for any station that doesn't have
 /// these installed: they should run the install script if it's not installed
 /// before trying to launch the agent", and the new agents "need to be set up

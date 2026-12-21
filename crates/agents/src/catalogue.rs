@@ -174,7 +174,9 @@ pub const CATALOGUE: &[Program] = &[
                 id: "script",
                 label: "OpenAI's install script",
                 tool: None,
-                install: "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
+                // #14: the installer's "Start Codex now?" would launch
+                // a bare session before the pane can pass its settings.
+                install: "curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh",
                 update: None,
                 source: "learn.chatgpt.com/docs/codex/cli; github.com/openai/codex README",
                 latest: json(
@@ -373,13 +375,14 @@ pub const CATALOGUE_WINDOWS: &[Program] = &[
                 id: "script",
                 label: "OpenAI's install script",
                 tool: None,
-                install: "irm https://chatgpt.com/codex/install.ps1 | iex",
+                // Only the installer's PowerShell process gets this flag.
+                install: "$env:CODEX_NON_INTERACTIVE='1'; irm https://chatgpt.com/codex/install.ps1 | iex",
                 update: None,
                 source: "github.com/openai/codex README, Windows (PowerShell)",
                 latest: json(
                     "https://releases.openai.com/codex/channels/latest",
                     "/tag_name",
-                    "chatgpt.com/codex/install.sh reads this address (17 Nov 2026); install.ps1 itself was not read",
+                    "chatgpt.com/codex/install.sh reads this address (17 Nov 2026). Both scripts support CODEX_NON_INTERACTIVE (20 Dec 2026).",
                 ),
             },
             Method {
@@ -680,6 +683,14 @@ mod tests {
             for (i, m) in p.methods.iter().enumerate() {
                 assert!(m.id != "script" || i == 0, "a script is the default");
                 for line in std::iter::once(m.install).chain(m.update) {
+                    // Require this exact installer setting for Codex. Apply the
+                    // same command restrictions to everything following it.
+                    let line = if p.kind == AgentKind::Codex && m.id == "script" {
+                        line.strip_prefix("$env:CODEX_NON_INTERACTIVE='1'; ")
+                            .expect("the installer must leave the first launch to Spandeck")
+                    } else {
+                        line
+                    };
                     let ok = match m.id {
                         "script" => {
                             line.starts_with("irm https://")

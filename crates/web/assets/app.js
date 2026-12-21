@@ -98,7 +98,9 @@ const go = (hash) => { if (location.hash !== hash) location.hash = hash; else re
 function stationNow(name) {
   const former = S.fleet && S.fleet.former;
   const now = former && Object.prototype.hasOwnProperty.call(former, name) ? former[name] : null;
-  return typeof now === 'string' && now ? now : name;
+  if (typeof now !== 'string' || !now) return name;
+  // A stale rename must never redirect a live station's own pane links.
+  return name === S.fleet.station || online(name) ? name : now;
 }
 // What this browser keeps by a pane's station (which face a pane shows, a
 // phone's fit) follows a station to its new name, once.
@@ -2129,7 +2131,7 @@ function agentsPanel() {
 const PERMISSION = {
   codex: { choices: [
     ['on-request', 'Ask me', 'Codex asks you before a step that needs your say.'],
-    ['auto', 'Review for itself', 'Codex\'s own reviewer decides what it would otherwise ask you, inside its sandbox for the folder. You are not asked.'],
+    ['auto', 'Review for itself', 'Codex\'s own reviewer decides which requests to approve within the workspace sandbox. Codex can still ask you about potentially unsafe actions.'],
     ['never', 'Never ask', 'Codex never asks you: a step that fails or is not allowed goes back to the model, which carries on by itself.']] },
   claude: { flag: '--permission-mode', named: [
     ['manual', 'Ask me', 'Claude Code asks you before a step that needs your say.'],

@@ -43,15 +43,14 @@ every station, and passes what you do on to the one it is for.
 [Usage and cost](#usage-and-cost) · [From your phone](#from-your-phone) ·
 [What it does](#what-it-does) · [Not verified](#not-verified) · [More documents](#more-documents)
 
-Read [the project decisions](DECISIONS.md), the [0.4.41 supplement](docs/0.4.41/DECISIONS.md), the [0.4.42 supplement](docs/0.4.42/DECISIONS.md), the [0.4.43 supplement](docs/0.4.43/DECISIONS.md), the [0.4.44 supplement](docs/0.4.44/DECISIONS.md) and the [0.4.45 supplement](docs/0.4.45/DECISIONS.md) before changing anything. These decisions take precedence over other documents.
+Read [the project decisions](DECISIONS.md), the [0.4.41 supplement](docs/0.4.41/DECISIONS.md), the [0.4.42 supplement](docs/0.4.42/DECISIONS.md), the [0.4.43 supplement](docs/0.4.43/DECISIONS.md), the [0.4.44 supplement](docs/0.4.44/DECISIONS.md), the [0.4.45 supplement](docs/0.4.45/DECISIONS.md) and the [0.4.46 supplement](docs/0.4.46/DECISIONS.md) before changing anything. These decisions take precedence over other documents.
 
 ## Status
 
-**0.4.45** is the stable release. Run `spandeck update` on the model
-server's station, the station running OpenCode and the station serving the
-Control Deck. Update each machine once. Reload the deck, wait for the
-model to appear in **Agent setup**, then start or restart an idle OpenCode
-pane. To roll back, run `spandeck update v0.4.44`.
+**0.4.46** is the stable release. Run `spandeck update` on the station
+serving the Control Deck, each station that remembers an old name and
+any station where you plan to install Codex. Reload the deck to pick up
+the new routing. To roll back, run `spandeck update v0.4.45`.
 
 Spandeck is built on one Linux arm64 machine and tested there and in CI on
 macOS, Linux and Windows, and is in daily use on a fleet of Linux machines, Macs and one
@@ -128,6 +127,13 @@ To update a station without losing its terminals: install the new release, then
 the station goes back to the one it was running and keeps every terminal.
 
 ## The Control Deck
+
+### What's new in 0.4.46
+
+- A stale station name could open the wrong machine when you selected
+  a pane. Spandeck now repairs conflicting rename records automatically.
+- On a first Codex install, Spandeck starts the conversation with the
+  approval mode and MCP settings you chose in Agent setup.
 
 ### What's new in 0.4.45
 
@@ -468,6 +474,13 @@ name as well, as a station that does not answer, until it is updated: the rename
 which stations those are. Its HTTPS address is its Tailscale name and does not change.
 Editing `station =` in a station's `config.toml` and restarting it is the same rename.
 
+**Reused names (0.4.46, #15).** At startup a station clears a stale
+redirect from its own name. Other stations save the correction once they
+verify the station answering under that name after the two-minute clock
+allowance. Update the station serving the deck and each station that
+remembers the old name. Reload the deck and reopen the pane. Valid old
+bookmarks still work.
+
 **The check as a text to share.** What `spandeck doctor` and "Check this station" say is
 for you: it names the station, your folders, your Tailscale account and address, and what
 a program printed. To report a problem, use `spandeck doctor --export`, or "Text to
@@ -557,6 +570,12 @@ buttons to update or reinstall it. `spandeck doctor` shows the same on one stati
 - A pane started for a program that is not installed, or is installed but not working,
   installs it first, in the pane: it says what was found, shows the command, and
   Ctrl-C skips. Whether it worked is judged by the program answering afterwards.
+- **First Codex install (0.4.46, #14).** The default installer skips
+  interactive prompts so Spandeck starts the first session with the pane's
+  settings. If an earlier installer opened your session, use `/permissions`
+  → **Approve for me** for automatic review. Codex can still ask about
+  potentially unsafe actions. Starting the pane again through Spandeck
+  applies the rest of its launch settings.
 - **Reinstall** in the dialog does the same from the Control Deck. Where the vendor
   supports it you can pick npm or Homebrew instead of the vendor's own install script,
   if that tool is on the station; the pick is remembered per station and per agent, and
@@ -565,7 +584,7 @@ buttons to update or reinstall it. `spandeck doctor` shows the same on one stati
 | Agent | Install script (the default) | npm | Homebrew |
 | --- | --- | --- | --- |
 | Claude Code | `curl -fsSL https://claude.ai/install.sh \| bash` | `npm install -g @anthropic-ai/claude-code@latest` | `brew install --cask claude-code` |
-| Codex | `curl -fsSL https://chatgpt.com/codex/install.sh \| sh` | `npm install -g @openai/codex` | `brew install --cask codex` |
+| Codex | `curl -fsSL https://chatgpt.com/codex/install.sh \| CODEX_NON_INTERACTIVE=1 sh` | `npm install -g @openai/codex` | `brew install --cask codex` |
 | OpenCode | `curl -fsSL https://opencode.ai/v2/install \| bash` | `npm install -g @opencode/cli` | `brew install anomalyco/tap/opencode-v2` |
 | Antigravity | `curl -fsSL https://antigravity.google/cli/install.sh \| bash` | not offered | not offered |
 
@@ -1019,6 +1038,7 @@ is working. To keep it awake whenever spandeckd runs, add `stay_awake = true` to
 
 | Area | What works |
 | --- | --- |
+| Station names (0.4.46, #15) | Open a local or online station by its exact name even if a saved rename points elsewhere. |
 | OpenCode in Chat (0.4.45) | Search the station’s model list and replace a missing provider in the same conversation. |
 | Chat (0.4.44) | Codex history shortcuts no longer open a question. Reopening a prompt shows its contents again. |
 | Agent sign-in (0.4.42) | Choose the agent station, this device or manual instructions. The station option depends on the CLI and its return address. |
@@ -1043,9 +1063,23 @@ is working. To keep it awake whenever spandeckd runs, add `stay_awake = true` to
 | Looks | Themes for the deck, a layout or a pane. |
 | Phone | The whole deck on a phone, saved to the home screen, with a conversation view, dictation, failover and, in 0.4.43, position recovery across terminal redraws. |
 | Windows | A Windows PC is a full station (not code-signed yet). |
-| Agent setup | MCP servers, skills and default model and effort, set once and applied on every station; run a command (`/login`, `/model …`) in one agent or all of them. |
+| Agent setup | Set MCP servers, skills, permissions, default model and effort across stations. Run a command (`/login`, `/model …`) in one agent or all of them. The first Codex session after automatic installation uses these settings too (0.4.46, #14). |
 
 ## Not verified
+
+**Reused names (0.4.46, #15).** Tested a saved rename chain with
+isolated Linux stations, including an observer restarting while its peer
+was offline. Chromium opened two local panes and a valid old bookmark.
+A separate browser replay checked both Chat composers with stale and
+corrected fleet responses. Affected macOS hardware was repaired manually
+on 0.4.45. Automatic repair on macOS and Windows remains unverified.
+
+**First Codex install (0.4.46, #14).** A clean Linux arm64 station
+installed Codex 0.179.0 with the vendor script. At sign-in it had one
+Codex process with `--approve-for-me` and the Spandeck MCP command.
+A test installer exercised automatic and on-request approval in real
+panes. Fresh macOS and Windows installs and a signed-in turn after a
+fresh install remain unverified.
 
 **Automatic discovery (0.4.45, #12).** Tested two isolated Linux arm64
 stations with a simulated Tailscale interface and a replay of a real oMLX

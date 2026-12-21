@@ -43,8 +43,8 @@ pub fn alike(a: &str, b: &str) -> bool {
 
 /// The one of `names` that `asked` means: the name exactly as written if
 /// there is one, otherwise a name that differs only by capitals, and only
-/// when exactly one does. Two stations called `RTX6000` and `rtx6000` are
-/// each found by their own spelling, and `Rtx6000` finds neither.
+/// when exactly one does. Two stations called `DESKBOX` and `deskbox` are
+/// each found by their own spelling, and `Deskbox` finds neither.
 pub fn pick<'a>(names: impl IntoIterator<Item = &'a str>, asked: &str) -> Option<&'a str> {
     let mut near = None;
     let mut count = 0;
@@ -131,6 +131,17 @@ impl Names {
     /// now? That name, if so.
     pub fn former(&self, name: &str) -> Option<String> {
         Some(self.now_called(name)).filter(|now| now != name)
+    }
+
+    /// The station serving the deck never appears in its own peer list.
+    /// Drop an obsolete redirect from its exact name, leaving a history
+    /// that already ends here (a rename back) alone.
+    pub(crate) fn reclaim_local(&mut self, station: &str) -> bool {
+        if self.former(station).is_none() {
+            return false;
+        }
+        self.0.retain(|r| r.from != station);
+        true
     }
 
     /// The former names of the station called `name` now, newest first.
@@ -307,45 +318,45 @@ mod tests {
         }
     }
 
-    // The incident of 20 Nov 2026: a fleet listed RTX6000 and rtx6000.
+    // The incident of 20 Nov 2026: a fleet listed DESKBOX and deskbox.
     #[test]
     fn two_names_that_differ_only_by_capitals_are_each_found_by_their_own_spelling() {
-        let fleet = ["RTX6000", "rtx6000", "spark2"];
-        assert_eq!(pick(fleet, "rtx6000"), Some("rtx6000"));
-        assert_eq!(pick(fleet, "RTX6000"), Some("RTX6000"));
+        let fleet = ["DESKBOX", "deskbox", "build2"];
+        assert_eq!(pick(fleet, "deskbox"), Some("deskbox"));
+        assert_eq!(pick(fleet, "DESKBOX"), Some("DESKBOX"));
         // Neither spelling: it could be either, so it is neither.
-        assert_eq!(pick(fleet, "Rtx6000"), None);
+        assert_eq!(pick(fleet, "Deskbox"), None);
         // Where only one station could be meant, capitals do not matter.
-        assert_eq!(pick(fleet, "SPARK2"), Some("spark2"));
+        assert_eq!(pick(fleet, "BUILD2"), Some("build2"));
         assert_eq!(pick(fleet, "golf"), None);
     }
 
     #[test]
     fn a_former_name_finds_the_station_through_a_second_rename_and_a_rename_back() {
         let mut names = Names::default();
-        assert!(names.add(pair("RTX6000", "rtx6000-wsl", 10)));
-        assert_eq!(names.now_called("RTX6000"), "rtx6000-wsl");
-        assert_eq!(names.now_called("rtx6000-wsl"), "rtx6000-wsl");
-        assert_eq!(names.now_called("spark2"), "spark2");
+        assert!(names.add(pair("DESKBOX", "deskbox-wsl", 10)));
+        assert_eq!(names.now_called("DESKBOX"), "deskbox-wsl");
+        assert_eq!(names.now_called("deskbox-wsl"), "deskbox-wsl");
+        assert_eq!(names.now_called("build2"), "build2");
         // A second rename: both former names find it.
-        assert!(names.add(pair("rtx6000-wsl", "wsl", 20)));
-        assert_eq!(names.now_called("RTX6000"), "wsl");
-        assert_eq!(names.former_of("wsl"), vec!["rtx6000-wsl", "RTX6000"]);
+        assert!(names.add(pair("deskbox-wsl", "wsl", 20)));
+        assert_eq!(names.now_called("DESKBOX"), "wsl");
+        assert_eq!(names.former_of("wsl"), vec!["deskbox-wsl", "DESKBOX"]);
         // Back to its first name: that is its name, and the others find it.
-        assert!(names.add(pair("wsl", "RTX6000", 30)));
-        assert_eq!(names.now_called("RTX6000"), "RTX6000");
-        assert_eq!(names.now_called("rtx6000-wsl"), "RTX6000");
-        assert_eq!(names.now_called("wsl"), "RTX6000");
-        assert_eq!(names.former("RTX6000"), None);
+        assert!(names.add(pair("wsl", "DESKBOX", 30)));
+        assert_eq!(names.now_called("DESKBOX"), "DESKBOX");
+        assert_eq!(names.now_called("deskbox-wsl"), "DESKBOX");
+        assert_eq!(names.now_called("wsl"), "DESKBOX");
+        assert_eq!(names.former("DESKBOX"), None);
         // The same pairs in any order, as two stations tell a third.
         let other = Names::from_list(vec![
-            pair("wsl", "RTX6000", 30),
-            pair("RTX6000", "rtx6000-wsl", 10),
-            pair("rtx6000-wsl", "wsl", 20),
+            pair("wsl", "DESKBOX", 30),
+            pair("DESKBOX", "deskbox-wsl", 10),
+            pair("deskbox-wsl", "wsl", 20),
         ]);
         assert_eq!(other, names);
         // Told again, or told something older: not news.
-        assert!(!names.add(pair("wsl", "RTX6000", 30)));
+        assert!(!names.add(pair("wsl", "DESKBOX", 30)));
         assert!(!names.add(pair("wsl", "elsewhere", 5)));
         // A rename made now is later than all of them, whatever the clock.
         assert_eq!(names.stamp(7), 31);
@@ -355,57 +366,57 @@ mod tests {
 
     #[test]
     fn a_name_is_refused_in_a_sentence_when_another_station_has_or_had_it() {
-        let others = vec!["rtx6000".to_string(), "spark2".to_string()];
+        let others = vec!["deskbox".to_string(), "build2".to_string()];
         let mut names = Names::default();
-        names.add(pair("m5", "MacBookM5", 5));
-        let no = |new: &str| refusal(new, "RTX6000", &others, &names);
-        assert_eq!(no("rtx6000-wsl"), None);
-        assert!(no("rtx6000")
+        names.add(pair("old", "portable", 5));
+        let no = |new: &str| refusal(new, "DESKBOX", &others, &names);
+        assert_eq!(no("deskbox-wsl"), None);
+        assert!(no("deskbox")
             .unwrap()
-            .contains("Another station is already called rtx6000"));
-        assert!(no("Spark2")
+            .contains("Another station is already called deskbox"));
+        assert!(no("Build2")
             .unwrap()
-            .contains("differs from Spark2 only by capitals"));
-        assert!(no("RTX6000").unwrap().contains("already called RTX6000"));
+            .contains("differs from Build2 only by capitals"));
+        assert!(no("DESKBOX").unwrap().contains("already called DESKBOX"));
         assert!(no("has space").unwrap().contains("letters, digits"));
         assert!(no("").unwrap().contains("needs a name"));
         // Another station's former name is still that station's.
-        let others = vec!["MacBookM5".to_string()];
-        assert!(refusal("M5", "RTX6000", &others, &names)
+        let others = vec!["portable".to_string()];
+        assert!(refusal("OLD", "DESKBOX", &others, &names)
             .unwrap()
-            .contains("was MacBookM5's name"));
+            .contains("was portable's name"));
         // Its own former name is free to it: renaming back.
-        assert_eq!(refusal("m5", "MacBookM5", &[], &names), None);
+        assert_eq!(refusal("old", "portable", &[], &names), None);
     }
 
     #[test]
     fn a_newcomer_whose_name_is_taken_is_offered_its_tailscale_name_or_a_number() {
-        let taken = vec!["rtx6000".to_string(), "spark2".to_string()];
+        let taken = vec!["deskbox".to_string(), "build2".to_string()];
         let names = Names::default();
         assert_eq!(
-            suggest("RTX6000", Some("rtx6000-wsl"), &taken, &names),
-            "rtx6000-wsl"
+            suggest("DESKBOX", Some("deskbox-wsl"), &taken, &names),
+            "deskbox-wsl"
         );
         assert_eq!(
-            suggest("RTX6000", Some("spark2"), &taken, &names),
-            "RTX6000-2"
+            suggest("DESKBOX", Some("build2"), &taken, &names),
+            "DESKBOX-2"
         );
-        assert_eq!(suggest("RTX6000", None, &taken, &names), "RTX6000-2");
+        assert_eq!(suggest("DESKBOX", None, &taken, &names), "DESKBOX-2");
     }
 
     // The config file is the owner's: a rename changes one line of it.
     #[test]
     fn only_the_station_line_of_the_config_file_changes() {
-        let text = "# my station\nstation = \"RTX6000\"  # the WSL one\nweb_port = 7391\n\n[agents.claude]\nstation = \"not this\"\n";
+        let text = "# my station\nstation = \"DESKBOX\"  # the WSL one\nweb_port = 7391\n\n[agents.claude]\nstation = \"not this\"\n";
         assert_eq!(
-            config_with_name(text, "rtx6000-wsl").unwrap(),
-            "# my station\nstation = \"rtx6000-wsl\" # the WSL one\nweb_port = 7391\n\n[agents.claude]\nstation = \"not this\"\n"
+            config_with_name(text, "deskbox-wsl").unwrap(),
+            "# my station\nstation = \"deskbox-wsl\" # the WSL one\nweb_port = 7391\n\n[agents.claude]\nstation = \"not this\"\n"
         );
         // No line: the name was the machine's own. It is put first, since a
         // key written after a table would belong to the table.
         let text = "web_port = 7391\r\n[web]\r\nhttps = true\r\n";
-        let out = config_with_name(text, "rtx6000-wsl").unwrap();
-        assert_eq!(out, format!("station = \"rtx6000-wsl\"\n{text}"));
+        let out = config_with_name(text, "deskbox-wsl").unwrap();
+        assert_eq!(out, format!("station = \"deskbox-wsl\"\n{text}"));
         assert_eq!(config_with_name("", "a").unwrap(), "station = \"a\"\n");
         // Written in single quotes, with odd spacing, with a # in the name.
         assert_eq!(

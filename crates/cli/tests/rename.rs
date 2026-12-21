@@ -2,8 +2,8 @@
 //! owner's request of 20 Nov 2026).
 //!
 //! What happened: spandeck was put inside a WSL distro on a Windows machine
-//! that was already the station `rtx6000`. The distro called itself
-//! `RTX6000`, joined under that name, and the fleet listed two stations
+//! that was already the station `deskbox`. The distro called itself
+//! `DESKBOX`, joined under that name, and the fleet listed two stations
 //! whose names differ only by capitals. Renamed by hand in its config file,
 //! it was then listed twice, once under the old name as a station that never
 //! answers, and removing that entry would have told the live station to
@@ -81,6 +81,106 @@ fn rename_in_config(s: &Station, from: &str, to: &str) {
 fn restart(s: &mut Station) {
     s.kill9();
     s.launch();
+}
+
+/// #15: an older station saved a chain that starts with the name it
+/// answers under now. The rest of the chain still belongs to a peer.
+fn reused_name() -> Station {
+    let mut s = Station::start("local");
+    seed_history(&mut s, "local");
+    s
+}
+
+fn seed_history(s: &mut Station, name: &str) {
+    s.kill9();
+    let now = spandeck_core::paths::now_ms();
+    let history = json!([
+        {"from":name, "to":"middle", "at_ms":now-300_000},
+        {"from":"middle", "to":"away", "at_ms":now-200_000},
+        {"from":"previous", "to":name, "at_ms":now-100_000}
+    ]);
+    rusqlite::Connection::open(s.paths().db())
+        .unwrap()
+        .execute(
+            "INSERT OR REPLACE INTO kv(k,v) VALUES('fleet.renamed',?1)",
+            [history.to_string()],
+        )
+        .unwrap();
+    s.launch();
+}
+
+/// A proven peer used to hide the stale alias only while it was listed.
+/// Restart the observer with the peer offline to check the repair lasts.
+#[test]
+#[ignore = "merge tier: two stations and two restarts"]
+fn a_peers_reclaimed_name_survives_an_offline_restart() {
+    let (mut observer, mut peer) = Station::pair();
+    seed_history(&mut observer, "bravo");
+    wait_fleet(
+        &[&observer, &peer],
+        &["alpha", "bravo"],
+        "after reusing a name",
+    );
+    let expected = json!({"middle":"away","previous":"bravo"});
+    assert_eq!(observer.call("fleet.view", json!({}))["former"], expected);
+    peer.kill9();
+    restart(&mut observer);
+    assert_eq!(observer.call("fleet.view", json!({}))["former"], expected);
+}
+
+#[test]
+fn a_saved_rename_cannot_redirect_this_stations_panes() {
+    let mut s = reused_name();
+    for pass in 0..2 {
+        if pass == 1 {
+            restart(&mut s);
+        }
+        let view = s.call("fleet.view", json!({}));
+        assert_eq!(view["former"], json!({"middle":"away","previous":"local"}));
+        let saved: String = rusqlite::Connection::open(s.paths().db())
+            .unwrap()
+            .query_row("SELECT v FROM kv WHERE k='fleet.renamed'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let pairs = serde_json::from_str::<Vec<Value>>(&saved).unwrap();
+        assert_eq!(pairs.len(), 2);
+        assert!(pairs.iter().all(|p| p["from"] != "local"));
+        for station in ["local", "previous"] {
+            let info = s.call(
+                "peer.call",
+                json!({"station":station,"method":"station.info"}),
+            );
+            assert_eq!(info["station"], "local");
+        }
+    }
+}
+
+#[test]
+#[ignore = "merge tier: a browser and a restarted station"]
+fn the_deck_opens_local_panes_after_a_name_is_reused() {
+    let s = reused_name();
+    let first = s.call("pane.spawn", json!({"agent":"shell","name":"first"}));
+    let second = s.call("pane.spawn", json!({"agent":"shell","name":"second"}));
+    let page = common::browser::Page::open(&s, 1300, 900);
+    page.goto(&format!("#/s/previous/p/{}", first["id"].as_str().unwrap()));
+    page.wait(
+        "the previous name's bookmark to open the local terminal",
+        "!!document.querySelector('.station-main.zoomed .xterm-rows')",
+    );
+    for pane in [second, first] {
+        let id = pane["id"].as_str().unwrap();
+        page.wait(
+            "the local pane in the sidebar",
+            &format!("!!document.querySelector('.side-pane[data-id={id}]')"),
+        );
+        page.js(&format!(
+            "document.querySelector('.side-pane[data-id={id}]').click(), true"
+        ));
+        page.wait("the selected local terminal", &format!(
+            "location.hash === '#/s/local/p/{id}' && !!document.querySelector('.side-pane.current[data-id={id}]') && !!document.querySelector('.station-main.zoomed .xterm-rows')"
+        ));
+    }
 }
 
 fn recent(s: &Station) -> Vec<Value> {
@@ -607,7 +707,7 @@ fn a_station_renamed_by_hand_is_not_listed_twice_and_removing_its_old_name_touch
     }
 }
 
-/// "Now there are 2 RTX6000 listed in stations": a station whose name is a
+/// "Now there are 2 DESKBOX listed in stations": a station whose name is a
 /// member's, capitals aside, is not let in under it. The request says so;
 /// the owner approves it under another name, which the station takes as it
 /// joins; or it names itself as it asks.
@@ -616,24 +716,24 @@ fn a_station_renamed_by_hand_is_not_listed_twice_and_removing_its_old_name_touch
 fn a_station_whose_name_is_taken_joins_under_another() {
     let key = "5a".repeat(32);
     let fleet = Station::several(&[
-        ("rtx6000", Some(&key)),
-        ("spark2", Some(&key)),
-        ("RTX6000", None),
-        ("Spark2", None),
+        ("deskbox", Some(&key)),
+        ("build2", Some(&key)),
+        ("DESKBOX", None),
+        ("Build2", None),
     ]);
     let (a, b, wsl, other) = (&fleet[0], &fleet[1], &fleet[2], &fleet[3]);
     wait_for("the fleet of two", 30, || {
-        (a.sees("spark2").as_deref() == Some("online")
-            && b.sees("rtx6000").as_deref() == Some("online"))
+        (a.sees("build2").as_deref() == Some("online")
+            && b.sees("deskbox").as_deref() == Some("online"))
         .then_some(())
     });
 
     // ---- It asks under its own name. The request is listed on both
     // stations with the fact, and a name to give it.
     wait_for("the newcomer to see a station to ask", 30, || {
-        wsl.sees("rtx6000").map(|_| ())
+        wsl.sees("deskbox").map(|_| ())
     });
-    let asked = wsl.call("fleet.join", json!({"station": "rtx6000"}));
+    let asked = wsl.call("fleet.join", json!({"station": "deskbox"}));
     let code = asked["code"].as_str().unwrap().to_string();
     for s in [a, b] {
         let req = wait_for("the request", 20, || {
@@ -646,18 +746,18 @@ fn a_station_whose_name_is_taken_joins_under_another() {
         });
         assert_eq!(
             req["clash"],
-            json!({"with": "rtx6000", "exact": false}),
+            json!({"with": "deskbox", "exact": false}),
             "{}: {req} {:?}",
             s.name,
             listed(s)
         );
-        assert_eq!(req["suggest"], json!("RTX6000-2"), "{req}");
+        assert_eq!(req["suggest"], json!("DESKBOX-2"), "{req}");
         assert_eq!(req["can_rename"], json!(true));
     }
     let notice = a.call("notify.list", json!({})).to_string();
     assert!(
         notice.contains(
-            "RTX6000 has the same name as rtx6000, a station of this fleet, capitals aside"
+            "DESKBOX has the same name as deskbox, a station of this fleet, capitals aside"
         ),
         "{notice}"
     );
@@ -669,37 +769,37 @@ fn a_station_whose_name_is_taken_joins_under_another() {
         no.message.contains("capitals aside")
             && no
                 .message
-                .contains(&format!("spandeck approve {code} --as RTX6000-2")),
+                .contains(&format!("spandeck approve {code} --as DESKBOX-2")),
         "{}",
         no.message
     );
     // Nor under a name that is another member's.
     let no = a
-        .try_call("trust.approve", json!({"request": code, "as": "SPARK2"}))
+        .try_call("trust.approve", json!({"request": code, "as": "BUILD2"}))
         .unwrap_err();
     assert!(no.message.contains("only by capitals"), "{}", no.message);
     // Approved under another name, at the station that was not asked,
     // from the command line.
     let out = b
         .command(SPANDECK)
-        .args(["approve", &code, "--as", "rtx6000-wsl"])
+        .args(["approve", &code, "--as", "deskbox-wsl"])
         .stdout(std::process::Stdio::piped())
         .output()
         .unwrap();
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(
-        out.status.success() && said.contains("approved station RTX6000 as rtx6000-wsl"),
+        out.status.success() && said.contains("approved station DESKBOX as deskbox-wsl"),
         "{said}"
     );
     wait_for("it to take the name it was given", 40, || {
         wsl.try_call("station.info", json!({}))
             .ok()
-            .filter(|i| i["station"] == json!("rtx6000-wsl"))
+            .filter(|i| i["station"] == json!("deskbox-wsl"))
             .map(|_| ())
     });
     wait_fleet(
         &[a, b, wsl],
-        &["rtx6000", "spark2", "rtx6000-wsl"],
+        &["deskbox", "build2", "deskbox-wsl"],
         "after the join",
     );
     // Never listed under the name it asked with.
@@ -712,16 +812,16 @@ fn a_station_whose_name_is_taken_joins_under_another() {
     let no = other
         .try_call(
             "fleet.join",
-            json!({"station": "spark2", "as": "has space"}),
+            json!({"station": "build2", "as": "has space"}),
         )
         .unwrap_err();
     assert!(no.message.contains("letters, digits"), "{}", no.message);
     wait_for("the second newcomer to see a station to ask", 30, || {
-        other.sees("spark2").map(|_| ())
+        other.sees("build2").map(|_| ())
     });
     let out = other
         .command(SPANDECK)
-        .args(["fleet", "--join", "spark2", "--as", "spark3"])
+        .args(["fleet", "--join", "build2", "--as", "build3"])
         .stdout(std::process::Stdio::piped())
         .output()
         .unwrap();
@@ -731,7 +831,7 @@ fn a_station_whose_name_is_taken_joins_under_another() {
             .as_array()
             .unwrap()
             .iter()
-            .find(|r| r["name"] == json!("spark3"))
+            .find(|r| r["name"] == json!("build3"))
             .cloned()
     });
     assert!(req.get("clash").is_none(), "{req}");
@@ -740,12 +840,12 @@ fn a_station_whose_name_is_taken_joins_under_another() {
         other
             .try_call("station.info", json!({}))
             .ok()
-            .filter(|i| i["station"] == json!("spark3"))
+            .filter(|i| i["station"] == json!("build3"))
             .map(|_| ())
     });
     wait_fleet(
         &[a, b, wsl, other],
-        &["rtx6000", "spark2", "rtx6000-wsl", "spark3"],
+        &["deskbox", "build2", "deskbox-wsl", "build3"],
         "after both joined",
     );
 }
@@ -759,18 +859,18 @@ fn a_station_whose_name_is_taken_joins_under_another() {
 fn two_members_whose_names_differ_only_by_capitals_are_each_found_by_their_own() {
     let key = "5a".repeat(32);
     let fleet = Station::several(&[
-        ("rtx6000", Some(&key)),
-        ("RTX6000", Some(&key)),
-        ("spark2", Some(&key)),
+        ("deskbox", Some(&key)),
+        ("DESKBOX", Some(&key)),
+        ("build2", Some(&key)),
     ]);
     let (low, up, s) = (&fleet[0], &fleet[1], &fleet[2]);
-    wait_fleet(&[low, up, s], &["rtx6000", "RTX6000", "spark2"], "the pair");
+    wait_fleet(&[low, up, s], &["deskbox", "DESKBOX", "build2"], "the pair");
     assert_eq!(
         s.call("fleet.view", json!({}))["twins"],
-        json!([["RTX6000", "rtx6000"]])
+        json!([["DESKBOX", "deskbox"]])
     );
     // Each by its own name, exactly.
-    for name in ["rtx6000", "RTX6000"] {
+    for name in ["deskbox", "DESKBOX"] {
         let got = s.call(
             "peer.call",
             json!({"station": name, "method": "station.info", "params": {}}),
@@ -782,27 +882,27 @@ fn two_members_whose_names_differ_only_by_capitals_are_each_found_by_their_own()
     let (low_before, up_before) = (started(low), started(up));
     let out = s
         .command(SPANDECK)
-        .args(["restart", "--station", "RTX6000"])
+        .args(["restart", "--station", "DESKBOX"])
         .output()
         .unwrap();
     assert!(out.status.success(), "{out:?}");
-    wait_for("RTX6000 to restart", 30, || {
+    wait_for("DESKBOX to restart", 30, || {
         up.try_call("station.info", json!({}))
             .ok()
             .filter(|i| i["started_ms"] != up_before)
             .map(|_| ())
     });
-    assert_eq!(started(low), low_before, "rtx6000 was not restarted");
+    assert_eq!(started(low), low_before, "deskbox was not restarted");
     // A spelling that is neither could be either: it is neither.
     let no = s
         .try_call(
             "peer.call",
-            json!({"station": "Rtx6000", "method": "station.info", "params": {}}),
+            json!({"station": "Deskbox", "method": "station.info", "params": {}}),
         )
         .unwrap_err();
     assert!(no.message.contains("not in the fleet"), "{}", no.message);
     // Mail goes to the one named.
-    for (station, body) in [("rtx6000", "for the lower"), ("RTX6000", "for the upper")] {
+    for (station, body) in [("deskbox", "for the lower"), ("DESKBOX", "for the upper")] {
         s.call(
             "msg.send",
             json!({"to": format!("you@{station}"), "body": body, "kind": "note"}),
@@ -824,12 +924,12 @@ fn two_members_whose_names_differ_only_by_capitals_are_each_found_by_their_own()
     // Renaming one ends it, on every station.
     let out = s.call(
         "peer.call",
-        json!({"station": "RTX6000", "method": "station.rename", "params": {"name": "rtx6000-wsl"}}),
+        json!({"station": "DESKBOX", "method": "station.rename", "params": {"name": "deskbox-wsl"}}),
     );
     assert_eq!(out["renamed"], json!(true), "{out}");
     wait_fleet(
         &[low, up, s],
-        &["rtx6000", "rtx6000-wsl", "spark2"],
+        &["deskbox", "deskbox-wsl", "build2"],
         "the pair no more",
     );
     for x in [low, up, s] {
@@ -838,14 +938,14 @@ fn two_members_whose_names_differ_only_by_capitals_are_each_found_by_their_own()
     // The old spelling finds the renamed one; the other is still itself.
     let got = s.call(
         "peer.call",
-        json!({"station": "RTX6000", "method": "station.info", "params": {}}),
+        json!({"station": "DESKBOX", "method": "station.info", "params": {}}),
     );
-    assert_eq!(got["station"], json!("rtx6000-wsl"));
+    assert_eq!(got["station"], json!("deskbox-wsl"));
     let got = s.call(
         "peer.call",
-        json!({"station": "rtx6000", "method": "station.info", "params": {}}),
+        json!({"station": "deskbox", "method": "station.info", "params": {}}),
     );
-    assert_eq!(got["station"], json!("rtx6000"));
+    assert_eq!(got["station"], json!("deskbox"));
 }
 
 #[cfg(unix)]
@@ -872,13 +972,13 @@ fn the_deck_renames_a_station_names_a_newcomer_and_waits_for_tailscale() {
     let dir = tempfile::tempdir().unwrap();
     let at = |name: &str| dir.path().join(name);
     std::fs::create_dir_all(at("standin")).unwrap();
-    // A machine under the owner's login that calls itself SPARK9 and that
-    // Tailscale calls spark9-wsl.
+    // Synthetic status for the stand-in below. The candidate filter
+    // requires addresses in Tailscale's shared address range.
     std::fs::write(
         at("standin/status.json"),
-        json!({"Self": {"UserID": 7, "HostName": "rtx6000", "TailscaleIPs": ["100.64.0.1"]},
+        json!({"Self": {"UserID": 7, "HostName": "deskbox", "TailscaleIPs": ["100.64.0.1"]},
             "User": {"7": {"LoginName": "owner@example.com"}},
-            "Peer": {"key-wsl": {"ID": "n-wsl", "HostName": "SPARK9", "DNSName": "spark9-wsl.tail0000.ts.net.",
+            "Peer": {"key-wsl": {"ID": "n-wsl", "HostName": "BUILD9", "DNSName": "build9-wsl.example.test.",
                 "OS": "linux", "UserID": 7, "Online": true, "TailscaleIPs": ["100.64.0.21"]}}})
         .to_string(),
     )
@@ -929,7 +1029,7 @@ exit 1
             .join(", ")
     };
     let mut low = Station::not_started(
-        "rtx6000",
+        "deskbox",
         &format!(
             "add_machine_cmd = [\"{}\", \"{{user}}\", \"{{host}}\"]\npeers = [{}]\n",
             at("standin/ssh").display(),
@@ -952,20 +1052,20 @@ exit 1
     std::fs::write(low.root.join("state/fleet.key"), &key).unwrap();
     low.launch();
     let up = Station::start_keyed(
-        "RTX6000",
+        "DESKBOX",
         ports[1],
         &format!("peers = [{}]\n", others(1)),
         Some(&key),
     );
     let newcomer = Station::start_keyed(
-        "Rtx6000",
+        "Deskbox",
         ports[2],
         &format!("peers = [{}]\n", others(2)),
         None,
     );
     wait_for("the two members", 30, || {
-        (low.sees("RTX6000").as_deref() == Some("online")
-            && up.sees("rtx6000").as_deref() == Some("online"))
+        (low.sees("DESKBOX").as_deref() == Some("online")
+            && up.sees("deskbox").as_deref() == Some("online"))
         .then_some(())
     });
 
@@ -1002,16 +1102,16 @@ exit 1
     assert!(
         line.as_str()
             .unwrap()
-            .contains("RTX6000 and rtx6000 differ only by capitals"),
+            .contains("DESKBOX and deskbox differ only by capitals"),
         "{line}"
     );
 
     // ---- Rename…, from the station's own menu.
     page.right_click(
-        "[...document.querySelectorAll('.tiles .tile')].find(t => t.querySelector('.tile-head b')?.innerText === 'RTX6000')",
+        "[...document.querySelectorAll('.tiles .tile')].find(t => t.querySelector('.tile-head b')?.innerText === 'DESKBOX')",
     );
     page.choose("Rename…");
-    let said = dialog_says("the rename dialog", "New name for RTX6000");
+    let said = dialog_says("the rename dialog", "New name for DESKBOX");
     assert!(
         said.contains("every pane, agent, conversation and terminal stays open"),
         "{said}"
@@ -1027,7 +1127,7 @@ exit 1
         ));
     };
     // A taken name: the station's sentence, in the dialog, which stays.
-    type_name("rtx6000");
+    type_name("deskbox");
     let why = page.wait(
         "the refusal",
         "document.querySelector('.rename-why')?.innerText",
@@ -1035,44 +1135,44 @@ exit 1
     assert!(
         why.as_str()
             .unwrap()
-            .contains("Another station is already called rtx6000"),
+            .contains("Another station is already called deskbox"),
         "{why}"
     );
-    assert_eq!(name_of(&up), "RTX6000");
-    type_name("rtx6000-wsl");
+    assert_eq!(name_of(&up), "DESKBOX");
+    type_name("deskbox-wsl");
     page.wait(
         "the dialog to close and the tile to say the new name",
-        &format!("!document.querySelector('.dialog') && {tiles}.includes('rtx6000-wsl') && !{tiles}.includes('RTX6000')"),
+        &format!("!document.querySelector('.dialog') && {tiles}.includes('deskbox-wsl') && !{tiles}.includes('DESKBOX')"),
     );
     page.wait("the line to go", "!document.querySelector('.twins-line')");
     wait_for("the station to have the name", 30, || {
         up.try_call("station.info", json!({}))
             .ok()
-            .filter(|i| i["station"] == json!("rtx6000-wsl"))
+            .filter(|i| i["station"] == json!("deskbox-wsl"))
             .map(|_| ())
     });
     // A link from before the rename opens the station under its new name.
-    page.goto("#/s/RTX6000");
+    page.goto("#/s/DESKBOX");
     page.wait(
         "the old name's page to be the station's",
-        "(document.querySelector('.station-view')?.innerText || '').includes('rtx6000-wsl') && !(document.querySelector('.station-main')?.innerText || '').includes('RTX6000 is unreachable')",
+        "(document.querySelector('.station-view')?.innerText || '').includes('deskbox-wsl') && !(document.querySelector('.station-main')?.innerText || '').includes('DESKBOX is unreachable')",
     );
     page.goto("#/fleet");
 
     // ---- A newcomer whose name is taken: its card says so and has a box
     // for its name, with a free one in it.
     wait_for("the newcomer to see a station to ask", 30, || {
-        newcomer.sees("rtx6000").map(|_| ())
+        newcomer.sees("deskbox").map(|_| ())
     });
-    newcomer.call("fleet.join", json!({"station": "rtx6000"}));
+    newcomer.call("fleet.join", json!({"station": "deskbox"}));
     page.wait(
         "the request to be counted",
         "(b => b && b.querySelector('.count') ? (b.click(), true) : false)(document.querySelector('.topbar button[title^=\"Stations and browsers\"]'))",
     );
-    let said = dialog_says("the card", "Station Rtx6000");
+    let said = dialog_says("the card", "Station Deskbox");
     assert!(
         said.contains(
-            "Rtx6000 has the same name as rtx6000, a station of this fleet, capitals aside."
+            "Deskbox has the same name as deskbox, a station of this fleet, capitals aside."
         ),
         "{said}"
     );
@@ -1081,7 +1181,7 @@ exit 1
             "the box",
             "document.querySelector('.dialog .join-name')?.value"
         ),
-        json!("Rtx6000-2")
+        json!("Deskbox-2")
     );
     // With the box emptied it is not let in: the station says why.
     page.js("(i => { i.value = ''; return true; })(document.querySelector('.dialog .join-name'))");
@@ -1090,22 +1190,22 @@ exit 1
         "the refusal to be said",
         "[...document.querySelectorAll('.toast')].some(t => t.innerText.includes('Approve it under another name'))",
     );
-    assert_eq!(name_of(&newcomer), "Rtx6000");
+    assert_eq!(name_of(&newcomer), "Deskbox");
     page.wait(
         "the card again",
-        "(i => i ? (i.value = 'rtx-three', true) : false)(document.querySelector('.dialog .join-name'))",
+        "(i => i ? (i.value = 'desk-three', true) : false)(document.querySelector('.dialog .join-name'))",
     );
     press("Approve");
     wait_for("the newcomer to join under the name typed", 40, || {
         newcomer
             .try_call("station.info", json!({}))
             .ok()
-            .filter(|i| i["station"] == json!("rtx-three"))
+            .filter(|i| i["station"] == json!("desk-three"))
             .map(|_| ())
     });
     page.wait(
         "its tile",
-        &format!("!document.querySelector('.dialog') && {tiles}.includes('rtx-three')"),
+        &format!("!document.querySelector('.dialog') && {tiles}.includes('desk-three')"),
     );
 
     // ---- Add a machine, with Tailscale SSH waiting for the owner.
@@ -1114,27 +1214,27 @@ exit 1
         "the Add a machine tile",
         "(t => t ? (t.click(), true) : false)(document.querySelector('.add-tile'))",
     );
-    dialog_says("the machines", "spark9-wsl");
+    dialog_says("the machines", "build9-wsl");
     page.wait(
         "the machine to be picked",
         "(b => b ? (b.click(), true) : false)(document.querySelector('.dialog .add-machine'))",
     );
-    // Its station would call itself SPARK9: Tailscale's name for the
+    // Its station would call itself BUILD9: Tailscale's name for the
     // machine is offered, and said to be that.
     let offered = page.wait(
         "the name offered",
         "document.querySelector('.dialog .add-name')?.value",
     );
-    assert_eq!(offered, json!("spark9-wsl"), "{offered}");
-    let said = dialog_says("why a name is offered", "The machine calls itself SPARK9");
-    assert!(said.contains("Tailscale calls it spark9-wsl"), "{said}");
+    assert_eq!(offered, json!("build9-wsl"), "{offered}");
+    let said = dialog_says("why a name is offered", "The machine calls itself BUILD9");
+    assert!(said.contains("Tailscale calls it build9-wsl"), "{said}");
     page.js("(i => { i.value = 'sam'; return true; })(document.querySelector('.dialog input[aria-label=\"User name on that machine\"]'))");
     press("Connect and install");
     let said = dialog_says(
         "what is waited for",
         "Tailscale is waiting for you to confirm this connection.",
     );
-    assert!(said.contains("Nothing is wrong with spark9-wsl"), "{said}");
+    assert!(said.contains("Nothing is wrong with build9-wsl"), "{said}");
     // Tailscale's address is a link; nothing else that was printed is.
     let links = page.wait(
         "the link",
@@ -1160,7 +1260,7 @@ exit 1
     );
     assert_eq!(
         low.call("fleet.add_status", json!({}))["name_as"],
-        json!("spark9-wsl")
+        json!("build9-wsl")
     );
     // Nobody confirmed: it says so, and what to do. Not "asleep or off".
     let said = dialog_says("the end of the wait", "was not confirmed");

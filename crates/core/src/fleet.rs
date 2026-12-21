@@ -53,14 +53,14 @@ const BORNE_AFTER_MS: u64 = 120_000;
 
 /// A station that says itself it is called `r.from` answered well after
 /// the rename `r`: two stations have had the name, and it is the second's
-/// now. (The owner's Mac mini was called MacBookM5 for an hour, then
-/// renamed; after that everything sent to the portable of that name, an
-/// update among it, went to the Mac mini.)
+/// now. Otherwise an update for the current owner can go to the old one.
 fn borne_since(peers: &BTreeMap<String, Peer>, r: &crate::names::Renamed) -> bool {
-    peers.get(&r.from).is_some_and(|p| {
-        p.info["station"].as_str() == Some(r.from.as_str())
-            && p.last_seen_ms > r.at_ms.saturating_add(BORNE_AFTER_MS)
-    })
+    peers.get(&r.from).is_some_and(|p| reclaimed(p, r))
+}
+
+fn reclaimed(p: &Peer, r: &crate::names::Renamed) -> bool {
+    p.info["station"].as_str() == Some(r.from.as_str())
+        && p.last_seen_ms > r.at_ms.saturating_add(BORNE_AFTER_MS)
 }
 
 /// The renames that hold: not one whose former name another station
@@ -73,10 +73,11 @@ fn holding(all: crate::names::Names, peers: &BTreeMap<String, Peer>) -> crate::n
         .filter(|r| borne_since(peers, r))
         .cloned()
         .collect();
-    all.without(|r| {
-        void.iter()
-            .any(|v| r == v || (r.to == v.from && r.at_ms <= v.at_ms))
-    })
+    all.without(|r| void.iter().any(|v| superseded(r, v)))
+}
+
+fn superseded(r: &crate::names::Renamed, reused: &crate::names::Renamed) -> bool {
+    r == reused || (r.to == reused.from && r.at_ms <= reused.at_ms)
 }
 
 #[derive(Debug, Clone)]
@@ -401,6 +402,15 @@ impl FleetState {
 
     pub(crate) fn names_set(&self, names: crate::names::Names) {
         *self.renamed.write().unwrap() = names;
+    }
+
+    /// Only a verified reply can permanently retire a peer's old redirect.
+    /// Start with the stored list so a different peer's unverified reply
+    /// cannot be committed as part of this repair.
+    pub(crate) fn names_after_proof(&self, peer: &Peer) -> Option<crate::names::Names> {
+        let all = self.renamed.read().unwrap();
+        let reused = all.list().iter().find(|r| reclaimed(peer, r))?;
+        Some(all.clone().without(|r| superseded(r, reused)))
     }
 
     /// What the station once called `name` is called now.
@@ -1037,7 +1047,7 @@ pub(crate) fn tailscale_bin() -> Option<String> {
 /// the app is also the app: started with no terminal, as a station that
 /// starts at login is, it tries to open its window, prints "The Tailscale
 /// GUI failed to start" and ends with success. `TAILSCALE_BE_CLI` tells it
-/// which it is to be. (Found on the owner's Mac "monitoring", 17 Nov 2026:
+/// which it is to be. (Found on a Mac, 17 Nov 2026:
 /// its station saw no machine of the fleet, and said Tailscale was not
 /// running, which it was.)
 /// How long the Tailscale program is given to answer a question. It was
@@ -1071,7 +1081,7 @@ fn says_a_version(out: &str) -> bool {
 /// Tailscale program a moment before Tailscale could answer, was told
 /// there was none, and held that for as long as it ran. It listened on no
 /// Tailscale address and told every caller "Tailscale is not answering
-/// here" until spandeck was restarted (the owner's Mac "monitoring", twice
+/// here" until spandeck was restarted (a Mac, twice
 /// by 13 Dec 2026, each time after the machine restarted).
 #[derive(Default)]
 struct Found {
@@ -2177,7 +2187,7 @@ impl crate::rounds::Link for Daemon {
 mod tests {
     use super::*;
 
-    /// The owner's Mac "monitoring", 13 Dec 2026: its station started at
+    /// A Mac, 13 Dec 2026: its station started at
     /// login before Tailscale could answer, and held "there is no Tailscale
     /// here" until it was restarted. What is not found is looked for again,
     /// a few seconds on and not at every call; what is found is kept.
@@ -2201,13 +2211,9 @@ mod tests {
         assert_eq!(looks.get(), 2);
     }
 
-    /// What happened (26 Nov 2026): the owner's Mac mini joined as "Mac",
-    /// was renamed MacBookM5 and then mbagents-mac-mini, and the portable
-    /// that is called MacBookM5 was in the fleet. Everything sent to
-    /// MacBookM5 from another station (an update, a look at its files)
-    /// went to the Mac mini. A station that answers under a name long
-    /// after a rename took that name from another has the name; a station
-    /// just renamed, last seen under its old name, is found by it still.
+    /// A station used a second station's name briefly before it was
+    /// renamed. Requests for the second station followed the alias to
+    /// the first. Keep the clock allowance for a recent rename.
     /// The join on the owner's server went to the company's proxy, whose
     /// page was reported as "bad reply: error decoding response body".
     /// What is said now tells a proxy's page from a station that is down,
@@ -2245,37 +2251,36 @@ mod tests {
         let hour = 3_600_000;
         let renames = || {
             Names::from_list(vec![
-                pair("Mac", "MacBookM5", hour),
-                pair("MacBookM5", "mbagents-mac-mini", 2 * hour),
+                pair("initial", "portable", hour),
+                pair("portable", "desktop", 2 * hour),
             ])
         };
-        // The portable answers as MacBookM5 a day later: the name is its own.
+        // The laptop answers as portable a day later: the name is its own.
         let peers: BTreeMap<String, Peer> = [
-            seen("MacBookM5", "MacBookM5", 26 * hour),
-            seen("mbagents-mac-mini", "mbagents-mac-mini", 26 * hour),
+            seen("portable", "portable", 26 * hour),
+            seen("desktop", "desktop", 26 * hour),
         ]
         .into();
         let names = holding(renames(), &peers);
-        assert_eq!(names.now_called("MacBookM5"), "MacBookM5");
-        assert_eq!(names.now_called("Mac"), "Mac");
-        assert_eq!(names.former_of("mbagents-mac-mini"), Vec::<String>::new());
-        assert_eq!(names.former_of("MacBookM5"), Vec::<String>::new());
-        // Only the Mac mini, last heard under the old name a moment before
+        assert_eq!(names.now_called("portable"), "portable");
+        assert_eq!(names.now_called("initial"), "initial");
+        assert_eq!(names.former_of("desktop"), Vec::<String>::new());
+        assert_eq!(names.former_of("portable"), Vec::<String>::new());
+        // Only the desktop, last heard under the old name a moment before
         // it was renamed (and a clock a minute ahead): the old name finds it.
         let peers: BTreeMap<String, Peer> =
-            [seen("MacBookM5", "MacBookM5", 2 * hour + 60_000)].into();
+            [seen("portable", "portable", 2 * hour + 60_000)].into();
         let names = holding(renames(), &peers);
-        assert_eq!(names.now_called("MacBookM5"), "mbagents-mac-mini");
-        assert_eq!(names.now_called("Mac"), "mbagents-mac-mini");
+        assert_eq!(names.now_called("portable"), "desktop");
+        assert_eq!(names.now_called("initial"), "desktop");
         // An entry under the old name where the renamed station answers
         // (it says its new name) is not a station of the old name.
-        let peers: BTreeMap<String, Peer> =
-            [seen("MacBookM5", "mbagents-mac-mini", 26 * hour)].into();
+        let peers: BTreeMap<String, Peer> = [seen("portable", "desktop", 26 * hour)].into();
         let names = holding(renames(), &peers);
-        assert_eq!(names.now_called("MacBookM5"), "mbagents-mac-mini");
+        assert_eq!(names.now_called("portable"), "desktop");
     }
 
-    /// The owner's Mac "monitoring" (17 Nov 2026): Tailscale's program,
+    /// A Mac (17 Nov 2026): Tailscale's program,
     /// started with no terminal, printed that its window failed to start and
     /// ended with success, and the station took that for Tailscale.
     #[test]
