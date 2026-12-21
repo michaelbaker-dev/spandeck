@@ -3519,7 +3519,11 @@ impl Daemon {
         // waits behind it, and a piece that is slow does not make the
         // station out to be silent (fleet.rs, `call_bulk`). Both are safe
         // to send again, and carry no id.
-        if matches!(method, "files.put" | "files.read") {
+        if matches!(method, "files.put" | "files.read")
+            || (method == "pane.attach.put"
+                && params["offset"].is_u64()
+                && params["id"].is_string())
+        {
             let request = json!({"method": method, "params": params});
             return self
                 .fleet

@@ -10,6 +10,18 @@ Things automation checks poorly. Run on the fleet after `scripts/check.sh` and
 - [ ] One delegated task with a review loop completes end to end
 - [ ] `spandeck doctor` is clean on every station
 
+## Large Chat attachments (0.4.47, issue #16)
+
+- [ ] On an iPhone, open Chat and pick a video over 64 MB from Photo
+  Library using **+**. Check speed, progress, visible cancellation with
+  the keyboard open and disabled Send during the upload.
+- [ ] Cancel, reselect, interrupt the network and reconnect. Check that
+  Retry preserves the draft and only one complete file arrives on Send.
+  Compare the original and received bytes when the picker gives the
+  original file. Repeat via another station. Check the tile after reload.
+- [ ] With an older destination, check that Chat offers the 64 MB limit
+  and explains how to update or use Files.
+
 ## Reused station names (0.4.46, issue #15)
 
 - [ ] On a station whose own name previously opened an offline station,

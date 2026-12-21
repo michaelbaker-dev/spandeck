@@ -497,7 +497,9 @@ pub fn route(own: &str, method: &str, params: &Value) -> Route {
         // one or another: a disk can be slow and a piece is large, and
         // neither holds up a pane being started or anything else that is
         // changed there. (Typing and Stop wait for no change at all.)
-        m if m.starts_with("files.") => (Lane::Write, Some(Scope::Write("files"))),
+        m if m.starts_with("files.") || matches!(m, "pane.attach.put" | "pane.attach.remove") => {
+            (Lane::Write, Some(Scope::Write("files")))
+        }
         // Everything else for another station is that station's: one order.
         m => (
             Lane::Write,
@@ -537,6 +539,7 @@ mod tests {
         let far = json!({"station": "golf", "method": "files.put", "params": piece});
         for (method, params, station) in [
             ("files.put", &piece, None),
+            ("pane.attach.put", &piece, None),
             ("peer.call", &far, Some("golf")),
         ] {
             let r = route("here", method, params);

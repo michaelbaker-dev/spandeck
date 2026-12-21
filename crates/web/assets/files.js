@@ -196,6 +196,25 @@ function fmtAge(ms) {
   if (s < 86400 * 60) return Math.round(s / 86400) + ' d ago';
   return fmtWhen(ms);
 }
+// Files and Chat share a bounded read and the same feedback from the link.
+// Older attachment receivers only accept small pieces.
+export function uploadChunks(station, file, small = false) {
+  const near = own(station), most = small ? 180 * KIB : near ? 4 * MIB : 2 * MIB;
+  const least = small ? 45 * KIB : 64 * KIB;
+  let piece = small ? least : near ? MIB : 256 * KIB;
+  return {
+    within: near ? 60000 : 6000,
+    async read(offset) {
+      const end = Math.min(file.size, offset + piece);
+      return { end, last: end === file.size, data_b64: await toB64(file.slice(offset, end)) };
+    },
+    retry() { piece = Math.max(least, piece >> 1); },
+    received(took) {
+      if (took < (near || small ? 400 : 900)) piece = Math.min(most, piece * 2);
+      else if (took > (small ? 2000 : near ? 4000 : 3000)) piece = Math.max(least, piece >> 1);
+    },
+  };
+}
 async function toB64(blob) {
   const bytes = new Uint8Array(await blob.arrayBuffer());
   let bin = '';
@@ -1548,22 +1567,24 @@ class Panel {
   // To another station a piece has six seconds, so it starts small and is
   // sized by how long the last one took.
   async send(batch, dir, file, sent) {
-    const station = batch.station, near = own(station), id = hex(16), name = file.name;
-    const most = near ? 4 * MIB : 2 * MIB;
-    let piece = near ? MIB : 256 * KIB, offset = 0, tries = 0, gaps = 0;
-    const put = (p) => env.api.on(station, 'files.put', { id, dir, name, ...p }, { within: near ? 60000 : 6000 });
+    const station = batch.station, id = hex(16), name = file.name;
+    const chunks = uploadChunks(station, file);
+    let offset = 0, tries = 0, gaps = 0;
+    const put = (p) => env.api.on(station, 'files.put', { id, dir, name, ...p }, { within: chunks.within });
     const drop = () => put({ abort: true }).catch(() => {});
     for (;;) {
       if (batch.cancelled) { drop(); return 'cancelled'; }
-      const end = Math.min(file.size, offset + piece), last = end >= file.size, began = performance.now();
-      let r;
+      const began = performance.now();
+      let r, end, last, data_b64;
       try {
-        r = await put({ offset, data_b64: await toB64(file.slice(offset, end)), ...(last ? { done: true, conflict: batch.policy && batch.policy !== 'skip' ? batch.policy : 'fail', ...(file.lastModified ? { mtime_ms: Math.round(file.lastModified) } : {}) } : {}) });
+        ({ end, last, data_b64 } = await chunks.read(offset));
+        if (batch.cancelled) { drop(); return 'cancelled'; }
+        r = await put({ offset, data_b64, ...(last ? { done: true, conflict: batch.policy && batch.policy !== 'skip' ? batch.policy : 'fail', ...(file.lastModified ? { mtime_ms: Math.round(file.lastModified) } : {}) } : {}) });
       } catch (e) {
         // Sent again from the same place, half as large: the same bytes
         // there, and the station's part ends where this piece ends.
         if (++tries > 4) { drop(); throw e; }
-        piece = Math.max(64 * KIB, piece >> 1);
+        chunks.retry();
         await sleep(300 * tries);
         continue;
       }
@@ -1589,9 +1610,7 @@ class Panel {
       if (last) { drop(); throw new Error('the station did not finish the file'); }
       offset = Math.max(offset, Math.min(file.size, Number(r.received) || end));
       sent(offset);
-      const took = performance.now() - began;
-      if (took < (near ? 400 : 900)) piece = Math.min(most, piece * 2);
-      else if (took > (near ? 4000 : 3000)) piece = Math.max(64 * KIB, piece >> 1);
+      chunks.received(performance.now() - began);
     }
   }
   // Asked once for a batch when the owner ticks "for every other".

@@ -796,14 +796,25 @@ The owner's only (17 Nov 2026; `crates/core/src/attach.rs`). For a pane on anoth
 ```
 pane.attach.put {pane, name, data_b64, last?}            the first piece  →  {id, name, size, image, whole}
 pane.attach.put {pane, id, data_b64, last?}              the next ones
+pane.attach.put {pane, name, total, data_b64: ""}        reserve a sized upload (attach_large)
+pane.attach.put {pane, id, offset, data_b64, last?}      a piece of that upload
 pane.attach.remove {pane, id}                            one that was not sent
 pane.attach.get {pane, id, offset?}                      →  {id, name, size, image, data_b64, next}
 pane.paste {pane, text, enter: true, files: [id, …]}     the message, with its files
 ```
 
-- A piece is at most 256 KB of bytes (send them one after another); a file 64 MB; ten files
-  with a message; `last: true` closes a file. `name` is the device's: shown as text, never
-  used as a path. `image`: its name ends as a picture's does.
+- The destination capability `attach_large` allows files up to 2 GiB.
+  Older stations accept 64 MiB. Up to ten files can go with one message.
+  Plain writes and reads use pieces up to 256 KiB. The device name is
+  displayed as text and never used as a path.
+- For a sized upload reserve the declared byte count with an empty call.
+  Use the returned id and send one piece at a time, at most 4 MiB each.
+  Start at offset zero. The reply's `size` is the next offset. An offset
+  mismatch or a repeated final piece returns the current size and `whole`
+  without writing. Set `last: true` when the piece reaches `total`.
+  Only a complete file is sendable. Use `pane.attach.remove` to cancel.
+- `image` indicates a picture suitable for a thumbnail. Pictures over
+  64 MiB and videos get file tiles so reopening Chat avoids large reads.
 - `pane.paste` with `files` types one message: `text`, then for each file a line
   `Attached file: <path on the pane's station>`. `text` may be empty. `invalid` when a file
   is not whole or not there: nothing is typed.

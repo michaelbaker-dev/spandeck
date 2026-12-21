@@ -1739,6 +1739,42 @@ fn a_file_goes_with_a_message_and_is_the_owners() {
         json!({"steps": [{"prompt": "x"}, {"turn_end": "ok"}]}),
     );
     s.wait_state(&lead, "done");
+    // #16. Reject oversize before reserving space. Accept the exact
+    // boundary, but never let a short final piece become sendable.
+    let begin = |n: u64| {
+        s.try_call(
+            "pane.attach.put",
+            json!({"pane":lead, "name":"clip.mov","total":n}),
+        )
+    };
+    let limit = 2u64 << 30;
+    assert_eq!(begin(limit + 1).unwrap_err().code, "invalid");
+    let reserved = begin(limit).unwrap();
+    let id = &reserved["id"];
+    let put = |offset: u64, last: bool| {
+        s.try_call(
+            "pane.attach.put",
+            json!({"pane":lead,"id":id,"offset":offset,"data_b64":"eA==","last":last}),
+        )
+    };
+    assert_eq!(put(1, false).unwrap()["size"], 0);
+    assert_eq!(put(0, true).unwrap_err().code, "invalid");
+    s.call("pane.attach.remove", json!({"pane":lead,"id":id}));
+    let sized = begin(2).unwrap();
+    let piece = |offset: u64| {
+        s.call("pane.attach.put",json!({"pane":lead,"id":sized["id"],"offset":offset,"data_b64":"eA==","last":offset==1}))
+    };
+    // Lost replies, including the last one, must not duplicate bytes.
+    for offset in [0, 0, 1, 1] {
+        let reply = piece(offset);
+        assert_eq!(reply["size"], offset + 1);
+        assert_eq!(reply["whole"], offset == 1);
+    }
+    assert_eq!(
+        s.call("pane.attach.get", json!({"pane":lead,"id":sized["id"]}))["data_b64"],
+        "eHg="
+    );
+    s.call("pane.attach.remove", json!({"pane":lead,"id":sized["id"]}));
     // In two pieces, under a name a device might give.
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(DOT_PNG)
@@ -4478,6 +4514,126 @@ mod in_a_browser {
         s.wait_text(&pane_id, "went on again");
         page.wait("no card", &format!("!{card}"));
         assert_eq!(s.text(&pane_id).matches("chose not to answer").count(), 2);
+    }
+
+    /// #16. Exercise the phone picker with the reported size. Only the
+    /// OS file choice is supplied by the test. Use the real deck, sockets,
+    /// station folders and message delivery, directly and via a peer.
+    #[test]
+    #[ignore = "merge tier: browser and large file transfers"]
+    fn large_chat_video_waits_for_send_on_the_panes_station() {
+        use std::io::Read;
+        let (a, b) = Station::pair();
+        for station in [&a, &b] {
+            let dir = folder(station, "work");
+            let lead = pane(
+                station,
+                "fake",
+                "lead",
+                &dir,
+                json!({"steps":[{"prompt":"x"},{"turn_end":"ok"}]}),
+            );
+            station.wait_state(&lead, "done");
+            let kept = station
+                .root
+                .join("state/drops")
+                .join(&lead)
+                .join("attached");
+            let page = Page::open(&a, 390, 844);
+            page.phone_screen();
+            page.goto(&format!("#/s/{}/p/{lead}", station.name));
+            page.wait(
+                "the chat",
+                "!!document.querySelector('.phone-chat .chat-plus')",
+            );
+            let pick = || {
+                page.js("document.querySelector('.chat-plus').click()");
+                page.wait("picker","(b=>!!b && (b.click(),true))([...document.querySelectorAll('.menu-item')].find(b=>b.textContent.includes('A photo or a file')))");
+                page.js(r#"(() => {
+                    if (!window.clip) {
+                        const bytes = new Uint8Array(1048576);
+                        for (let i=0; i<bytes.length; i++) bytes[i]=i%251;
+                        window.clip = new File(Array(220).fill(new Blob([bytes])),'sample.mov',{type:'video/quicktime'});
+                    }
+                    const dt=new DataTransfer(); dt.items.add(window.clip);
+                    const input=document.querySelector('#overlays input[type=file].copy-buffer');
+                    input.files=dt.files; input.dispatchEvent(new Event('change')); return true;
+                })()"#);
+                page.wait("progress, speed, cancel and disabled Send", r#"(() => {
+                    const c=document.querySelector('.att-chip.up'), x=c?.querySelector('.att-x');
+                    return !!x && x.offsetWidth>=44 && c.innerText.includes('/s') && c.innerText.includes('%')
+                        && document.querySelector('.chat-send').disabled;
+                })()"#);
+            };
+            pick();
+            page.js("document.querySelector('.att-chip.up .att-x').click()");
+            page.wait("cancelled", "!document.querySelector('.att-chip')");
+            wait_for("no orphan after cancel", 15, || {
+                std::fs::read_dir(&kept)
+                    .ok()?
+                    .next()
+                    .is_none()
+                    .then_some(())
+            });
+            // In the direct case send a premature last flag once. The
+            // station refuses it. Retry must use the same partial file.
+            if station.name == "alpha" {
+                page.js(r#"(() => {
+                    const send = WebSocket.prototype.send;
+                    WebSocket.prototype.send = function (d) {
+                        if (typeof d === 'string' && d.includes('pane.attach.put')) {
+                            const msg = JSON.parse(d), q = msg.params;
+                            if (q.offset >= 16777216) {
+                                WebSocket.prototype.send = send;
+                                q.last = true;
+                                return send.call(this, JSON.stringify(msg));
+                            }
+                        }
+                        return send.call(this, d);
+                    };
+                    return true;
+                })()"#);
+            }
+            pick();
+            if station.name == "alpha" {
+                page.wait(
+                    "retry after the refused piece",
+                    "!!document.querySelector('.att-retry')",
+                );
+                page.js("document.querySelector('.att-retry').click()");
+            }
+            wait_for_or(
+                "the full video",
+                120,
+                || page.js("document.body.innerText.slice(-350)").to_string(),
+                || {
+                    (page.js("!!document.querySelector('.att-chip.done')") == json!(true))
+                        .then_some(())
+                },
+            );
+            assert!(!station.text(&lead).contains("Attached file:"));
+            let files: Vec<_> = std::fs::read_dir(&kept).unwrap().flatten().collect();
+            assert_eq!(files.len(), 1);
+            let mut file = std::fs::File::open(files[0].path()).unwrap();
+            assert_eq!(file.metadata().unwrap().len(), 220 << 20);
+            let block: Vec<u8> = (0..1048576).map(|i| (i % 251) as u8).collect();
+            let mut buf = vec![0u8; block.len()];
+            for _ in 0..220 {
+                file.read_exact(&mut buf).unwrap();
+                assert!(buf == block);
+            }
+            page.js("document.querySelector('.chat-send').click()");
+            wait_for("one complete attachment path", 15, || {
+                let typed = station.text(&lead).replace('\n', "");
+                (typed.contains(&format!("Attached file: {}", files[0].path().display()))
+                    && typed.matches("[fake] got:").count() == 1)
+                    .then_some(())
+            });
+            page.wait(
+                "video in conversation",
+                "document.querySelector('.chat-user .att-tile')?.innerText.includes('sample.mov')",
+            );
+        }
     }
 
     /// The owner, 17 Nov 2026: "In the chat I want to add a photo or

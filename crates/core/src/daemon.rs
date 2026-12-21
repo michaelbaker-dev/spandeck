@@ -3495,6 +3495,7 @@ impl Daemon {
         caps.push(crate::doctor_export::CAP);
         caps.push("station_storage");
         caps.push("files_merge_skip");
+        caps.push("attach_large");
         if cfg!(unix) {
             caps.push("files_preserve_links");
         }

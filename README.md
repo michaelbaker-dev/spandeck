@@ -47,10 +47,9 @@ Read [the project decisions](DECISIONS.md), the [0.4.41 supplement](docs/0.4.41/
 
 ## Status
 
-**0.4.46** is the stable release. Run `spandeck update` on the station
-serving the Control Deck, each station that remembers an old name and
-any station where you plan to install Codex. Reload the deck to pick up
-the new routing. To roll back, run `spandeck update v0.4.45`.
+**0.4.47** is the stable release. Run `spandeck update` on the station
+serving the Control Deck and the station running the agent, then reload
+the deck. To roll back, run `spandeck update v0.4.46`.
 
 Spandeck is built on one Linux arm64 machine and tested there and in CI on
 macOS, Linux and Windows, and is in daily use on a fleet of Linux machines, Macs and one
@@ -127,6 +126,13 @@ To update a station without losing its terminals: install the new release, then
 the station goes back to the one it was running and keeps every terminal.
 
 ## The Control Deck
+
+### What's new in 0.4.47
+
+- Chat accepts videos and other files up to **2 GiB each**. Pick a video
+  with **+** and watch the upload progress and speed. Cancel with **×**
+  or retry a failed transfer. When you press **Send**, the agent gets
+  the file's path on its own station.
 
 ### What's new in 0.4.46
 
@@ -927,6 +933,14 @@ dollars per million tokens, which replace the list's:
 
 ## From your phone
 
+**Attach a video in Chat.** Tap **+ → A photo or a file… → Photo Library**
+and select your video. Keep the deck open until you press **Send**.
+Up to ten files can wait with one message. The station stores them in
+the pane's private attachment folder and removes them when the pane
+closes. Reloading loses unsent file selections. The agent needs its
+own tools to inspect a video. Older stations still limit Chat to
+64 MB per file. You can use **Files → Upload** on those stations.
+
 **In 0.4.41.** The keyboard button beside the terminal command field folds
 the field away and brings it back. Return adds a line on touch screens.
 Use Send, ⌘Return or Ctrl+Enter to submit. Draft text stays in this browser
@@ -1038,6 +1052,7 @@ is working. To keep it awake whenever spandeckd runs, add `stay_awake = true` to
 
 | Area | What works |
 | --- | --- |
+| Chat attachments (0.4.47, #16) | Send up to ten files of 2 GiB each to a local or remote pane. See progress and speed, cancel or retry. |
 | Station names (0.4.46, #15) | Open a local or online station by its exact name even if a saved rename points elsewhere. |
 | OpenCode in Chat (0.4.45) | Search the station’s model list and replace a missing provider in the same conversation. |
 | Chat (0.4.44) | Codex history shortcuts no longer open a question. Reopening a prompt shows its contents again. |
@@ -1066,6 +1081,15 @@ is working. To keep it awake whenever spandeckd runs, add `stay_awake = true` to
 | Agent setup | Set MCP servers, skills, permissions, default model and effort across stations. Run a command (`/login`, `/model …`) in one agent or all of them. The first Codex session after automatic installation uses these settings too (0.4.46, #14). |
 
 ## Not verified
+
+**Large Chat attachments (0.4.47, #16).** A phone-sized Chromium
+session uploaded a 220 MiB sample directly and via another station,
+including a transfer between two Linux machines. The receiving station
+verified the bytes and the agent's path. A local 2 GiB transfer passed
+and the browser rejected one extra byte. These were synthetic files.
+The native iPhone Photos picker, iCloud downloads, backgrounding Safari,
+video decoding by agents and large transfers to macOS or Windows
+stations still need hands-on verification.
 
 **Reused names (0.4.46, #15).** Tested a saved rename chain with
 isolated Linux stations, including an observer restarting while its peer

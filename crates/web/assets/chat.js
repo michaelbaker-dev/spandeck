@@ -44,21 +44,18 @@ import { micFor } from './mic.js';
 import { rolePick } from './roles.js';
 import { retryIn } from './api.js';
 import { applyPaneFrame, applyChatFrame } from './look.js';
-import { previewFile, fileTicket, downloadFile, previewKind } from './files.js';
+import { uploadChunks, fmtSize, previewFile, fileTicket, downloadFile, previewKind } from './files.js';
 
 let env = null;
 const convs = new Map();   // "station/pane id" -> Conv
 const drafts = new Map();  // what was being written, when its view is not on the page
 const draftFiles = new Map(); // and the files waiting to go with it (gone on a reload)
 // A photo or a document goes with a message (DECISIONS.md, 17 Nov 2026).
-const FILE_MAX = 64 * 1024 * 1024, FILES_MAX = 10, PIECE = 180 * 1024;
-// A piece of an upload begins this small, and a failed one is tried this many times more (about 50 s).
-const PIECE_MIN = 45 * 1024, PIECE_TRIES = 8;
+const FILE_MAX = 2 * 1024 ** 3, PREVIEW_MAX = 64 * 1024 ** 2, FILES_MAX = 10, PIECE_TRIES = 8;
 // Uploads to one pane go one after another: "station/pane" -> the last one's promise.
 const upTurns = new Map();
 const fileSize = (n) => (n < 1024 ? n + ' B' : n < 1048576 ? Math.round(n / 1024) + ' KB' : (n / 1048576).toFixed(n < 10485760 ? 1 : 0) + ' MB');
 const isImage = (name, type) => /^image\//.test(type || '') || /\.(png|jpe?g|gif|webp|heic|heif|bmp)$/i.test(name || '');
-const b64 = (bytes) => { let bin = ''; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)); return btoa(bin); };
 // A file's kind, for its tile: the end of its name, in capitals.
 const fileKind = (name) => { const m = /\.([a-z0-9]{1,5})$/i.exec(name || ''); return m ? m[1].toUpperCase() : 'FILE'; };
 // Pictures attached to messages, fetched from the station once: "station/pane/id" -> a promise of an object URL.
@@ -1713,7 +1710,7 @@ class Conv {
   attachedEl(files) {
     return h('div', { class: 'chat-attached' }, files.filter(f => f && typeof f.id === 'string').map((f) => {
       const name = String(f.name || 'file'), size = fileSize(Number(f.size) || 0);
-      if (!f.image) return h('div', { class: 'att-tile', title: `${name} · ${size}`, dataset: { file: f.id } }, h('span', { class: 'att-kind', 'aria-hidden': 'true' }, fileKind(name)), h('span', { class: 'att-what' }, h('b', {}, name), h('span', { class: 'muted' }, size)));
+      if (!f.image || f.size > PREVIEW_MAX) return h('div', { class: 'att-tile', title: `${name} · ${size}`, dataset: { file: f.id } }, h('span', { class: 'att-kind', 'aria-hidden': 'true' }, fileKind(name)), h('span', { class: 'att-what' }, h('b', {}, name), h('span', { class: 'muted' }, size)));
       const img = h('img', { class: 'att-thumb', alt: name, loading: 'lazy' });
       const btn = h('button', { type: 'button', class: 'att-pic', title: `${name} · ${size}`, 'aria-label': `Picture ${name}, ${size}: show it large`, dataset: { file: f.id },
         onclick: () => { const big = h('img', { class: 'att-large', alt: name }); big.src = img.src; const box = dialog(name, () => h('div', { class: 'att-view' }, big, h('p', { class: 'muted small' }, `${size} · kept on ${this.st}`))); box.body.parentNode.classList.add('sheet', 'chat-sheet'); } }, img);
@@ -1730,16 +1727,31 @@ class Conv {
     const row = this.filesEl;
     row.hidden = !this.files.length;
     sync(row, this.files.map((a) => {
-      const sig = `${a.state}|${Math.round((a.sent / Math.max(a.size, 1)) * 20)}|${a.why || ''}|${a.again ? 1 : 0}`;
-      if (a.el && a.sig === sig) return a.el;
-      a.sig = sig;
-      const says = a.state === 'up' ? `${a.again ? `${this.st} did not answer: trying again` : `Sending to ${this.st}`}… ${Math.round((a.sent / Math.max(a.size, 1)) * 100)}%` : a.state === 'failed' ? `Not sent to ${this.st}: ${a.why || 'it failed'}` : `${a.name} · ${fileSize(a.size)}`;
-      a.el = h('div', { class: `att-chip ${a.state}` + (a.image ? ' pic' : ''), title: says, dataset: { name: a.name } },
+      // Keep the cancel button under the finger as each piece arrives.
+      const percent = Math.min(99, Math.floor(a.sent * 100 / Math.max(1, a.size)));
+      const progress = a.again ? 'Retrying…' : `${percent}%${a.rate ? ' · ' + fmtSize(a.rate) + '/s' : ''}`;
+      const says = a.state === 'up' ? `Sending to ${this.st} · ${progress}` : a.state === 'failed' ? `Not sent to ${this.st}: ${a.why || 'it failed'}` : `${a.name} · ${fileSize(a.size)}`;
+      if (a.el && a.sig === a.state) {
+        if (a.state === 'up') {
+          a.el.title = says;
+          a.el.querySelector('.att-progress').textContent = progress;
+          a.el.querySelector('.att-bar i').style.width = percent + '%';
+          if (a.again !== a.retrying || Math.floor(percent / 10) !== a.tenth) {
+            a.el.querySelector('[role=status]').textContent = says;
+            a.tenth = Math.floor(percent / 10); a.retrying = a.again;
+          }
+        }
+        return a.el;
+      }
+      a.sig = a.state;
+      const action = a.state === 'up' ? 'Cancel upload' : 'Remove';
+      a.el = h('div', { class: `att-chip ${a.state}` + (a.image && a.state === 'done' ? ' pic' : ''), title: says, dataset: { name: a.name } },
         a.image && a.url ? h('img', { class: 'att-thumb', src: a.url, alt: a.name }) : h('span', { class: 'att-kind', 'aria-hidden': 'true' }, fileKind(a.name)),
-        a.image ? null : h('span', { class: 'att-what' }, h('b', {}, a.name), h('span', { class: 'muted' }, a.state === 'failed' ? 'not sent' : a.state === 'up' ? `${Math.round((a.sent / Math.max(a.size, 1)) * 100)}%` : fileSize(a.size))),
-        a.state === 'up' ? h('span', { class: 'att-bar', 'aria-hidden': 'true' }, h('i', { style: { width: Math.round((a.sent / Math.max(a.size, 1)) * 100) + '%' } })) : null,
+        a.image && a.state === 'done' ? null : h('span', { class: 'att-what' }, h('b', {}, a.name),
+          h('span', { class: 'muted att-progress' }, a.state === 'failed' ? 'not sent' : a.state === 'up' ? progress : fmtSize(a.size))),
+        a.state === 'up' ? h('span', { class: 'att-bar', 'aria-hidden': 'true' }, h('i', { style: { width: percent + '%' } })) : null,
         a.state === 'failed' ? h('button', { type: 'button', class: 'att-retry', title: says, 'aria-label': `Try ${a.name} again`, onclick: () => this.sendFile(a) }, 'Retry') : null,
-        h('button', { type: 'button', class: 'att-x', 'aria-label': `Remove ${a.name}`, title: 'Remove', onclick: () => this.dropFile(a) }, '×'),
+        h('button', { type: 'button', class: 'att-x', 'aria-label': `${action} ${a.name}`, title: action, onclick: () => this.dropFile(a) }, '×'),
         h('span', { class: 'sr-only', role: 'status' }, says));
       return a.el;
     }));
@@ -1752,9 +1764,14 @@ class Conv {
   addFiles(list) {
     for (const file of list) {
       if (this.files.length >= FILES_MAX) { toast(`At most ${FILES_MAX} files go with one message.`, 'error'); break; }
-      if (file.size > FILE_MAX) { toast(`${file.name} is larger than 64 MB.`, 'error'); continue; }
+      if (file.size > FILE_MAX) { toast(`${file.name} is larger than 2 GiB.`, 'error'); continue; }
+      const sized = file.size > 1024 * 1024 && env.hasCap(this.st, 'attach_large');
+      if (!sized && file.size > PREVIEW_MAX) {
+        toast(`Update ${this.st} for Chat files over 64 MB, or use Files → Upload.`, 'error');
+        continue;
+      }
       const name = file.name || (isImage('', file.type) ? `picture.${(file.type.split('/')[1] || 'png').replace('jpeg', 'jpg')}` : 'file');
-      const a = { file, name, size: file.size, image: isImage(name, file.type), url: null, state: 'up', sent: 0, id: null };
+      const a = { file, name, sized, size: file.size, image: file.size <= PREVIEW_MAX && isImage(name, file.type), url: null, state: 'up', sent: 0, id: null };
       if (a.image) { try { a.url = URL.createObjectURL(file); } catch (e) { a.url = null; } }
       this.files.push(a);
       this.sendFile(a);
@@ -1775,12 +1792,12 @@ class Conv {
   // - A piece starts small and grows only while the line carries it
   //   quickly.
   // - A piece that fails is tried again, for most of a minute, from where
-  //   the station has the file (it is asked, with an empty piece): a
+  //   the station has the file (by offset or an empty piece): a
   //   connection that dropped and came back costs one piece.
   // "Retry" carries on from there too.
   sendFile(a) {
     const run = (a.run = (a.run || 0) + 1);
-    a.state = 'up'; a.why = ''; a.again = false;
+    a.state = 'up'; a.why = ''; a.again = false; a.rate = 0;
     if (!a.id) a.sent = 0;
     this.drawFiles();
     const turn = (upTurns.get(this.key) || Promise.resolve()).then(() => this.sendPieces(a, run));
@@ -1790,34 +1807,51 @@ class Conv {
 
   async sendPieces(a, run) {
     const stale = () => a.run !== run || !this.files.includes(a);
-    const put = (data, last) => env.api.on(this.st, 'pane.attach.put', { pane: this.p.id, name: a.name, id: a.id || undefined, data_b64: data, last });
-    let offset = a.id ? a.sent : 0, size = PIECE_MIN, fails = 0, ask = !!a.id;
+    const chunks = uploadChunks(this.st, a.file, !a.sized);
+    const put = (params) => env.api.on(this.st, 'pane.attach.put', {
+      pane: this.p.id, name: a.name, id: a.id || undefined, ...params,
+    }, a.sized ? { within: chunks.within } : {});
+    const accept = (r) => {
+      if (stale()) {
+        env.api.on(this.st, 'pane.attach.remove', { pane: this.p.id, id: r.id }).catch(() => {});
+        return false;
+      }
+      a.id = r.id;
+      a.sent = r.size;
+      return true;
+    };
+    let fails = 0, ask = !!a.id, since = performance.now(), from = a.sent;
     for (;;) {
       if (stale()) return;
       try {
-        if (ask && a.id) {
-          // Where the station has it: an empty piece adds nothing and is
-          // answered with the size.
-          const has = await put('', false);
-          if (stale()) return;
-          offset = Math.min(Number(has.size) || 0, a.size);
+        // Reserve an id before the first large piece. All data writes then
+        // have an offset, even when the first or last answer was lost.
+        if (a.sized && !a.id) {
+          if (!accept(await put({ total: a.size, data_b64: '' }))) return;
+        } else if (ask && a.id && !a.sized) {
+          if (!accept(await put({ data_b64: '', last: false }))) return;
           ask = false;
         }
-        const piece = new Uint8Array(await a.file.slice(offset, offset + size).arrayBuffer());
-        const last = offset + piece.length >= a.size;
         const began = performance.now();
-        const r = await put(b64(piece), last);
-        if (stale()) { env.api.on(this.st, 'pane.attach.remove', { pane: this.p.id, id: r.id }).catch(() => {}); return; }
-        a.id = r.id;
-        offset += piece.length;
-        a.sent = offset; a.again = false; fails = 0;
-        const took = performance.now() - began;
-        size = took < 400 ? Math.min(PIECE, size * 2) : took > 2000 ? Math.max(PIECE_MIN, size / 2) : size;
+        const { data_b64, last } = await chunks.read(a.sent);
+        if (stale()) return;
+        const r = await put({ data_b64, last, ...(a.sized ? { offset: a.sent } : {}) });
+        if (!accept(r)) return;
+        if (r.whole) {
+          if (a.sent !== a.size) throw Object.assign(new Error('Incomplete attachment'), { code: 'invalid' });
+          break;
+        }
+        a.again = false; fails = 0;
+        const now = performance.now();
+        chunks.received(now - began);
+        if (now - since >= 400 || !a.rate) {
+          a.rate = Math.max(0, Math.round((a.sent - from) * 1000 / Math.max(1, now - since)));
+          since = now; from = a.sent;
+        }
         this.drawFiles();
-        if (last) break;
       } catch (e) {
         if (stale()) return;
-        const gone = !!a.id && e.code === 'not_found' && /upload/i.test(e.message || '');
+        const gone = !!a.id && /upload/i.test(e.message || '') && (e.code === 'not_found' || /not found/i.test(e.message));
         const never = !gone && ['invalid', 'not_found', 'denied', 'forbidden'].includes(e.code);
         if (never || ++fails > PIECE_TRIES) {
           a.state = 'failed'; a.again = false;
@@ -1830,9 +1864,9 @@ class Conv {
           // upload's record, or the last piece did arrive and only its
           // answer was lost): what is there goes, and it begins again.
           env.api.on(this.st, 'pane.attach.remove', { pane: this.p.id, id: a.id }).catch(() => {});
-          a.id = null; offset = 0; a.sent = 0;
+          a.id = null; from = 0; a.sent = 0;
         }
-        ask = true; size = PIECE_MIN; a.again = true;
+        ask = true; chunks.retry(); a.again = true;
         this.drawFiles();
         await new Promise((go) => setTimeout(go, Math.min(8000, 500 * 2 ** fails)));
       }
@@ -1842,6 +1876,7 @@ class Conv {
   }
 
   dropFile(a) {
+    if (!this.files.includes(a)) return;
     this.files.splice(this.files.indexOf(a), 1);
     a.run = (a.run || 0) + 1;
     if (a.id) env.api.on(this.st, 'pane.attach.remove', { pane: this.p.id, id: a.id }).catch(() => {});
@@ -2456,7 +2491,7 @@ class Conv {
         } } : null,
         !this.modelBtn.hidden && !this.modelBtn.offsetWidth ? { label: 'Model…', action: () => this.modelSheet() } : null,
         !this.keysBtn.offsetWidth ? { label: this.keysOpen ? 'Hide terminal keys' : 'Show terminal keys', action: () => this.keysBtn.click() } : null,
-        { note: `It waits with your message and goes when you send it. Up to ${FILES_MAX} files, 64 MB each, kept on ${this.st}.` }]);
+        { note: `It waits with your message and goes when you send it. Up to ${FILES_MAX} files, ${env.hasCap(this.st, 'attach_large') ? '2 GiB' : '64 MB'} each, kept on ${this.st}.` }]);
     };
     // One card: what is written above, and under it what can be added on
     // the left and how it is sent on the right. The same in every pane.
@@ -2561,18 +2596,6 @@ class Conv {
   }
 
   stopTurn() { env.rpc(this.st, 'pane.stop', { pane: this.p.id }).then(() => toast('Stopped. It takes no mail until you release it or send it a message.')).catch(() => {}); }
-
-  // A photo or a file: the station writes it and types its path for the agent.
-  async upload(file) {
-    if (file.size > 64 * 1024 * 1024) return toast(`${file.name} is larger than 64 MB`, 'error');
-    try {
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      let bin = '';
-      for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-      const res = await env.api.on(this.st, 'pane.drop_file', { pane: this.p.id, name: file.name || 'photo.jpg', data_b64: btoa(bin) });
-      toast(`Saved on ${this.st} and its path typed for the agent: ${res.path}`);
-    } catch (e) { toast(`Could not send ${file.name}: ${e.message}`, 'error'); }
-  }
 
   // -------------------------------------------------------------- on the page
 

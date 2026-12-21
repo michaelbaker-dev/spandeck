@@ -35,8 +35,10 @@ use crate::daemon::{invalid, Daemon, Error, Result};
 use crate::paths::now_ms;
 
 /// A file is at most this large.
-pub const FILE_MAX: u64 = 64 << 20;
-/// A piece of an upload, and of a read, is at most this many bytes.
+pub const FILE_MAX: u64 = 2 << 30;
+/// The deck fetches a picture to display it. Larger images use a file tile.
+const PREVIEW_MAX: u64 = 64 << 20;
+/// Reads and legacy writes keep their small pieces.
 pub const PIECE_MAX: usize = 256 << 10;
 /// Files kept for a pane: the oldest that were sent go first.
 const KEPT_MAX: usize = 200;
@@ -71,6 +73,9 @@ struct File {
     /// The name it has on disk, in the pane's folder.
     on_disk: String,
     size: u64,
+    /// A large upload declares its length before sending any data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    total: Option<u64>,
     /// Its name ends as a picture's does.
     image: bool,
     ts: u64,
@@ -202,7 +207,20 @@ impl Daemon {
     /// answered with its `id`; the others carry the id; `last` closes it.
     pub fn attach_put(&self, pane: &str, params: &Value) -> Result<Value> {
         let p = self.pane(pane)?;
-        let _one = record();
+        let offset = params
+            .get("offset")
+            .map(|n| n.as_u64().ok_or_else(|| invalid("invalid offset")))
+            .transpose()?;
+        let total = params
+            .get("total")
+            .map(|n| n.as_u64().ok_or_else(|| invalid("invalid file size")))
+            .transpose()?;
+        if total.is_some_and(|n| n > FILE_MAX) {
+            return Err(invalid("a file is at most 2 GiB"));
+        }
+        if offset.is_some() && !params["id"].is_string() {
+            return Err(invalid("an offset requires an upload id"));
+        }
         let data = base64::engine::general_purpose::STANDARD
             .decode(
                 params
@@ -211,17 +229,24 @@ impl Daemon {
                     .unwrap_or(""),
             )
             .map_err(|_| invalid("data_b64 is not base64"))?;
-        if data.len() > PIECE_MAX {
+        if data.len() as u64 > crate::files::PIECE_MAX {
+            return Err(invalid("a piece is at most 4 MiB"));
+        }
+        if offset.is_none() && data.len() > PIECE_MAX {
             return Err(invalid("a piece is at most 256 KB"));
         }
         let last = params.get("last").and_then(|l| l.as_bool()) == Some(true);
+        if total.is_some() && (params["id"].is_string() || !data.is_empty() || last) {
+            return Err(invalid("start a sized upload with an empty piece"));
+        }
+        let _one = record();
         let dir = self.attach_dir(&p.id);
         let mut index = self.attach_index(&p.id);
         let at = match params.get("id").and_then(|i| i.as_str()) {
             Some(id) => index
                 .files
                 .iter()
-                .position(|f| f.id == id && !f.whole)
+                .position(|f| f.id == id && (!f.whole || offset.is_some()))
                 .ok_or_else(|| Error::NotFound(format!("upload {id}")))?,
             None => {
                 let name = params
@@ -248,7 +273,8 @@ impl Daemon {
                     name: shown(name),
                     on_disk,
                     size: 0,
-                    image: is_image(name),
+                    total,
+                    image: is_image(name) && total.unwrap_or(0) <= PREVIEW_MAX,
                     ts: now_ms(),
                     whole: false,
                     sent: false,
@@ -261,20 +287,57 @@ impl Daemon {
             }
         };
         let f = &mut index.files[at];
-        if f.size + data.len() as u64 > FILE_MAX {
-            let _ = std::fs::remove_file(dir.join(&f.on_disk));
-            index.files.remove(at);
-            self.attach_save(&p.id, &index);
-            return Err(invalid("a file is at most 64 MB"));
+        // A lost answer (including the final one) or a delayed retry must
+        // never append the same piece twice. Return the committed position.
+        let answer = |f: &File| {
+            let mut out = view(f);
+            out["whole"] = json!(f.whole);
+            out
+        };
+        if f.whole || offset.is_some_and(|at| at != f.size) {
+            return Ok(answer(f));
         }
-        std::fs::OpenOptions::new()
-            .append(true)
-            .open(dir.join(&f.on_disk))?
-            .write_all(&data)?;
-        f.size += data.len() as u64;
+        let end = f.size + data.len() as u64;
+        if end > FILE_MAX {
+            return Err(invalid("a file is at most 2 GiB"));
+        }
+        if let Some(expected) = f.total {
+            if total.is_none() && offset.is_none() {
+                return Err(invalid("missing upload offset"));
+            }
+            if end > expected || (last && end != expected) {
+                return Err(invalid(
+                    "attachment length does not match the requested size",
+                ));
+            }
+        }
+        if !data.is_empty() || last {
+            // An interrupted write or a restart can leave unacknowledged
+            // bytes on disk. Only the recorded prefix belongs to the file.
+            let path = dir.join(&f.on_disk);
+            let write = || -> std::io::Result<()> {
+                let mut file = std::fs::OpenOptions::new().write(true).open(&path)?;
+                let len = file.metadata()?.len();
+                if len < f.size {
+                    return Err(std::io::Error::other("incomplete attachment on disk"));
+                }
+                if len > f.size {
+                    file.set_len(f.size)?;
+                }
+                file.seek(SeekFrom::Start(f.size))?;
+                file.write_all(&data)
+            };
+            if let Err(e) = write() {
+                if !params["id"].is_string() {
+                    let _ = std::fs::remove_file(path);
+                }
+                return Err(e.into());
+            }
+        }
+        f.size = end;
+        f.image &= end <= PREVIEW_MAX;
         f.whole = last;
-        let out =
-            json!({"id": f.id, "name": f.name, "size": f.size, "image": f.image, "whole": f.whole});
+        let out = answer(f);
         self.attach_save(&p.id, &index);
         Ok(out)
     }
@@ -439,7 +502,7 @@ impl Daemon {
         std::fs::create_dir_all(&dir)?;
         let size = std::fs::metadata(from)?.len();
         if size > FILE_MAX {
-            return Err(invalid("a file is at most 64 MB"));
+            return Err(invalid("a file is at most 2 GiB"));
         }
         let id = crate::paths::new_id("a").replace(|c: char| !c.is_ascii_alphanumeric(), "");
         let on_disk = format!("{id}-{}", safe(name));
@@ -451,7 +514,14 @@ impl Daemon {
             open.mode(0o600);
         }
         let mut to = open.open(dir.join(&on_disk))?;
-        std::io::copy(&mut std::fs::File::open(from)?, &mut to)?;
+        let copied = std::fs::File::open(from)
+            .and_then(|file| std::io::copy(&mut file.take(size + 1), &mut to));
+        drop(to);
+        if !matches!(copied, Ok(n) if n == size) {
+            let _ = std::fs::remove_file(dir.join(&on_disk));
+            copied?;
+            return Err(invalid("the file changed while being attached"));
+        }
         let _one = record();
         let mut index = self.attach_index(pane);
         let f = File {
@@ -459,7 +529,8 @@ impl Daemon {
             name: shown(name),
             on_disk,
             size,
-            image: is_image(name),
+            total: None,
+            image: is_image(name) && size <= PREVIEW_MAX,
             ts: now_ms(),
             whole: true,
             sent: false,

@@ -1264,6 +1264,11 @@ html.kbd .chat-card.held > .ask-opts, html.kbd .chat-card.held > .ask-plan { fle
 .att-bar { position: absolute; left: 6px; right: 6px; bottom: 5px; height: 3px; border-radius: 2px; background: rgba(127,127,127,.35); overflow: hidden; } .att-bar i { display: block; height: 100%; background: var(--blue); }
 .chat-row .att-chip button.att-retry, .att-retry { position: absolute; left: 50%; bottom: 6px; transform: translateX(-50%); min-height: 0; min-width: 0; height: 22px; padding: 0 8px; border-radius: 11px; font-size: 11px; background: var(--red-bg); border-color: var(--red-line); color: var(--on-accent); }
 .att-chip:not(.pic) .att-retry { position: static; transform: none; flex: none; }
+.att-chip.up, .att-chip.failed { width: min(280px, 100%); max-width: 100%; padding-right: 48px; }
+.att-chip:not(.pic) .att-thumb { width: 40px; height: 40px; border-radius: 10px; flex: none; }
+.att-chip .att-progress { font-variant-numeric: tabular-nums; }
+.chat-row .att-chip:is(.up, .failed) button.att-x { width: 44px; height: 44px; top: 8px; font-size: 20px; }
+.chat-row .att-chip.failed button.att-retry { position: static; transform: none; height: 44px; font-size: 13px; }
 /* In the conversation: what went with a message of the owner's. */
 .chat-attached { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; max-width: 100%; }
 .att-pic { padding: 0; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; width: 112px; height: 112px; background: var(--panel2); justify-content: center; } .att-pic .att-thumb { width: 100%; height: 100%; object-fit: cover; display: block; }
@@ -2029,6 +2034,9 @@ path.wf-line, path.wf-hit { fill: none; }
 }
 #app:is(.kbd,.fold-head) .chat-row:has(.chat-atts:not([hidden])) { flex-wrap: wrap; flex-direction: row; }
 #app:is(.kbd,.fold-head) .chat-atts { flex: 0 0 100%; max-height: 60px; overflow: auto; }
+#app:is(.kbd,.fold-head) .att-chip:is(.up, .failed) { height: 52px; }
+#app:is(.kbd,.fold-head) .att-chip:is(.up, .failed) button.att-x { top: 2px; }
+#app:is(.kbd,.fold-head) .att-bar { bottom: 1px; }
 
 /* Touch displays up to the unfolded screen. Navigation floats above the
    session unless pinned. Opening it must not resize a live terminal. */
